@@ -1,3 +1,4 @@
+import { normalizeRTCReference } from "../../../../shared/rtc-record"
 import { ApiRequestError } from "@/data/api-client"
 import { normalizeChartMessageBody } from "@/data/messages/chart-message-normalizer"
 import type {
@@ -288,7 +289,7 @@ function normalizeMessageBody(
   if (type === "text" || type === "markdown") {
     const content = asString(body.content)
     if (content === undefined) throw new Error("invalid message body")
-    return { content, type }
+    return { content, type, ...(type === "text" && body.rtc ? {rtc:normalizeRTCReference(body.rtc)}:{}) }
   }
 
   if (type === "choice") {

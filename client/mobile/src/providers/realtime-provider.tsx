@@ -29,6 +29,8 @@ export function RealtimeProvider({ children }: React.PropsWithChildren) {
   const { active, isPreparingSignIn, markReauthRequired } = useAuth()
   const [snapshot, setSnapshot] = useState<RealtimeSnapshot>(DISCONNECTED_REALTIME_SNAPSHOT)
   const [recovery, setRecovery] = useState<{ key: string; recovering: boolean } | null>(null)
+  const rtcListeners = useRef(new Set<() => void>())
+  const subscribeRTC = useCallback((handler: () => void) => { rtcListeners.current.add(handler); return () => { rtcListeners.current.delete(handler) } }, [])
   const activeConversationIdRef = useRef("")
   const entitySyncRef = useRef<ReturnType<typeof createMobileEntitySync> | null>(null)
   const refreshGroupProfile = useCallback(async (groupId: string) => { await entitySyncRef.current?.refreshGroup(groupId) }, [])
@@ -152,7 +154,8 @@ export function RealtimeProvider({ children }: React.PropsWithChildren) {
     })
     const unsubscribeEvents = client.subscribeEvent((event, payload) => {
       if (!isCurrent()) return
-      if (event === realtimeEvents.systemReady) return
+      if (event.startsWith("rtc.") || event === realtimeEvents.systemReady) rtcListeners.current.forEach(handler => handler())
+      if (event.startsWith("rtc.") || event === realtimeEvents.systemReady) return
       if (entitySync.notify(event, payload)) return
       if (event === realtimeEvents.conversationRemoved) {
         try { entitySync.forget(normalizeConversationRemovedPayload(payload)) }
@@ -209,9 +212,9 @@ export function RealtimeProvider({ children }: React.PropsWithChildren) {
   }, [active, dispatcher, isPreparingSignIn, markReauthRequired, queryClient, realtimeEnabled, recoveryKey, runtimeSlot, server])
 
   const value = useMemo(() => realtimeEnabled ? {
-    activateConversation, refreshGroupProfile, isRecovering, ready: snapshot.ready, status: snapshot.status, waitUntilReady,
+    subscribeRTC, activateConversation, refreshGroupProfile, isRecovering, ready: snapshot.ready, status: snapshot.status, waitUntilReady,
   } : { ...DISCONNECTED_REALTIME_SNAPSHOT, activateConversation, waitUntilReady },
-  [activateConversation, refreshGroupProfile, isRecovering, realtimeEnabled, snapshot.ready, snapshot.status, waitUntilReady])
+  [subscribeRTC, activateConversation, refreshGroupProfile, isRecovering, realtimeEnabled, snapshot.ready, snapshot.status, waitUntilReady])
   return <RealtimeContext.Provider value={value}>{children}</RealtimeContext.Provider>
 }
 

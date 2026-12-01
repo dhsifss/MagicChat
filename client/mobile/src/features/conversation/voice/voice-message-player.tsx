@@ -1,3 +1,4 @@
+import { usePlaybackAudioFocus } from "@/infrastructure/audio/use-playback-audio-focus"
 import {
   setAudioModeAsync,
   useAudioPlayer,
@@ -40,46 +41,56 @@ export function VoiceMessagePlayer({
   const player = useAudioPlayer(resourceUri || null, { updateInterval: 100 })
   const playerStatus = useAudioPlayerStatus(player)
   const playerId = player.id
+  const withAudioFocus = usePlaybackAudioFocus(player)
   const didLongPressRef = useRef(false)
   const playWhenReadyRef = useRef(false)
   const retriedResourceRef = useRef(false)
   const shownPlaybackErrorRef = useRef("")
   const [hasPlaybackStarted, setHasPlaybackStarted] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
-  const displayedDuration = hasPlaybackStarted && !playerStatus.didJustFinish && !playerStatus.error
-    ? playerStatus.currentTime * 1_000
-    : durationMS
+  const displayedDuration =
+    hasPlaybackStarted && !playerStatus.didJustFinish && !playerStatus.error
+      ? playerStatus.currentTime * 1_000
+      : durationMS
   const isLoading =
-    isStarting || state?.status === "loading" ||
+    isStarting ||
+    state?.status === "loading" ||
     (resourceUri.length > 0 && playerStatus.isBuffering)
 
   const startPlayback = useCallback(async () => {
     setIsStarting(true)
     setHasPlaybackStarted(true)
     try {
-      await setAudioModeAsync({
-        allowsRecording: false,
-        interruptionMode: "doNotMix",
-        playsInSilentMode: true,
-        shouldPlayInBackground: false,
-        shouldRouteThroughEarpiece: false,
+      await withAudioFocus(async () => {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          interruptionMode: "doNotMix",
+          playsInSilentMode: true,
+          shouldPlayInBackground: false,
+          shouldRouteThroughEarpiece: false,
+        })
+        if (
+          playerStatus.didJustFinish ||
+          (player.duration > 0 && player.currentTime >= player.duration - 0.05)
+        ) {
+          await player.seekTo(0)
+        }
+        activateVoicePlayer({ id: playerId, pause: () => player.pause() })
+        player.play()
       })
-      if (
-        playerStatus.didJustFinish ||
-        (player.duration > 0 && player.currentTime >= player.duration - 0.05)
-      ) {
-        await player.seekTo(0)
-      }
-      activateVoicePlayer({ id: playerId, pause: () => player.pause() })
-      player.play()
     } catch (error: unknown) {
       setHasPlaybackStarted(false)
       deactivateVoicePlayer(player.id)
-      toast.show({ message: `${"无法播放语音"}：${error instanceof Error ? error.message : "请稍后重试"}`, modal: false, type: "text", duration: 1_000 })
+      toast.show({
+        message: `${"无法播放语音"}：${error instanceof Error ? error.message : "请稍后重试"}`,
+        modal: false,
+        type: "text",
+        duration: 1_000,
+      })
     } finally {
       setIsStarting(false)
     }
-  }, [player, playerId, playerStatus.didJustFinish, toast])
+  }, [player, playerId, playerStatus.didJustFinish, toast, withAudioFocus])
 
   useEffect(() => {
     if (!resourceUri || !playWhenReadyRef.current) return
@@ -88,12 +99,15 @@ export function VoiceMessagePlayer({
   }, [resourceUri, startPlayback])
 
   useEffect(() => {
-    const subscription = player.addListener("playbackStatusUpdate", (status) => {
-      if (status.didJustFinish || status.error) {
-        setHasPlaybackStarted(false)
-        deactivateVoicePlayer(playerId)
-      }
-    })
+    const subscription = player.addListener(
+      "playbackStatusUpdate",
+      (status) => {
+        if (status.didJustFinish || status.error) {
+          setHasPlaybackStarted(false)
+          deactivateVoicePlayer(playerId)
+        }
+      },
+    )
     return () => subscription.remove()
   }, [player, playerId])
 
@@ -112,14 +126,19 @@ export function VoiceMessagePlayer({
     if (shownPlaybackErrorRef.current === playbackError) return
 
     shownPlaybackErrorRef.current = playbackError
-    toast.show({ message: `${"无法播放语音"}：${playbackError}`, modal: false, type: "text", duration: 1_000 })
+    toast.show({
+      message: `${"无法播放语音"}：${playbackError}`,
+      modal: false,
+      type: "text",
+      duration: 1_000,
+    })
   }, [fileId, onResourceError, playerStatus.error, toast])
 
   useEffect(
     () => () => {
       deactivateVoicePlayer(playerId)
     },
-    [playerId]
+    [playerId],
   )
 
   function handlePress() {
@@ -150,19 +169,36 @@ export function VoiceMessagePlayer({
         didLongPressRef.current = true
         onLongPress()
       }}
-      style={{ alignItems: "center", flexDirection: "row", gap: 12, width: "100%" }}
+      style={{
+        alignItems: "center",
+        flexDirection: "row",
+        gap: 12,
+        width: "100%",
+      }}
     >
       <MessageContentIcon color={colors.textPrimary} kind="voice" size={28} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: colors.textPrimary, fontSize: 14, lineHeight: 24 }}>
+        <Text
+          numberOfLines={1}
+          style={{ color: colors.textPrimary, fontSize: 14, lineHeight: 24 }}
+        >
           语音 - {formatVoicePlaybackTime(displayedDuration)}
         </Text>
-        <Text numberOfLines={1} style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 16 }}>
+        <Text
+          numberOfLines={1}
+          style={{ color: colors.textSecondary, fontSize: 12, lineHeight: 16 }}
+        >
           {transcript || "暂无文字摘要"}
         </Text>
       </View>
       <MessageActionButton
-        accessibilityLabel={isLoading ? "正在加载语音" : playerStatus.playing ? "暂停语音" : "播放语音"}
+        accessibilityLabel={
+          isLoading
+            ? "正在加载语音"
+            : playerStatus.playing
+              ? "暂停语音"
+              : "播放语音"
+        }
         kind={isLoading ? "loading" : playerStatus.playing ? "pause" : "play"}
         strokeWidth={isLoading ? 1.5 : 2}
         disabled={isLoading}

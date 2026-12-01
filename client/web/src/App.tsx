@@ -1,3 +1,4 @@
+import { WebRTC } from "@/features/rtc/web-rtc"
 import { Navigate, Route, Routes } from "react-router"
 
 import { NamecardDialogHost } from "@/components/send-namecard-button"
@@ -72,7 +73,7 @@ export function App() {
                   <ClientUserDirectoryRealtimeSync />
                   <ClientEntityRealtimeSync />
                   <NamecardDialogHost />
-                  <AppLayout />
+                  <WebRTC><AppLayout /></WebRTC>
                 </ClientDataProvider>
               </ClientRealtimeProvider>
             </>

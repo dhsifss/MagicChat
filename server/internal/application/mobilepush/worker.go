@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"app/internal/store"
@@ -28,6 +29,15 @@ func (s *Service) RunWorker(ctx context.Context) {
 	if !s.enabled {
 		return
 	}
+	var workers sync.WaitGroup
+	if s.rtcEnabled {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			s.runRTCWorker(ctx)
+		}()
+	}
+	defer workers.Wait()
 	ticker := time.NewTicker(workerPollInterval)
 	defer ticker.Stop()
 	for {
@@ -43,6 +53,28 @@ func (s *Service) RunWorker(ctx context.Context) {
 			return
 		}
 		if expanded > 0 || processed > 0 {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) runRTCWorker(ctx context.Context) {
+	ticker := time.NewTicker(workerPollInterval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		processed, err := s.DispatchRTCBatch(ctx, workerBatchSize)
+		if err != nil && ctx.Err() == nil {
+			slog.Error("dispatch RTC notifications", "error", err)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && processed > 0 {
 			continue
 		}
 		select {

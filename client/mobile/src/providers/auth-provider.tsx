@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage"
 import { useQueryClient } from "@tanstack/react-query"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
-import type { AuthenticatedUser } from "@/core/models"
+import type { AuthenticatedUser, ClientUser } from "@/core/models"
 import type { AuthenticatedTarget, ServerTarget } from "@/core/server-target"
 import type { ActiveAccountRuntimeSnapshot } from "@/data/auth/account-auth-runtime"
 import { migrateLegacyAccount } from "@/data/auth/account-migration"
@@ -118,11 +118,16 @@ export function AuthProvider({ children }: React.PropsWithChildren) {
       }
 
       const target = targetOf(account)
-      queryClient.setQueryData(queryKeys.currentUser(target), {
+      queryClient.setQueryData<ClientUser>(queryKeys.currentUser(target), (cached) => cached ?? {
         avatar: account.avatar ?? "",
         email: account.email ?? "",
         id: account.userId,
         name: account.name,
+        nickname: "",
+        phone: "",
+        createdAt: "",
+        lastOnlineAt: null,
+        status: "active",
       })
       const { completion, preparation } = beginBootstrap(account)
       const snapshot = { accountId: account.id, account, target, generation: preparation.generation }

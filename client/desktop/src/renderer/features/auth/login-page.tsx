@@ -1,3 +1,4 @@
+import { DesktopRTC } from "@/features/rtc/desktop-rtc"
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { HugeiconsIcon } from "@/components/icons/hugeicons-icon"
 import {
@@ -207,6 +208,7 @@ export function LoginPage({
   if (screen === "chat") {
     return (
       <>
+        <DesktopRTC targetId={connection?.targetId ?? ""} userId={connection?.user?.id ?? ""}>
         <ChatPage
           targetId={connection?.targetId ?? ""}
           serverUrl={connection?.server.url ?? ""}
@@ -232,6 +234,7 @@ export function LoginPage({
           }
           onNotificationHandled={() => setNotificationTarget(null)}
         />
+        </DesktopRTC>
         {traySettingsDialog}
         {quitConfirmDialog}
       </>

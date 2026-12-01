@@ -18,6 +18,7 @@ type Config struct {
 	Apps     AppsConfig
 	ASRModel ASRModelConfig
 	Push     PushConfig
+	RTC      RTCConfig
 }
 
 type ServerConfig struct {
@@ -87,6 +88,158 @@ type StorageLifecycleConfig struct {
 	AbortMultipartDays       int32
 }
 
+type RTCConfig struct {
+	Enabled                   bool
+	LiveKitURL                string
+	InternalURL               string
+	APIKey                    string
+	APISecret                 string
+	PreviousAPIKeys           map[string]string
+	CredentialKey             []byte
+	CredentialKeyID           string
+	CredentialPreviousKeys    map[string][]byte
+	ReconcileWorkers          int
+	CapacityVerified          bool
+	MaxRooms                  int
+	MaxSeats                  int
+	MaxAdmissions             int
+	MaxInvitations            int
+	MaxNotificationDeliveries int
+	MaxQueueDelayMS           int
+	MaxReconcileAgeMS         int
+	CreatePerMinute           int
+	CreateBurst               int
+	InvitePerMinute           int
+	InviteBurst               int
+	JoinPerMinute             int
+	JoinBurst                 int
+}
+
+// Burst limits use a ten-second rolling window; all limits are per account.
+func (c *RTCConfig) DefaultRequestLimits() error {
+	for _, field := range []struct {
+		target   *int
+		fallback int
+	}{
+		{&c.CreatePerMinute, 30}, {&c.CreateBurst, 6},
+		{&c.InvitePerMinute, 120}, {&c.InviteBurst, 32},
+		{&c.JoinPerMinute, 60}, {&c.JoinBurst, 12},
+	} {
+		if *field.target == 0 {
+			*field.target = field.fallback
+		}
+		if *field.target < 1 {
+			return fmt.Errorf("RTC request limits must be positive")
+		}
+	}
+	if c.CreateBurst > c.CreatePerMinute || c.InviteBurst > c.InvitePerMinute || c.JoinBurst > c.JoinPerMinute {
+		return fmt.Errorf("RTC burst limits must not exceed their per-minute limits")
+	}
+	return nil
+}
+
+func loadRTCConfig() (RTCConfig, error) {
+	enabled, err := boolFromEnv("RTC_ENABLED", false)
+	if err != nil {
+		return RTCConfig{}, err
+	}
+	if !enabled && strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")) == "" && strings.TrimSpace(os.Getenv("RTC_CREDENTIAL_KEY")) == "" {
+		return RTCConfig{}, nil
+	}
+	c := RTCConfig{Enabled: enabled}
+	for _, field := range []struct {
+		name     string
+		target   *int
+		fallback int32
+	}{
+		{"RTC_CREATE_PER_MINUTE", &c.CreatePerMinute, 30}, {"RTC_CREATE_BURST", &c.CreateBurst, 6},
+		{"RTC_INVITE_PER_MINUTE", &c.InvitePerMinute, 120}, {"RTC_INVITE_BURST", &c.InviteBurst, 32},
+		{"RTC_JOIN_PER_MINUTE", &c.JoinPerMinute, 60}, {"RTC_JOIN_BURST", &c.JoinBurst, 12},
+	} {
+		value, e := positiveInt32FromEnv(field.name, field.fallback)
+		if e != nil {
+			return c, e
+		}
+		*field.target = int(value)
+	}
+	if err := c.DefaultRequestLimits(); err != nil {
+		return c, err
+	}
+	workers, err := positiveInt32FromEnv("RTC_RECONCILE_WORKERS", 4)
+	if err != nil || workers > 64 {
+		return c, fmt.Errorf("RTC_RECONCILE_WORKERS must be between 1 and 64")
+	}
+	c.ReconcileWorkers = int(workers)
+	if c.CapacityVerified, err = boolFromEnv("RTC_CAPACITY_VERIFIED", false); err != nil {
+		return c, err
+	}
+	for _, field := range []struct {
+		name   string
+		target *int
+	}{
+		{"RTC_MAX_ROOMS", &c.MaxRooms}, {"RTC_MAX_SEATS", &c.MaxSeats},
+		{"RTC_MAX_ADMISSIONS", &c.MaxAdmissions}, {"RTC_MAX_INVITATIONS", &c.MaxInvitations},
+		{"RTC_MAX_NOTIFICATION_DELIVERIES", &c.MaxNotificationDeliveries},
+	} {
+		if strings.TrimSpace(os.Getenv(field.name)) == "" && !enabled {
+			continue
+		}
+		value, e := positiveInt32FromEnv(field.name, 0)
+		if e != nil || value <= 0 {
+			return c, fmt.Errorf("%s must explicitly specify a positive deployment quota", field.name)
+		}
+		*field.target = int(value)
+	}
+	if enabled && !c.CapacityVerified {
+		return c, fmt.Errorf("RTC_CAPACITY_VERIFIED must be true after deployment capacity acceptance before enabling RTC")
+	}
+	for _, field := range []struct {
+		name     string
+		target   *int
+		fallback int32
+	}{
+		{"RTC_ADMISSION_MAX_QUEUE_DELAY_MS", &c.MaxQueueDelayMS, 1000},
+		{"RTC_ADMISSION_MAX_RECONCILE_AGE_MS", &c.MaxReconcileAgeMS, 6000},
+	} {
+		value, e := positiveInt32FromEnv(field.name, field.fallback)
+		if e != nil {
+			return c, e
+		}
+		*field.target = int(value)
+	}
+	if c.InternalURL, err = requiredHTTPURLEnv("LIVEKIT_INTERNAL_URL"); err != nil {
+		return c, err
+	}
+	if c.LiveKitURL, err = requiredEnv("LIVEKIT_URL"); err != nil {
+		return c, err
+	}
+	u, parseErr := url.Parse(c.LiveKitURL)
+	if parseErr != nil || (u.Scheme != "wss" && u.Scheme != "ws") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return c, fmt.Errorf("LIVEKIT_URL must be a WS(S) URL for the RTC admission gateway")
+	}
+	if c.APIKey, err = requiredEnv("LIVEKIT_API_KEY"); err != nil {
+		return c, err
+	}
+	if c.APISecret, err = requiredEnv("LIVEKIT_API_SECRET"); err != nil {
+		return c, err
+	}
+	if err := loadLiveKitSigningKeys(&c); err != nil {
+		return c, err
+	}
+	raw, err := requiredEnv("RTC_CREDENTIAL_KEY")
+	if err != nil {
+		return c, err
+	}
+	c.CredentialKey, err = hex.DecodeString(raw)
+	if err != nil || len(c.CredentialKey) != 32 {
+		return c, fmt.Errorf("RTC_CREDENTIAL_KEY must contain 32 bytes encoded as hexadecimal")
+	}
+	if err := loadRTCCredentialKeys(&c); err != nil {
+		return c, err
+	}
+	return c, nil
+}
+
 func Load() (Config, error) {
 	cfg := Config{}
 
@@ -109,6 +262,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.Push = push
+	rtc, err := loadRTCConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RTC = rtc
 	storage, err := loadStorageConfig()
 	if err != nil {
 		return Config{}, err

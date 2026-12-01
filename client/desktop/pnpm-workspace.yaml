@@ -2,6 +2,7 @@ packages:
   - "."
 
 allowBuilds:
+  agent-browser: false
   electron: true
   electron-winstaller: false
   esbuild: true

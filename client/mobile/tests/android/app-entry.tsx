@@ -1,0 +1,86 @@
+import React, { useEffect, useState } from "react"
+import { ActivityIndicator } from "react-native"
+import { App } from "expo-router/build/qualified-entry"
+import { renderRootComponent } from "expo-router/build/renderRootComponent"
+import { Room, RoomEvent } from "livekit-client"
+import AsyncStorage from "@react-native-async-storage/async-storage"
+import { login } from "@/data/auth/auth-api"
+import { accountStore } from "@/data/auth/account-runtime-instance"
+import { createAccountRecord } from "@/data/auth/account-store"
+import { savePushDelegation, savePushInstallation } from "@/notifications/push-registration-store"
+
+// This entry is selected only by app-test.init.gradle; the production entry
+// remains expo-router/entry. It prepares fixtures, then renders the real App.
+const base = process.env.EXPO_PUBLIC_RTC_E2E_URL!
+const nonce = process.env.EXPO_PUBLIC_RTC_E2E_NONCE!
+if (!base?.startsWith("https://127.0.0.1:") || !nonce) throw new Error("isolated native fixture required")
+const headers = { Authorization: `Bearer ${nonce}`, "Content-Type": "application/json" }
+const observe = (data: Record<string, unknown>) => fetch(base + "/__rtc-mobile/observe", {
+  method: "POST", headers, body: JSON.stringify(data),
+}).catch(() => undefined)
+
+// Observe actual SDK connections and RTP stats. No business or media operation
+// is synthesized, and no samples or media credentials leave the SDK.
+const intervals = new WeakMap<Room, ReturnType<typeof setInterval>>()
+const emit = Room.prototype.emit as (...args: any[]) => boolean
+Room.prototype.emit = function (event: any, ...args: any[]) {
+  const result = emit.call(this, event, ...args)
+  if (event === RoomEvent.Disconnected) {
+    clearInterval(intervals.get(this)); intervals.delete(this)
+    void observe({ event: "disconnected" })
+  }
+  if (event !== RoomEvent.Connected) return result
+  const room = this
+  void room.getSid().then(sid => observe({ event: "connected", sid }))
+  const report = async () => {
+    let packets = 0
+    for (const participant of room.remoteParticipants.values()) {
+      for (const publication of participant.audioTrackPublications.values()) {
+        const stats = await publication.track?.getRTCStatsReport()
+        stats?.forEach(stat => { if (stat.type === "inbound-rtp" && !stat.isRemote) packets += Number(stat.packetsReceived ?? 0) })
+      }
+    }
+    if (packets > 0) void observe({ event: "audio", packets })
+  }
+  clearInterval(intervals.get(room))
+  intervals.set(room, setInterval(() => void report().catch(() => undefined), 500))
+  return result
+}
+
+async function prepare() {
+  const response = await fetch(base + "/__rtc-mobile/bootstrap", { headers })
+  if (!response.ok) throw new Error("native fixture unavailable")
+  const fixture = await response.json()
+  const index = await accountStore.hydrate()
+  const restored = index.accounts.some(account => account.userId === fixture.userId)
+  if (!restored) {
+    await AsyncStorage.setItem("@magicchat/servers/v1", JSON.stringify({
+      customServers: [{ id: fixture.serverId, url: base, name: "RTC native fixture", isBuiltIn: false }],
+      recentServerId: fixture.serverId, selectedServerId: fixture.serverId,
+    }))
+    await login(base, { account: fixture.email, password: fixture.password }, {
+      onMobileSession: async credential => {
+        const account = createAccountRecord({ serverId: fixture.serverId, url: base, userId: fixture.userId,
+          name: "Bob", email: fixture.email, lastUsedAt: new Date().toISOString() })
+        await accountStore.installAccount(account, credential)
+        await accountStore.commitActive(account.id, (await accountStore.hydrate()).revision)
+        const future = "2099-01-01T00:00:00.000Z"
+        await savePushInstallation({ appVersion: "2.9.2", environment: "development", installationId: fixture.installationId,
+          managementToken: "fixture-management-token", platform: "android", provider: "jpush", providerToken: "fixture-registration-token" })
+        await savePushDelegation({ accountId: account.id, expiresAt: future, grantId: fixture.grantId,
+          installationId: fixture.installationId, lastSyncedAt: new Date().toISOString(), platform: "android", privateRegistrationVersion: 3,
+          sendToken: "fixture-send-token", status: "registered", target: { id: fixture.serverId, url: base, userId: fixture.userId } })
+      },
+    })
+  }
+  await observe({ event: "boot", restored })
+}
+
+function NativeApplicationTest() {
+  const [ready, setReady] = useState(false)
+  useEffect(() => { void prepare().then(() => setReady(true)).catch(error => {
+    void observe({ event: "startup-error", message: String(error) })
+  }) }, [])
+  return ready ? <App /> : <ActivityIndicator />
+}
+renderRootComponent(NativeApplicationTest)

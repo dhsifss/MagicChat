@@ -1,6 +1,9 @@
 import type { AuthResult, AuthUser } from "./auth"
 
+export type RTCRequestInput = { targetId: string; deviceId: string; ringDeviceId?: string; path: string; method: "GET" | "POST" | "PATCH"; body?: Record<string, unknown>; key?: string }
+
 export const ACCOUNT_DATA_CHANNELS = {
+ rtc: "desktop-next:v1:rtc-request",
   initialize: "desktop-next:v1:account-data-initialize",
   refreshAll: "desktop-next:v1:account-data-refresh-all",
   getProfile: "desktop-next:v1:account-profile-get",
@@ -95,6 +98,7 @@ export type MessageSendFailure = {
   message: string
 }
 export type AccountDataChangedEvent = {
+ rtc?: boolean
   targetId: string
   revision: number
   domains: AccountDataDomain[]
@@ -319,7 +323,7 @@ export type DesktopLocalAttachment = {
 }
 
 export type DesktopMessageBody =
-  | { type: "text" | "markdown"; content: string }
+  | { type: "text" | "markdown"; content: string; rtc?: import("../../../shared/rtc-record").RTCMessageReference }
   | {
       type: "choice"
       content: string
@@ -794,6 +798,7 @@ export type SubmitChoiceResponseInput = {
 }
 
 export interface AccountDataBridge {
+ rtc(input: RTCRequestInput): Promise<AuthResult<unknown>>
   initialize(targetId: string): Promise<AuthResult<null>>
   refreshAll(targetId: string): Promise<AuthResult<null>>
   getProfile(targetId: string): Promise<AuthResult<AuthUser>>

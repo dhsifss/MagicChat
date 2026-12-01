@@ -1,0 +1,26 @@
+# Copy outside the repository and replace the TURN hostname, webhook URL/key,
+# and relay range for the media host. See docs/livekit.md.
+port: 7880
+key_file: /run/secrets/livekit-keys.yaml
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: true
+room:
+  auto_create: false
+  empty_timeout: 360
+  departure_timeout: 360
+turn:
+  enabled: true
+  domain: turn.example.com
+  tls_port: 443
+  udp_port: 3478
+  cert_file: /run/secrets/turn-fullchain.pem
+  key_file: /run/secrets/turn-key.pem
+  external_tls: false
+  relay_range_start: 30000
+  relay_range_end: 30100
+webhook:
+  api_key: magicchat
+  urls:
+    - https://chat.example.com/api/client/rtc/livekit/webhook

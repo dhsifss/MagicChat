@@ -271,6 +271,7 @@ export type MessageChoiceUpdatedEvent = {
 }
 
 export type ClientTextMessageBody = {
+ rtc?: import("../../../shared/rtc-record").RTCMessageReference
   content: string
   type: "text"
 }

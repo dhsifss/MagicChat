@@ -16,14 +16,25 @@
           "NSAllowsArbitraryLoads": true
         },
         "NSPhotoLibraryAddUsageDescription": "即应需要将您主动保存的聊天图片写入相册，例如将联系人发送的图片保存到系统“照片”。",
-        "NSPhotoLibraryUsageDescription": "即应需要访问您选择的照片和视频，用于在聊天中发送图片或视频。"
+        "NSPhotoLibraryUsageDescription": "即应需要访问您选择的照片和视频，用于在聊天中发送图片或视频。",
+        "NSMicrophoneUsageDescription": "允许即应使用麦克风进行语音通话、会议和发送语音消息",
+        "NSCameraUsageDescription": "允许即应使用摄像头进行视频会议、扫描二维码和拍摄图片",
+        "UIBackgroundModes": [
+          "audio",
+          "remote-notification",
+          "voip"
+        ]
       }
     },
     "android": {
       "package": "cloud.baizhi.chat",
       "versionCode": 35,
       "permissions": [
-        "android.permission.REQUEST_INSTALL_PACKAGES"
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.CAMERA",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.BLUETOOTH_CONNECT"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#13B8A7",
@@ -38,11 +49,20 @@
       "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
+      [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication",
+            "enableScreenShareService": false
+          }
+        }
+      ],
       "expo-router",
       [
         "expo-camera",
         {
-          "cameraPermission": "允许即应使用相机扫描二维码"
+          "cameraPermission": "允许即应使用摄像头进行视频会议、扫描二维码和拍摄图片"
         }
       ],
       "./plugins/with-message-selection-menu",
@@ -68,7 +88,7 @@
         "expo-image-picker",
         {
           "cameraPermission": "允许即应使用相机拍摄并发送图片",
-          "microphonePermission": "允许即应使用麦克风录制并发送语音消息",
+          "microphonePermission": "允许即应使用麦克风进行语音通话、会议和发送语音消息",
           "photosPermission": "即应需要访问您选择的照片和视频，用于在聊天中发送图片或视频。"
         }
       ],
@@ -96,7 +116,7 @@
         "expo-audio",
         {
           "enableBackgroundPlayback": false,
-          "microphonePermission": "允许即应使用麦克风录制并发送语音消息"
+          "microphonePermission": "允许即应使用麦克风进行语音通话、会议和发送语音消息"
         }
       ],
       "expo-status-bar",

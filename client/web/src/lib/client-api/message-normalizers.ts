@@ -1,3 +1,4 @@
+import { normalizeRTCReference } from "../../../../shared/rtc-record"
 import { ClientDataRequestError, normalizeVisibility } from "./core"
 import { normalizeChartMessageBody } from "./chart-message-normalizer"
 import type {
@@ -309,6 +310,7 @@ function normalizeMessageBody(
     return {
       content: body.content,
       type: "text",
+      rtc: normalizeRTCReference(body.rtc),
     }
   }
 

@@ -2,6 +2,7 @@ import type { BrowserWindow } from "electron"
 import {
   ACCOUNT_DATA_CHANNELS,
   type AddGroupMembersInput,
+ type RTCRequestInput,
   type AddProjectTaskCommentInput,
   type BindConversationProjectInput,
   type CreateProjectInput,
@@ -62,6 +63,7 @@ export function registerAccountDataIpc({
   selectedMessageFiles: SelectedMessageFileStore
   getMainWindow: () => BrowserWindow | null
 }) {
+  handle(ACCOUNT_DATA_CHANNELS.rtc, (input) => auth.rtc(input as RTCRequestInput))
   handle(ACCOUNT_DATA_CHANNELS.initialize, (input) => auth.initializeAccountData(input as string))
   handle(ACCOUNT_DATA_CHANNELS.refreshAll, (input) => auth.refreshAll(input as string))
   handle(ACCOUNT_DATA_CHANNELS.getProfile, (input) => auth.getProfile(input as string))

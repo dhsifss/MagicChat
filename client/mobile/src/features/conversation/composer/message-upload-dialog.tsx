@@ -1,3 +1,4 @@
+import { useVideoAudioFocus } from "@/infrastructure/audio/use-video-audio-focus"
 import { FileText } from "lucide-react-native"
 import { useRef, useState } from "react"
 import { Image, StyleSheet, View } from "react-native"
@@ -148,11 +149,12 @@ export function MessageUploadDialog({
 
 function VideoUploadPreview({ uri }: { uri: string }) {
   const player = useVideoPlayer(uri)
+  const audioAllowed=useVideoAudioFocus(player)
   return (
     <VideoView
       contentFit="contain"
       fullscreenOptions={{ enable: true }}
-      nativeControls
+      nativeControls={audioAllowed}
       player={player}
       style={styles.video}
     />

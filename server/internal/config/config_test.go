@@ -288,3 +288,99 @@ func setRequiredEnvironment(t *testing.T) {
 		t.Setenv(name, value)
 	}
 }
+
+func TestRTCDrainKeepsCredentialsConfigured(t *testing.T) {
+	t.Setenv("RTC_ENABLED", "false")
+	t.Setenv("LIVEKIT_URL", "wss://chat.example.com/api/client/rtc/livekit")
+	t.Setenv("LIVEKIT_INTERNAL_URL", "http://livekit:7880")
+	t.Setenv("LIVEKIT_API_KEY", "test-key")
+	t.Setenv("LIVEKIT_API_SECRET", "test-secret")
+	t.Setenv("RTC_CREDENTIAL_KEY", strings.Repeat("01", 32))
+	t.Setenv("RTC_RECONCILE_WORKERS", "")
+	for _, name := range []string{"RTC_CREATE_PER_MINUTE", "RTC_CREATE_BURST", "RTC_INVITE_PER_MINUTE", "RTC_INVITE_BURST", "RTC_JOIN_PER_MINUTE", "RTC_JOIN_BURST"} {
+		t.Setenv(name, "")
+	}
+	cfg, err := loadRTCConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Enabled || cfg.APISecret == "" || len(cfg.CredentialKey) != 32 {
+		t.Fatal("drain disabled cleanup credentials")
+	}
+	if cfg.ReconcileWorkers != 4 {
+		t.Fatal("incorrect default workers")
+	}
+	if cfg.CreatePerMinute != 30 || cfg.CreateBurst != 6 || cfg.InvitePerMinute != 120 || cfg.InviteBurst != 32 || cfg.JoinPerMinute != 60 || cfg.JoinBurst != 12 {
+		t.Fatalf("request defaults: %+v", cfg)
+	}
+	for _, name := range []string{"RTC_CREATE_PER_MINUTE", "RTC_CREATE_BURST", "RTC_INVITE_PER_MINUTE", "RTC_INVITE_BURST", "RTC_JOIN_PER_MINUTE", "RTC_JOIN_BURST"} {
+		for _, bad := range []string{"0", "-1", "invalid"} {
+			t.Setenv(name, bad)
+			if _, err := loadRTCConfig(); err == nil {
+				t.Fatalf("accepted %s=%s", name, bad)
+			}
+		}
+		t.Setenv(name, "")
+	}
+	t.Setenv("RTC_CREATE_BURST", "31")
+	if _, err := loadRTCConfig(); err == nil {
+		t.Fatal("burst can exceed minute budget")
+	}
+	t.Setenv("RTC_CREATE_BURST", "10")
+	t.Setenv("RTC_CREATE_PER_MINUTE", "40")
+	custom, err := loadRTCConfig()
+	if err != nil || custom.CreateBurst != 10 || custom.CreatePerMinute != 40 {
+		t.Fatalf("custom request limits: %+v %v", custom, err)
+	}
+	t.Setenv("RTC_CREATE_BURST", "")
+	t.Setenv("RTC_CREATE_PER_MINUTE", "")
+	for _, value := range []string{"0", "-1", "65", "invalid"} {
+		t.Setenv("RTC_RECONCILE_WORKERS", value)
+		if _, err := loadRTCConfig(); err == nil {
+			t.Fatalf("accepted workers=%s", value)
+		}
+	}
+	t.Setenv("RTC_RECONCILE_WORKERS", "8")
+	cfg, err = loadRTCConfig()
+	if err != nil || cfg.ReconcileWorkers != 8 {
+		t.Fatalf("custom workers: %+v %v", cfg, err)
+	}
+	t.Setenv("RTC_CREDENTIAL_KEY", "invalid")
+	if _, err = loadRTCConfig(); err == nil {
+		t.Fatal("accepted malformed credential key")
+	}
+}
+
+func TestRTCRequiresExplicitVerifiedDeploymentCapacity(t *testing.T) {
+	t.Setenv("RTC_ENABLED", "true")
+	t.Setenv("RTC_RECONCILE_WORKERS", "4")
+	t.Setenv("LIVEKIT_URL", "wss://chat.example.com/api/client/rtc/livekit")
+	t.Setenv("LIVEKIT_INTERNAL_URL", "http://livekit:7880")
+	t.Setenv("LIVEKIT_API_KEY", "key")
+	t.Setenv("LIVEKIT_API_SECRET", "secret")
+	t.Setenv("RTC_CREDENTIAL_KEY", strings.Repeat("01", 32))
+	for _, name := range []string{"RTC_MAX_ROOMS", "RTC_MAX_SEATS", "RTC_MAX_ADMISSIONS", "RTC_MAX_INVITATIONS", "RTC_MAX_NOTIFICATION_DELIVERIES"} {
+		t.Setenv(name, "10")
+	}
+	t.Setenv("RTC_CAPACITY_VERIFIED", "false")
+	if _, err := loadRTCConfig(); err == nil {
+		t.Fatal("enabled before capacity acceptance")
+	}
+	t.Setenv("RTC_CAPACITY_VERIFIED", "true")
+	for _, name := range []string{"RTC_MAX_ROOMS", "RTC_MAX_SEATS", "RTC_MAX_ADMISSIONS", "RTC_MAX_INVITATIONS", "RTC_MAX_NOTIFICATION_DELIVERIES"} {
+		for _, value := range []string{"", "0", "-1", "bad"} {
+			t.Setenv(name, value)
+			if _, err := loadRTCConfig(); err == nil {
+				t.Fatalf("accepted %s=%q", name, value)
+			}
+		}
+		t.Setenv(name, "10")
+	}
+	cfg, err := loadRTCConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.MaxRooms != 10 || cfg.MaxSeats != 10 || cfg.MaxAdmissions != 10 || cfg.MaxInvitations != 10 || cfg.MaxNotificationDeliveries != 10 || cfg.MaxQueueDelayMS != 1000 || cfg.MaxReconcileAgeMS != 6000 {
+		t.Fatalf("unexpected quota config: %+v", cfg)
+	}
+}

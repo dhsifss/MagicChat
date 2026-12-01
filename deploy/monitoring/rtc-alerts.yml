@@ -1,0 +1,45 @@
+groups:
+  - name: magicchat-rtc
+    rules:
+      - alert: MagicChatRTCQuarantineUnresolved
+        expr: magicchat_rtc_oldest_quarantine_seconds > 60
+        for: 15s
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC account media cleanup has not been confirmed for over 60 seconds
+      - alert: MagicChatRTCReconcileDelayed
+        expr: magicchat_rtc_oldest_reconcile_seconds > 6
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC media reconciliation is delayed
+      - alert: MagicChatRTCReconcileQueueDelayed
+        expr: magicchat_rtc_oldest_queued_seconds > 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC reconciliation has queued for over one second
+      - alert: MagicChatRTCPermissionConvergenceDelayed
+        expr: magicchat_rtc_oldest_permission_seconds > 5
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC media permissions have not converged within five seconds
+      - alert: MagicChatRTCDeploymentCapacityNearLimit
+        expr: (magicchat_rtc_resources / magicchat_rtc_resource_limit > 0.9) and (magicchat_rtc_resource_limit > 0)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC deployment resources are close to the configured quota
+      - alert: MagicChatRTCNotificationFailure
+        expr: magicchat_rtc_notifications{status="failed"} > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: RTC call notification deliveries have failed

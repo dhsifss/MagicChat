@@ -1,0 +1,13 @@
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: true
+room:
+  auto_create: false
+  empty_timeout: 360
+  departure_timeout: 360
+webhook:
+  api_key: magicchat
+  urls:
+    - http://server:20080/api/client/rtc/livekit/webhook

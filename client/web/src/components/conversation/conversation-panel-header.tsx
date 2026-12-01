@@ -1,3 +1,4 @@
+import { RTCButtons, RTCSettingsButton } from "@/features/rtc/rtc-provider"
 import type { ReactNode } from "react"
 import {
   Bot,
@@ -86,6 +87,8 @@ export function ConversationPanelHeader({
       </div>
       <div className="flex shrink-0 items-center gap-1">
         {actions}
+ <RTCButtons conversationId={conversation.id} type={conversation.type} />
+ <RTCSettingsButton />
         {conversation.type === "group" && (
           <AddGroupMembersDialog conversation={conversation} />
         )}

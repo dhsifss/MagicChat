@@ -15,14 +15,16 @@ test("冷启动验证凭据后先进入本地界面并后台同步", async () =>
   assert.match(rootLayout, /MINIMUM_SPLASH_TIME_MS = 500/)
   assert.doesNotMatch(rootLayout, /isMessageBootstrapComplete/)
   assert.match(authProvider, /accountStore\.getCredential\(account\.id\)/)
-  assert.match(authProvider, /queryClient\.setQueryData\(queryKeys\.currentUser\(target\)/)
+  assert.match(authProvider, /queryClient\.setQueryData<ClientUser>\(queryKeys\.currentUser\(target\)/)
   assert.match(authProvider, /const \{ completion, preparation \} = beginBootstrap\(account\)/)
   assert.match(authProvider, /publish\(next, snapshot, "authenticated"\)/)
   assert.match(authProvider, /queryClient\.invalidateQueries\(\{/)
   assert.match(authProvider, /void completion\.catch\(\(\) => undefined\)/)
+  const coldStart = authProvider.slice(authProvider.indexOf("await migrateLegacyAccount("), authProvider.indexOf("const markReauthRequired"))
+  assert.ok(coldStart.indexOf('publish(next, snapshot, "authenticated")') >= 0)
   assert.ok(
-    authProvider.indexOf('publish(next, snapshot, "authenticated")') <
-      authProvider.indexOf("void completion.catch(() => undefined)")
+    coldStart.indexOf('publish(next, snapshot, "authenticated")') <
+      coldStart.indexOf("void completion.catch(() => undefined)")
   )
   assert.match(messagesScreen, /useLatestLocalMessages\(session, conversations\)/)
   assert.match(messagesScreen, /onConversationPressIn=\{handleConversationPressIn\}/)

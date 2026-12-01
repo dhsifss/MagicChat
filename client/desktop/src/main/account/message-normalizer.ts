@@ -1,3 +1,4 @@
+import { normalizeRTCReference } from "../../../../shared/rtc-record.ts"
 import type {
   DesktopMessage,
   DesktopMessageBody,
@@ -194,7 +195,7 @@ function normalizeBody(value: unknown, depth: number): DesktopMessageBody {
   if (!body) return { type: "unsupported" }
   const type = stringValue(body.type)
   if ((type === "text" || type === "markdown") && typeof body?.content === "string") {
-    return { type, content: body.content }
+    return { type, content: body.content, ...(type === "text" && body.rtc ? { rtc: normalizeRTCReference(body.rtc) } : {}) }
   }
   if (
     type === "choice" &&

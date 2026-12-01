@@ -7,6 +7,7 @@ import type {
 } from "@/realtime/realtime-client"
 
 export type RealtimeContextValue = RealtimeSnapshot & {
+ subscribeRTC?: (handler: () => void) => () => void
   isRecovering: boolean
   refreshGroupProfile: (groupId: string) => Promise<void>
   activateConversation: (conversationId: string) => () => void

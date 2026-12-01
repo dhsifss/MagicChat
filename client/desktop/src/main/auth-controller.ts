@@ -279,6 +279,8 @@ export class AuthController {
     return this.initializeAccountRuntime(active, runtime, () => runtime.refreshAll(), false)
   }
 
+  async rtc(...args: Parameters<AccountDataFacade["rtc"]>) { return this.accountData.rtc(...args) }
+
   async getProfile(targetId: string) {
     const user = await this.accountData.getProfile(targetId)
     if (this.active?.targetId === targetId) this.active.user = user

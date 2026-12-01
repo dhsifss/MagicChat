@@ -12,6 +12,7 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: path.join(directory, "src/preload/index.ts"),
+          rtcIncoming: path.join(directory,"src/preload/rtc-incoming.ts"),
           mediaPreview: path.join(directory, "src/preload/media-preview.ts"),
           screenshot: path.join(directory, "src/preload/screenshot.ts"),
         },

@@ -8,12 +8,14 @@
 
 ## 架构与设计
 
-- [语音通话与音视频会议设计（LiveKit）](livekit-design.md)
+- [语音通话与音视频会议设计](livekit-design.md)
 - [对话状态功能设计](conversation-status-design.md)
 - [用户资料缓存与活动时间合并写入](server-account-cache.md)
 - [消息分区设计](../server/docs/message-partitions.md)
 
-## 推送与运维
+## 部署、运维与测试
 
+- [LiveKit 部署与运维](livekit.md)
+- [LiveKit 测试与性能基线](livekit-testing.md)
 - [手机推送运行监控](mobile-push-operations.md)
 - [JPush Android 真机 POC](jpush-poc.md)

@@ -1,3 +1,8 @@
+import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
+import { DesktopRTCSystem } from "./rtc-system"
+import { bindRTCSystemLifecycle } from "./rtc-system-lifecycle"
+import { createRTCIncomingWindow } from "./rtc-incoming-window"
+import { RTC_SYSTEM_CHANNELS, type DesktopRTCSystemState } from "../shared/rtc-system"
 import { lstat, readFile, readdir, stat } from "node:fs/promises"
 import path from "node:path"
 import {
@@ -8,6 +13,7 @@ import {
   Menu,
   nativeImage,
   powerMonitor,
+  powerSaveBlocker,
   Notification as SystemNotification,
   session,
   screen,
@@ -84,6 +90,7 @@ const mainWindowSizeStore = new MainWindowSizeStore(app.getPath("userData"))
 let mainWindow: BrowserWindow | null = null
 const mainWindowMessages = new MainWindowMessages(() => mainWindow)
 const rendererEventChannels = new Set<string>([
+ RTC_SYSTEM_CHANNELS.action,
   DESKTOP_CHANNELS.openSettings,
   DESKTOP_CHANNELS.requestSignOut,
   DESKTOP_CHANNELS.requestQuit,
@@ -471,6 +478,15 @@ void app.whenReady().then(async () => {
   powerMonitor.on("suspend", suspendPresence)
   powerMonitor.on("unlock-screen", resumePresence)
   powerMonitor.on("resume", resumePresence)
+  const rtcSystem=new DesktopRTCSystem({
+   isActiveTarget:(id)=>auth.isActiveTarget(id),
+   createWindow:(call,action,closed)=>createRTCIncomingWindow(path.join(__dirname,"../preload/rtcIncoming.cjs"),call,action,closed),
+   preventSleep:()=>powerSaveBlocker.start("prevent-app-suspension"),
+   allowSleep:(id)=>{if(powerSaveBlocker.isStarted(id))powerSaveBlocker.stop(id)},
+   backgroundThrottling:(enabled)=>{if(mainWindow && !mainWindow.isDestroyed())mainWindow.webContents.setBackgroundThrottling(enabled)},
+   action:(event)=>{showMainWindow();mainWindowMessages.send(RTC_SYSTEM_CHANNELS.action,event)},
+  })
+  const disposeRTCSystemLifecycle = bindRTCSystemLifecycle(rtcSystem, () => mainWindow)
   const mediaPreview = new MediaPreviewWindow(
     path.join(__dirname, "../preload/mediaPreview.cjs"),
     path.join(__dirname, "../renderer/index.html"),
@@ -516,6 +532,8 @@ void app.whenReady().then(async () => {
       }),
     )
   }
+  handleIpc(RTC_SYSTEM_CHANNELS.sync,async(input)=>{rtcSystem.sync(input as DesktopRTCSystemState);return null})
+  handleIpc(RTC_SYSTEM_CHANNELS.clear,async(input)=>{if(isRecord(input) && typeof input.targetId==="string" && typeof input.controllerId==="string")rtcSystem.clear(input.targetId,input.controllerId);return null})
   ipcMain.on(DESKTOP_CHANNELS.rendererReady, (event, channel: unknown, ready: unknown) => {
     if (
       typeof channel !== "string" ||
@@ -936,12 +954,36 @@ void app.whenReady().then(async () => {
       details.isMainFrame,
     ),
   )
+  session.defaultSession.setDisplayMediaRequestHandler(
+    createRTCDisplayMediaHandler({
+      platform: process.platform,
+      isMainFrame: (frame) => frame === mainWindow?.webContents.mainFrame,
+      selectSource: async () => {
+        const { desktopCapturer, dialog } = await import("electron")
+        const sources = (
+          await desktopCapturer.getSources({ types: ["screen", "window"] })
+        ).slice(0, 8)
+        if (sources.length === 0) return undefined
+        const { response } = await dialog.showMessageBox(mainWindow!, {
+          type: "question",
+          title: "共享屏幕",
+          message: "选择要共享的屏幕或窗口",
+          buttons: [...sources.map((source) => source.name), "取消"],
+          cancelId: sources.length,
+          defaultId: sources.length,
+        })
+        return sources[response]
+      },
+    }),
+    { useSystemPicker: true },
+  )
   session.defaultSession.on("will-download", (event) => event.preventDefault())
 
   createWindow()
   createTray()
   app.on("activate", showMainWindow)
   app.once("before-quit", () => {
+    disposeRTCSystemLifecycle()
     clearUnreadAttention()
     shortcuts.close()
     screenshot.close()

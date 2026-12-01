@@ -150,6 +150,12 @@ export function isSafeWebUrl(value: unknown): value is string {
 }
 
 export interface DesktopBridge {
+ readonly rtcSystem: {
+  sync(value: import("./rtc-system").DesktopRTCSystemState): Promise<AuthResult<null>>
+  clear(targetId:string,controllerId:string): Promise<AuthResult<null>>
+  onAction(callback:(value:import("./rtc-system").DesktopRTCAction)=>void):()=>void
+ }
+
   readonly taskWindows: import("./task-window").TaskWindowOpener
   readonly auth: AuthBridge
   readonly accountData: AccountDataBridge

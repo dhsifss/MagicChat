@@ -1,3 +1,4 @@
+import { RTC_SYSTEM_CHANNELS, type DesktopRTCAction } from "../shared/rtc-system"
 import { contextBridge, ipcRenderer, webUtils } from "electron"
 import { ACCOUNT_DATA_CHANNELS, type AccountDataChangedEvent } from "../shared/account-data"
 import { DESKTOP_CHANNELS, type DesktopBridge, type UpdateProgress } from "../shared/desktop"
@@ -30,6 +31,11 @@ const subscribeAccountDataChanged = createSubscriptionMultiplexer<AccountDataCha
 )
 
 const bridge: DesktopBridge = {
+ rtcSystem:{
+  sync:(value)=>ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.sync,value),
+  clear:(targetId,controllerId)=>ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.clear,{targetId,controllerId}),
+  onAction:(callback)=>subscribe<DesktopRTCAction>(RTC_SYSTEM_CHANNELS.action,callback),
+ },
   taskWindows: {
     open: (input) => ipcRenderer.invoke(TASK_WINDOW_CHANNELS.open, input),
     notifyChanged: (change) => ipcRenderer.invoke(TASK_WINDOW_CHANNELS.notifyChanged, change),
@@ -91,6 +97,7 @@ const bridge: DesktopBridge = {
   accountData: {
     initialize: (targetId) => ipcRenderer.invoke(ACCOUNT_DATA_CHANNELS.initialize, targetId),
     refreshAll: (targetId) => ipcRenderer.invoke(ACCOUNT_DATA_CHANNELS.refreshAll, targetId),
+    rtc: (input) => ipcRenderer.invoke(ACCOUNT_DATA_CHANNELS.rtc, input),
     getProfile: (targetId) => ipcRenderer.invoke(ACCOUNT_DATA_CHANNELS.getProfile, targetId),
     updateProfile: (input) => ipcRenderer.invoke(ACCOUNT_DATA_CHANNELS.updateProfile, input),
     uploadProfileAvatar: (input) =>

@@ -30,6 +30,7 @@ import (
 	mobilepushapp "app/internal/application/mobilepush"
 	projectapp "app/internal/application/project"
 	reportapp "app/internal/application/report"
+	"app/internal/application/rtc"
 	searchapp "app/internal/application/search"
 	settingsapp "app/internal/application/settings"
 	taskapp "app/internal/application/task"
@@ -38,6 +39,7 @@ import (
 	"app/internal/config"
 	externalauthinfra "app/internal/infrastructure/externalauth"
 	"app/internal/infrastructure/filestorage"
+	livekitinfra "app/internal/infrastructure/livekit"
 	mailinfra "app/internal/infrastructure/mail"
 	searchinfra "app/internal/infrastructure/search"
 	"app/internal/realtime"
@@ -49,6 +51,7 @@ import (
 )
 
 type Server struct {
+	rtc                 *rtc.Service
 	db                  *gorm.DB
 	cfg                 config.Config
 	accounts            *account.Service
@@ -208,6 +211,13 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 		DB: db, Projects: server.projects,
 	})
 	directMessaging := directmessagepolicy.New(server.settings)
+	if cfg.RTC.APISecret != "" {
+		var err error
+		server.rtc, err = rtc.New(db, cfg.RTC, livekitinfra.New(cfg.RTC), directMessaging)
+		if err != nil {
+			panic(err)
+		}
+	}
 	server.conversations = conversationapp.NewService(conversationapp.Dependencies{
 		AppEvents:       server,
 		AppEventLocker:  &server.appEventMu,
@@ -291,7 +301,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	}
 	var mobilePushErr error
 	server.mobilePush, mobilePushErr = mobilepushapp.NewService(mobilepushapp.Dependencies{
-		DB: db, Cipher: pushCipher, Gateway: pushGateway, Enabled: cfg.Push.Enabled,
+		DB: db, Cipher: pushCipher, Gateway: pushGateway, Enabled: cfg.Push.Enabled, RTCEnabled: server.rtc != nil, RTCMaxDeliveries: cfg.RTC.MaxNotificationDeliveries,
 	})
 	if mobilePushErr != nil {
 		panic(mobilePushErr)
@@ -323,6 +333,11 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	server.clientInfo.RegisterPublicRoutes(router)
 	router.GET("/api/app/ws", server.appWebSocket)
 
+	router.GET("/api/client/rtc/livekit/rtc", server.rtcSignal)
+	router.GET("/api/client/rtc/livekit/rtc/validate", server.rtcSignal)
+	router.GET("/api/client/rtc/livekit/rtc/v1", server.rtcSignal)
+	router.GET("/api/client/rtc/livekit/rtc/v1/validate", server.rtcSignal)
+	router.POST("/api/client/rtc/livekit/webhook", server.rtcWebhook)
 	client := router.Group("/api/client", server.clientAccounts.RequireSession)
 	server.clientAccounts.RegisterProtectedRoutes(client)
 	clientDeactivation.RegisterRoutes(client)
@@ -338,6 +353,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	clientapi.NewEntitySyncAPI(server.entitySync).RegisterRoutes(client)
 	server.clientMessages.RegisterRoutes(client)
 	server.clientPush.RegisterRoutes(client)
+	clientapi.NewRTCAPI(server.rtc, cfg.RTC.Enabled).RegisterRoutes(client)
 	server.clientSearch.RegisterRoutes(client)
 	client.GET("/ws", server.clientWebSocket)
 	client.GET("/asr/realtime", server.clientASRWebSocket)
@@ -355,6 +371,11 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 		go server.runEntityChangeWorker(workerContext)
 		go server.tasks.RunReminderWorker(workerContext)
 		go server.mobilePush.RunWorker(workerContext)
+		if server.rtc != nil {
+			go server.rtc.Run(workerContext)
+			go server.rtc.RunMaintenance(workerContext)
+			go server.runRTCEvents(workerContext)
+		}
 	}
 	return router, server.accounts
 }

@@ -1,3 +1,4 @@
+import { MobileRTCProvider } from "@/features/rtc/rtc-provider"
 import { Redirect, Stack } from "expo-router"
 
 import { useAuth } from "@/providers/auth-provider"
@@ -15,6 +16,7 @@ export default function AppStackLayout() {
   }
 
   return (
+    <MobileRTCProvider>
     <ChatRecordProvider scopeKey={JSON.stringify([session?.id, session?.url, session?.userId, generation])}>
       <Stack
         screenOptions={{
@@ -50,5 +52,6 @@ export default function AppStackLayout() {
         <Stack.Screen name="storage" />
       </Stack>
     </ChatRecordProvider>
+    </MobileRTCProvider>
   )
 }

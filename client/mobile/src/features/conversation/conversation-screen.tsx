@@ -1,3 +1,5 @@
+import { CompactIconButton } from "@/components/buttons/compact-icon-button"
+import { RTCConversationButtons, RTCNotificationRoute } from "@/features/rtc/rtc-provider"
 // Tabler exposes per-icon runtime entry points without per-icon declarations.
 // eslint-disable-next-line import/no-unresolved
 import IconDots from "@tabler/icons-react-native/IconDots"
@@ -556,7 +558,9 @@ export function ConversationScreen() {
 
   return (
     <View style={{ backgroundColor: colors.background0, flex: 1 }}>
+      <RTCNotificationRoute />
       <AppHeader
+        headerAction={conversation && headerAction ? <View style={{ flexDirection: "row" }}><RTCConversationButtons conversation={conversation} /><CompactIconButton icon={IconDots} accessibilityLabel="查看对话详情" onPress={headerAction} /></View> : undefined}
         actions={
           headerAction
             ? [

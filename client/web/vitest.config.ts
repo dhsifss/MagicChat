@@ -6,6 +6,7 @@ import { defineConfig } from "vitest/config"
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
+    dedupe: ["livekit-client"],
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },

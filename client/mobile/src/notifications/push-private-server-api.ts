@@ -89,23 +89,40 @@ export async function getPushDeliveryStatus(
 export async function registerPrivatePushGrant(
   target: AuthenticatedTarget,
   delegation: PushDelegation,
-  options: { fetcher?: ApiFetch } = {},
+  options: { fetcher?: ApiFetch; ringDeviceID?: () => Promise<string> } = {},
 ) {
-  await createProtectedApiClient(target, options.fetcher).request(
-    "/api/client/push/grants",
-    {
-      body: JSON.stringify({
-        expires_at: delegation.expiresAt,
-        grant_id: delegation.grantId,
-        installation_id: delegation.installationId,
-        platform: delegation.platform,
-        send_token: delegation.sendToken,
-      }),
+  const rtcDeviceID = await (options.ringDeviceID?.() ??
+    import("@/infrastructure/rtc/device-id").then((module) =>
+      module.getRTCRingDeviceID(),
+    ))
+  const client = createProtectedApiClient(target, options.fetcher)
+  const registration = {
+    expires_at: delegation.expiresAt,
+    grant_id: delegation.grantId,
+    installation_id: delegation.installationId,
+    platform: delegation.platform,
+    send_token: delegation.sendToken,
+  }
+  const register = (body: typeof registration & { rtc_device_id?: string }) =>
+    client.request("/api/client/push/grants", {
+      body: JSON.stringify(body),
       errorMessage: "注册手机推送失败",
       headers: { "Content-Type": "application/json" },
       method: "PUT",
-    },
-  )
+    })
+  try {
+    await register({ ...registration, rtc_device_id: rtcDeviceID })
+  } catch (error) {
+    // Older servers strictly reject RTC fields. Keep ordinary push registration
+    // available while preserving authentication and transport failures.
+    if (
+      !(error instanceof ApiRequestError) ||
+      error.status !== 400 ||
+      error.code !== "invalid_request"
+    )
+      throw error
+    await register(registration)
+  }
 }
 
 export async function revokePrivatePushGrant(
@@ -141,17 +158,25 @@ export async function resolvePrivatePushRoute(
   ).request<{
     conversation_id?: string
     message_id?: string
+    rtc_session_id?: string
+    rtc_invitation_id?: string
   }>("/api/client/push/routes/resolve", {
     body: JSON.stringify({ route_token: routeToken }),
     errorMessage: "打开通知失败",
     headers: { "Content-Type": "application/json" },
     method: "POST",
   })
-  if (!value?.conversation_id || !value.message_id) {
+  if (!value?.conversation_id || (!value.message_id && !value.rtc_session_id)) {
     throw new ApiRequestError("通知路由响应格式不正确")
   }
   return {
     conversationId: value.conversation_id,
-    messageId: value.message_id,
+    messageId: value.message_id ?? "",
+    ...(value.rtc_session_id
+      ? {
+          rtcSessionId: value.rtc_session_id,
+          rtcInvitationId: value.rtc_invitation_id,
+        }
+      : {}),
   }
 }

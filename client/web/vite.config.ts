@@ -79,6 +79,7 @@ export default defineConfig({
     },
   },
   resolve: {
+    dedupe: ["livekit-client"],
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },

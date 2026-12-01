@@ -1,3 +1,4 @@
+import { useVideoAudioFocus } from "@/infrastructure/audio/use-video-audio-focus"
 import { useEvent } from "expo"
 import { NavigationBar } from "expo-navigation-bar"
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router"
@@ -190,14 +191,16 @@ function DownloadedVideo({ active, resource, onRetry }: {
     instance.staysActiveInBackground = false
     instance.showNowPlayingNotification = false
   })
+  const audioAllowed=useVideoAudioFocus(player)
   const { status } = useEvent(player, "statusChange", { status: player.status })
   const autoPlayedRef = useRef(false)
   useEffect(() => {
-    if (active && status === "readyToPlay" && !autoPlayedRef.current) {
+    if (!audioAllowed) autoPlayedRef.current = true
+    if (active && audioAllowed && status === "readyToPlay" && !autoPlayedRef.current) {
       autoPlayedRef.current = true
       player.play()
     }
-  }, [active, player, status])
+  }, [active, audioAllowed, player, status])
   useEffect(() => {
     if (!active) player.pause()
     return () => {
@@ -220,7 +223,7 @@ function DownloadedVideo({ active, resource, onRetry }: {
         buttonOptions={{ showSettings: false }}
         contentFit="contain"
         fullscreenOptions={{ enable: false }}
-        nativeControls
+        nativeControls={audioAllowed}
         player={player}
         style={styles.screen}
         surfaceType="textureView"

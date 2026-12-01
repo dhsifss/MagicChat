@@ -143,10 +143,26 @@ export class AuthenticatedClient {
     }
   }
 
+  rtc(
+    path: string,
+    method: "GET" | "POST" | "PATCH",
+    body: Record<string, unknown> | undefined,
+    key: string | undefined,
+    device: string,
+    ringDevice?: string,
+  ) {
+    return this.request(`/api/client${path}`, method, body, {
+      "X-RTC-Device-ID": device,
+      ...(ringDevice ? { "X-RTC-Ring-Device-ID": ringDevice } : {}),
+      ...(key ? { "Idempotency-Key": key } : {}),
+    })
+  }
+
   private async request(
     endpoint: string,
     method: "DELETE" | "GET" | "PATCH" | "POST" | "PUT",
     body?: Record<string, unknown>,
+    extraHeaders: Record<string,string> = {},
   ): Promise<unknown> {
     this.assertEndpoint(endpoint)
     try {
@@ -155,6 +171,7 @@ export class AuthenticatedClient {
           method,
           headers: {
             Accept: "application/json",
+            ...extraHeaders,
             Authorization: `Bearer ${token}`,
             ...(body ? { "Content-Type": "application/json" } : {}),
           },

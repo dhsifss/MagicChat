@@ -1,0 +1,780 @@
+import { rtcVideoSource } from "../../../../../shared/rtc-subscriptions"
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react"
+import { Mic, MicOff, Phone, PhoneOff, Video, Monitor, X, Lock, Hand } from "lucide-react"
+import { Track, type Participant } from "livekit-client"
+import {
+  RTCController,
+  incomingRTCInvitations,
+  type RTCMediaMode,
+  type RTCSession,
+  type RTCTransport,
+} from "../../../../../shared/rtc"
+import { BrowserRTCMedia } from "./browser-media"
+
+const RTCContext = createContext<{ controller: RTCController; media: BrowserRTCMedia } | null>(null)
+
+export function RTCProvider({
+  children,
+  request,
+  userId,
+  targetId,
+}: {
+  children: ReactNode
+  request: RTCTransport
+  userId: string
+  targetId: string
+}) {
+  const runtime = useMemo(() => {
+    const media = new BrowserRTCMedia()
+    return { media, controller: new RTCController(request, media, userId) }
+  }, [request, userId])
+  useEffect(() => {
+    void runtime.controller.start().catch(() => undefined)
+    const refresh = () => {
+      if (document.visibilityState === "visible") void runtime.controller.refresh()
+    }
+    window.addEventListener("focus", refresh)
+    document.addEventListener("visibilitychange", refresh)
+    const onSync = () => {
+      void runtime.controller.refresh()
+    }
+    window.addEventListener("magicchat-rtc-sync", onSync)
+    return () => {
+      window.removeEventListener("focus", refresh)
+      document.removeEventListener("visibilitychange", refresh)
+      window.removeEventListener("magicchat-rtc-sync", onSync)
+      runtime.controller.stop()
+    }
+  }, [runtime])
+  useEffect(() => {
+    const system = window.desktop?.rtcSystem
+    if (!system) return
+    const controllerId = crypto.randomUUID()
+    const sync = () => {
+      const state = runtime.controller.getSnapshot()
+      const incoming = incomingRTCInvitations(state.sessions, runtime.controller.serverNow())[0]
+      const invitation = incoming?.invitations.find(
+        (i) => i.status === "pending" && Date.parse(i.expires_at) > runtime.controller.serverNow(),
+      )
+      void system.sync({
+        targetId,
+        controllerId,
+        active:
+          !!state.selected &&
+          (state.mediaActive || state.recovering) &&
+          state.selected.status !== "ended",
+        incoming:
+          incoming && invitation
+            ? {
+                sessionId: incoming.id,
+                invitationId: invitation.id,
+                name:
+                  incoming.members
+                    .find((m) => m.user_id === incoming.created_by)
+                    ?.name?.slice(0, 120) ?? "即应来电",
+                expiresAt: runtime.controller.localDeadline(invitation.expires_at)!,
+              }
+            : null,
+      })
+    }
+    const unsubscribe = runtime.controller.subscribe(sync)
+    const events = system.onAction((event) => {
+      if (event.targetId !== targetId || event.controllerId !== controllerId) return
+      const state = runtime.controller.getSnapshot()
+      const session = state.sessions.find(
+        (s) =>
+          s.id === event.sessionId &&
+          s.allowed_actions.includes("accept") &&
+          s.invitations.some(
+            (i) =>
+              i.id === event.invitationId &&
+              i.status === "pending" &&
+              Date.parse(i.expires_at) > runtime.controller.serverNow(),
+          ),
+      )
+      if (!session) return
+      if (event.action === "accept") void runtime.controller.accept(session)
+      else if (event.action === "reject") void runtime.controller.reject(session)
+      else runtime.controller.select(session)
+    })
+    const timer = setInterval(sync, 5000)
+    sync()
+    return () => {
+      clearInterval(timer)
+      unsubscribe()
+      events()
+      void system.clear(targetId, controllerId)
+    }
+  }, [runtime, targetId])
+  return (
+    <RTCContext.Provider value={runtime}>
+      {children}
+      <RTCHost />
+    </RTCContext.Provider>
+  )
+}
+export function RTCButtons({ conversationId, type }: { conversationId: string; type: string }) {
+  const runtime = useContext(RTCContext)
+  return runtime ? (
+    <RTCButtonsInner runtime={runtime} conversationId={conversationId} type={type} />
+  ) : null
+}
+function RTCButtonsInner({
+  runtime,
+  conversationId,
+  type,
+}: {
+  runtime: NonNullable<React.ContextType<typeof RTCContext>>
+  conversationId: string
+  type: string
+}) {
+  const state = useSyncExternalStore(runtime.controller.subscribe, runtime.controller.getSnapshot)
+  if (!state.enabled || !["direct", "group"].includes(type)) return null
+  const meeting = state.sessions.find(
+    (s) => s.conversation_id === conversationId && s.kind === "meeting" && s.status !== "ended",
+  )
+  if (!meeting && !state.creationEnabled) return null
+  const start = (mode: RTCMediaMode) => {
+    void runtime.controller.begin(conversationId, mode)
+  }
+  return (
+    <div className="flex items-center gap-1">
+      {meeting ? (
+        <button
+          className="rounded px-3 py-1 text-sm text-primary hover:bg-muted"
+          onClick={() => runtime.controller.select(meeting)}
+        >
+          加入{meeting.media_mode === "video" ? "视频" : "语音"}会议
+        </button>
+      ) : (
+        <>
+          <button
+            className="rounded p-2 hover:bg-muted"
+            title={type === "group" ? "发起语音会议" : "语音通话"}
+            aria-label="语音通话"
+            disabled={state.busy}
+            onClick={() => start("audio")}
+          >
+            <Phone size={17} />
+          </button>
+          {type === "group" && (
+            <button
+              className="rounded p-2 hover:bg-muted"
+              title="发起视频会议"
+              aria-label="视频会议"
+              disabled={state.busy}
+              onClick={() => start("video")}
+            >
+              <Video size={17} />
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+function RTCHost() {
+  const runtime = useContext(RTCContext)!
+  const { controller, media } = runtime
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+  useSyncExternalStore(media.subscribe, media.getSnapshot)
+  const invitations = incomingRTCInvitations(state.sessions, controller.serverNow())
+  const s = state.selected
+  const [invite, setInvite] = useState("")
+  const [speakerView, setSpeakerView] = useState(false)
+  if (!state.enabled) return null
+  const me = s?.participants.find((p) => p.user_id === controller.userId)
+  const connected = s?.connection?.connection_phase === "connected"
+  const canManage = s?.allowed_actions.includes("manage")
+  const microphoneRequest = controller.microphoneRequest()
+  const remote = media.room ? Array.from(media.room.remoteParticipants.values()) : []
+  const participants: Participant[] = media.room ? [media.room.localParticipant, ...remote] : []
+  return (
+    <>
+      {state.error && !s && (
+        <div
+          role="alert"
+          className="fixed bottom-5 right-5 z-50 max-w-sm rounded border bg-background p-4 shadow-xl"
+        >
+          {state.error}
+          <button className="ml-3 text-sm text-primary" onClick={controller.clearError}>
+            关闭
+          </button>
+        </div>
+      )}
+      {invitations
+        .filter((i) => i.id !== s?.id)
+        .map((i) => (
+          <section
+            key={i.id}
+            role="alert"
+            className="fixed right-5 top-20 z-50 w-80 rounded-xl border bg-background p-4 shadow-xl"
+          >
+            <p className="mb-3 font-medium">
+              {i.kind === "call"
+                ? "语音来电"
+                : i.media_mode === "video"
+                  ? "视频会议邀请"
+                  : "语音会议邀请"}
+            </p>
+            <div className="flex gap-3">
+              <button
+                className="rounded bg-primary px-4 py-2 text-primary-foreground"
+                disabled={state.busy}
+                onClick={() => void controller.accept(i)}
+              >
+                接听
+              </button>
+              <button
+                className="rounded border px-4 py-2"
+                disabled={state.busy}
+                onClick={() => void controller.reject(i)}
+              >
+                拒绝
+              </button>
+            </div>
+          </section>
+        ))}
+      {s && state.minimized && (
+        <button
+          className="fixed bottom-5 right-5 z-50 rounded border bg-background px-4 py-3 shadow-lg"
+          onClick={controller.restore}
+        >
+          返回通话
+        </button>
+      )}
+      {s && !state.minimized && (
+        <section
+          role="dialog"
+          aria-label="通话"
+          className="fixed bottom-5 right-5 z-50 flex max-h-[85vh] w-[min(95vw,720px)] flex-col overflow-auto rounded-xl border bg-background p-4 shadow-2xl"
+        >
+          <div className="mb-3 flex items-center justify-between">
+            <div>
+              <strong>
+                {s.media_mode === "video"
+                  ? "视频会议"
+                  : s.kind === "call"
+                    ? "语音通话"
+                    : "语音会议"}
+              </strong>
+              <p className="text-xs text-muted-foreground" aria-live="polite">
+                {state.recovering ? "正在恢复通话连接" : rtcStatus(s)}
+                {s.locked ? " · 已锁定" : ""}
+              </p>
+            </div>
+            <button aria-label="关闭通话窗口" title="关闭通话窗口" onClick={controller.close}>
+              <X size={18} />
+            </button>
+          </div>
+          {s.media_mode === "video" && participants.length > 0 && (
+            <>
+              <button className="mb-2 self-end text-xs" onClick={() => setSpeakerView((v) => !v)}>
+                {speakerView ? "宫格视图" : "发言人视图"}
+              </button>
+              <RTCVideoGrid
+                participants={participants}
+                session={s}
+                media={media}
+                speakerView={speakerView}
+              />
+            </>
+          )}
+          {microphoneRequest && (
+            <div role="alert" className="my-2 rounded border p-3">
+              <p className="mb-2 text-sm">主持人请求你开启麦克风，是否同意？</p>
+              <div className="flex gap-2">
+                <button
+                  className="rounded bg-primary px-3 py-2 text-sm text-primary-foreground"
+                  disabled={state.busy}
+                  onClick={() =>
+                    void controller.respondMicrophoneRequest(
+                      microphoneRequest.microphone_request_id!,
+                      true,
+                    )
+                  }
+                >
+                  同意并开麦
+                </button>
+                <button
+                  className="rounded border px-3 py-2 text-sm"
+                  disabled={state.busy}
+                  onClick={() =>
+                    void controller.respondMicrophoneRequest(
+                      microphoneRequest.microphone_request_id!,
+                      false,
+                    )
+                  }
+                >
+                  暂不开启
+                </button>
+              </div>
+            </div>
+          )}
+          {state.syncError && (
+            <p role="status" className="my-2 text-sm text-amber-600">
+              通话状态同步中：{state.syncError}
+            </p>
+          )}
+          {state.error && (
+            <p role="alert" className="my-2 text-sm text-destructive">
+              {state.error}
+            </p>
+          )}
+          {s.lease?.status === "quarantined" && <p className="my-2 text-sm">上次连接正在清理</p>}
+          {media.needsAudioGesture() && (
+            <button className="my-2 rounded border p-2" onClick={() => void media.resumeAudio()}>
+              点击播放通话声音
+            </button>
+          )}
+          <div className="my-3 flex flex-wrap items-center gap-2">
+            {s.allowed_actions.includes("accept") && (
+              <>
+                <button
+                  className="rounded bg-primary p-2 text-primary-foreground"
+                  onClick={() => void controller.accept(s)}
+                >
+                  接听
+                </button>
+                <button className="rounded border p-2" onClick={() => void controller.reject(s)}>
+                  拒绝
+                </button>
+              </>
+            )}
+            {!connected && s.allowed_actions.includes("join") && (
+              <button
+                className="rounded bg-primary p-2 text-primary-foreground"
+                disabled={state.busy}
+                onClick={() => void controller.join(s)}
+              >
+                加入通话
+              </button>
+            )}
+            {s.connections.some(
+              (c) =>
+                c.user_id === controller.userId && c.id !== s.connection?.id && c.status !== "left",
+            ) && (
+              <button
+                className="rounded border p-2"
+                disabled={state.busy}
+                onClick={() => {
+                  if (window.confirm("接管将断开其他设备的通话，是否继续？"))
+                    void controller.takeover()
+                }}
+              >
+                在此设备接管
+              </button>
+            )}
+            {connected && (
+              <>
+                <button
+                  className="rounded border p-2"
+                  title={state.microphone ? "关闭麦克风" : "开启麦克风"}
+                  aria-label="切换麦克风"
+                  disabled={state.busy || me?.microphone_blocked || me?.audio_blocked}
+                  onClick={() => void controller.toggleMicrophone()}
+                >
+                  {state.microphone ? <Mic size={18} /> : <MicOff size={18} />}
+                </button>
+                {s.media_mode === "video" && (
+                  <>
+                    <button
+                      className="rounded border p-2"
+                      aria-label="切换摄像头"
+                      aria-pressed={state.camera}
+                      disabled={state.busy}
+                      onClick={() => void controller.toggleCamera()}
+                    >
+                      <Video size={18} />
+                    </button>
+                    <button
+                      className="rounded border p-2"
+                      aria-label="共享屏幕"
+                      aria-pressed={state.screen}
+                      disabled={state.busy}
+                      onClick={() => void controller.toggleScreen()}
+                    >
+                      <Monitor size={18} />
+                    </button>
+                  </>
+                )}
+                {s.kind === "meeting" && (
+                  <button
+                    className="rounded border p-2"
+                    aria-label="举手"
+                    aria-pressed={me?.hand_raised}
+                    onClick={() =>
+                      void controller.update({ hand_raised: !me?.hand_raised }, controller.userId)
+                    }
+                  >
+                    <Hand size={18} />
+                  </button>
+                )}
+              </>
+            )}
+            {s.allowed_actions.includes("leave") && (
+              <button
+                className="rounded bg-destructive p-2 text-white"
+                title="离开通话"
+                disabled={state.leaving}
+                onClick={() => void controller.leave()}
+              >
+                <PhoneOff size={18} />
+              </button>
+            )}
+            {s.allowed_actions.includes("end") && (
+              <button
+                className="rounded border border-destructive px-3 py-2 text-sm text-destructive"
+                disabled={state.leaving}
+                onClick={() => void controller.leave(true)}
+              >
+                {s.kind === "call" ? "挂断" : "结束会议"}
+              </button>
+            )}
+            {canManage && (
+              <button
+                className="rounded border p-2"
+                title="锁定会议"
+                onClick={() => void controller.update({ locked: !s.locked })}
+              >
+                <Lock size={18} />
+              </button>
+            )}
+            {s.connection?.connection_phase === "recovering" && (
+              <button className="rounded border p-2" onClick={() => void controller.rejoin()}>
+                重新连接
+              </button>
+            )}
+          </div>
+          {s.participants.length > 0 && (
+            <div className="space-y-2 border-t pt-3 text-sm">
+              {s.participants
+                .filter((p) => !p.removed)
+                .map((p, index) => (
+                  <div key={p.user_id} className="flex flex-wrap items-center gap-2">
+                    <span>
+                      {p.user_id === controller.userId
+                        ? "我"
+                        : (s.members.find((m) => m.user_id === p.user_id)?.name ??
+                          `成员 ${index + 1}`)}{" "}
+                      · {p.role === "host" ? "主持人" : p.role === "cohost" ? "联席主持人" : "成员"}
+                      {p.hand_raised ? " · 已举手" : ""}
+                      {p.audio_blocked
+                        ? " · 禁止音频"
+                        : p.microphone_blocked
+                          ? " · 麦克风受限，共享音频可继续"
+                          : ""}
+                    </span>
+                    {canManage && p.user_id !== controller.userId && (
+                      <>
+                        <button
+                          className="text-xs text-primary"
+                          disabled={
+                            state.busy ||
+                            p.audio_blocked ||
+                            p.microphone_blocked ||
+                            !s.connections.some(
+                              (c) => c.user_id === p.user_id && c.connection_phase === "connected",
+                            )
+                          }
+                          onClick={() => void controller.requestMicrophone(p.user_id)}
+                        >
+                          请求开麦
+                        </button>
+                        <button
+                          className="text-xs text-primary"
+                          onClick={() =>
+                            void controller.update({ audio_blocked: !p.audio_blocked }, p.user_id)
+                          }
+                        >
+                          {p.audio_blocked ? "允许音频" : "禁止音频"}
+                        </button>
+                        <button
+                          className="text-xs text-primary"
+                          onClick={() =>
+                            void controller.update(
+                              { microphone_blocked: !p.microphone_blocked },
+                              p.user_id,
+                            )
+                          }
+                        >
+                          {p.microphone_blocked ? "解除麦克风限制" : "仅关闭麦克风"}
+                        </button>
+                        <button
+                          className="text-xs text-primary"
+                          onClick={() =>
+                            void controller.update(
+                              { role: p.role === "cohost" ? "member" : "cohost" },
+                              p.user_id,
+                            )
+                          }
+                        >
+                          联席主持人
+                        </button>
+                        <button
+                          className="text-xs text-destructive"
+                          onClick={() => void controller.update({ removed: true }, p.user_id)}
+                        >
+                          移除
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ))}
+            </div>
+          )}
+          {s.allowed_actions.includes("invite") && (
+            <form
+              className="mt-3 flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const ids = invite.split(/[,\s]+/).filter(Boolean)
+                if (ids.length) void controller.invite(ids)
+                setInvite("")
+              }}
+            >
+              <select
+                className="min-w-0 flex-1 rounded border bg-background p-2 text-sm"
+                aria-label="选择邀请成员"
+                value={invite}
+                onChange={(e) => setInvite(e.target.value)}
+              >
+                <option value="">选择群成员</option>
+                {s.members
+                  .filter((m) => m.user_id !== controller.userId)
+                  .map((m) => (
+                    <option key={m.user_id} value={m.user_id}>
+                      {m.name}
+                    </option>
+                  ))}
+              </select>
+              <button className="rounded border px-3 text-sm" disabled={state.busy}>
+                邀请
+              </button>
+            </form>
+          )}
+        </section>
+      )}
+    </>
+  )
+}
+function RTCVideoTile({ participant, name }: { participant: Participant; name?: string }) {
+  const camera = participant.getTrackPublication(Track.Source.Camera)?.track
+  const screen = participant.getTrackPublication(Track.Source.ScreenShare)?.track
+  const track =
+    participant.getTrackPublication(Track.Source.ScreenShare)?.isMuted === false ? screen : camera
+  const [element, setElement] = useState<HTMLVideoElement | null>(null)
+  useEffect(() => {
+    if (!element || !track) return
+    track.attach(element)
+    return () => {
+      track.detach(element)
+    }
+  }, [track, element])
+  return (
+    <div
+      className={`relative aspect-video overflow-hidden rounded bg-muted ${participant.isSpeaking ? "ring-2 ring-primary" : ""}`}
+    >
+      <video ref={setElement} autoPlay playsInline muted className="h-full w-full object-contain" />
+      <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1 text-xs text-white">
+        {name || participant.name || "参会成员"}
+      </span>
+    </div>
+  )
+}
+function rtcStatus(s: RTCSession) {
+  if (s.status === "ended")
+    return `已结束 · ${{ completed: "通话结束", rejected: "已拒绝", cancelled: "已取消", missed: "未接听", connection_failed: "连接失败", service_unavailable: "服务暂不可用", permission_revoked: "权限已撤销" }[s.end_reason] ?? s.end_reason}`
+  if (s.connection?.connection_phase === "recovering") return "媒体正在重新连接"
+  if (s.connection?.connection_phase === "connected") return "通话中 · 麦克风默认关闭"
+  return (
+    (
+      {
+        preparing: "正在准备",
+        ringing: "等待接听",
+        connecting: "正在连接",
+        open: "等待加入",
+        active: "会议进行中",
+      } as Record<string, string>
+    )[s.status] ?? s.status
+  )
+}
+
+export function RTCRecordButton({ sessionId }: { sessionId: string }) {
+  const runtime = useContext(RTCContext)
+  return runtime ? (
+    <button
+      className="ml-2 text-xs text-primary underline"
+      onClick={() => void runtime.controller.openRecord(sessionId)}
+    >
+      查看通话
+    </button>
+  ) : null
+}
+
+function RTCVideoGrid({
+  participants,
+  session,
+  media,
+  speakerView,
+}: {
+  participants: Participant[]
+  session: RTCSession
+  media: BrowserRTCMedia
+  speakerView: boolean
+}) {
+  const [page, setPage] = useState(0)
+  const ordered = [...participants].sort(
+    (a, b) =>
+      Number(rtcVideoSource(b.videoTrackPublications.values()) === Track.Source.ScreenShare) -
+        Number(rtcVideoSource(a.videoTrackPublications.values()) === Track.Source.ScreenShare) ||
+      (speakerView ? Number(b.isSpeaking) - Number(a.isSpeaking) : 0),
+  )
+  const pages = Math.max(1, Math.ceil(ordered.length / 9))
+  const current = Math.min(page, pages - 1)
+  const visible = speakerView ? ordered.slice(0, 1) : ordered.slice(current * 9, (current + 1) * 9)
+  const identities = visible.map((p) => p.identity).join(",")
+  useEffect(() => {
+    media.setVisibleVideos(identities.split(","))
+  }, [media, identities])
+  useEffect(() => () => media.setVisibleVideos([]), [media])
+  return (
+    <>
+      <div className={`grid gap-2 ${speakerView ? "grid-cols-1" : "grid-cols-2 sm:grid-cols-3"}`}>
+        {visible.map((p) => (
+          <RTCVideoTile
+            key={p.identity}
+            participant={p}
+            name={
+              session.members.find((m) =>
+                session.connections.some(
+                  (c) => c.identity === p.identity && c.user_id === m.user_id,
+                ),
+              )?.name
+            }
+          />
+        ))}
+      </div>
+      {!speakerView && pages > 1 && (
+        <div className="my-2 flex justify-center gap-3 text-sm">
+          <button disabled={current === 0} onClick={() => setPage(current - 1)}>
+            上一页
+          </button>
+          <span>
+            {current + 1} / {pages}
+          </span>
+          <button disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>
+            下一页
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function RTCSettingsButton() {
+  const runtime = useContext(RTCContext)
+  return runtime ? <RTCSettingsButtonInner controller={runtime.controller} /> : null
+}
+function RTCSettingsButtonInner({ controller }: { controller: RTCController }) {
+  const [open, setOpen] = useState(false)
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+  if (!state.enabled) return null
+  return (
+    <>
+      <button
+        className="rounded p-2 text-xs hover:bg-muted"
+        onClick={() => {
+          setOpen(true)
+          void controller.loadPreferences()
+        }}
+      >
+        来电设置
+      </button>
+      {open && <RTCSettings controller={controller} close={() => setOpen(false)} />}
+    </>
+  )
+}
+function RTCSettings({ controller, close }: { controller: RTCController; close: () => void }) {
+  const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
+  const p = state.preferences
+  return (
+    <section
+      role="dialog"
+      aria-label="来电设置"
+      className="fixed right-5 top-20 z-50 w-80 rounded-xl border bg-background p-4 shadow-xl"
+    >
+      <div className="mb-3 flex justify-between">
+        <strong>来电设置</strong>
+        <button aria-label="关闭来电设置" onClick={close}>
+          关闭
+        </button>
+      </div>
+      {p ? (
+        <div className="space-y-4">
+          <label className="block text-sm">
+            接收来电
+            <select
+              className="mt-1 w-full rounded border bg-background p-2"
+              value={p.receive_calls}
+              disabled={state.busy}
+              onChange={(e) =>
+                void controller.savePreferences({
+                  ...p,
+                  receive_calls: e.target.value as typeof p.receive_calls,
+                })
+              }
+            >
+              <option value="members">会话成员</option>
+              <option value="friends">仅好友</option>
+              <option value="nobody">不接收</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={p.do_not_disturb}
+              disabled={state.busy}
+              onChange={(e) =>
+                void controller.savePreferences({ ...p, do_not_disturb: e.target.checked })
+              }
+            />
+            来电免打扰
+          </label>
+          <label className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={p.device_ring_enabled !== false}
+              disabled={state.busy}
+              onChange={(e) =>
+                void controller.savePreferences({ ...p, device_ring_enabled: e.target.checked })
+              }
+            />
+            在此设备提示来电
+          </label>
+          <p className="text-xs text-muted-foreground">
+            此设备的设置独立保存，关闭后仍可主动加入会议。
+          </p>
+          <p className="text-xs text-muted-foreground">
+            影响新的通话和会议邀请，群会议仍可主动加入。
+          </p>
+        </div>
+      ) : (
+        <p>正在读取设置</p>
+      )}
+      {state.error && (
+        <p role="alert" className="mt-3 text-sm text-destructive">
+          {state.error}
+        </p>
+      )}
+    </section>
+  )
+}

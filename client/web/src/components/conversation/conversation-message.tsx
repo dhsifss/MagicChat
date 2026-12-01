@@ -1,3 +1,4 @@
+import { RTCRecordButton } from "@/features/rtc/rtc-provider"
 import * as React from "react"
 import { Bot, LoaderCircle, MessagesSquare } from "lucide-react"
 import { toast } from "sonner"
@@ -93,6 +94,7 @@ export const SystemMessageBadge = React.memo(function SystemMessageBadge({
           currentUserId={currentUserId}
           mentionLabelResolver={mentionLabelResolver}
         />
+        {message.body.type === "text" && message.body.rtc && <RTCRecordButton sessionId={message.body.rtc.session_id} />}
       </Badge>
     </div>
   )

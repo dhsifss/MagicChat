@@ -15,7 +15,7 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "types": ["node", "vite/client"],
-    "paths": { "@/*": ["./src/renderer/*"] }
+    "paths": { "@/*": ["./src/renderer/*"], "livekit-client": ["./node_modules/livekit-client"] }
   },
   "include": ["src", "tests", "*.config.ts"]
 }

@@ -63,6 +63,30 @@ services:
       AI_ASSISTANT_SECRET: ${AI_ASSISTANT_SECRET:-change-me}
       ASRMODEL_API_KEY: ${ASRMODEL_API_KEY:-change-me}
       PUSH_GATEWAY_SERVER_KEY: ${PUSH_GATEWAY_SERVER_KEY:-}
+      RTC_ENABLED: ${RTC_ENABLED:-false}
+      RTC_RECONCILE_WORKERS: ${RTC_RECONCILE_WORKERS:-4}
+      RTC_CAPACITY_VERIFIED: ${RTC_CAPACITY_VERIFIED:-false}
+      RTC_MAX_ROOMS: ${RTC_MAX_ROOMS:-}
+      RTC_MAX_SEATS: ${RTC_MAX_SEATS:-}
+      RTC_MAX_ADMISSIONS: ${RTC_MAX_ADMISSIONS:-}
+      RTC_MAX_INVITATIONS: ${RTC_MAX_INVITATIONS:-}
+      RTC_MAX_NOTIFICATION_DELIVERIES: ${RTC_MAX_NOTIFICATION_DELIVERIES:-}
+      RTC_ADMISSION_MAX_QUEUE_DELAY_MS: ${RTC_ADMISSION_MAX_QUEUE_DELAY_MS:-1000}
+      RTC_ADMISSION_MAX_RECONCILE_AGE_MS: ${RTC_ADMISSION_MAX_RECONCILE_AGE_MS:-6000}
+      RTC_CREATE_PER_MINUTE: ${RTC_CREATE_PER_MINUTE:-30}
+      RTC_CREATE_BURST: ${RTC_CREATE_BURST:-6}
+      RTC_INVITE_PER_MINUTE: ${RTC_INVITE_PER_MINUTE:-120}
+      RTC_INVITE_BURST: ${RTC_INVITE_BURST:-32}
+      RTC_JOIN_PER_MINUTE: ${RTC_JOIN_PER_MINUTE:-60}
+      RTC_JOIN_BURST: ${RTC_JOIN_BURST:-12}
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_INTERNAL_URL: ${LIVEKIT_INTERNAL_URL:-http://livekit:7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-magicchat}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
+      LIVEKIT_PREVIOUS_API_KEYS: '${LIVEKIT_PREVIOUS_API_KEYS:-}'
+      RTC_CREDENTIAL_KEY: ${RTC_CREDENTIAL_KEY:-}
+      RTC_CREDENTIAL_KEY_ID: ${RTC_CREDENTIAL_KEY_ID:-legacy}
+      RTC_CREDENTIAL_PREVIOUS_KEYS: '${RTC_CREDENTIAL_PREVIOUS_KEYS:-}'
       AWS_ENDPOINT_URL_S3: ${AWS_ENDPOINT_URL_S3:-https://s3.example.com}
       AWS_REGION: ${AWS_REGION:-us-east-1}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-change-me}
@@ -84,6 +108,19 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  livekit:
+    profiles: [rtc]
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    command: ["--config", "/etc/livekit.yaml", "--keys", "${LIVEKIT_API_KEY:-magicchat}: ${LIVEKIT_API_SECRET:-}"]
+    volumes:
+      - ./deploy/livekit/livekit.yaml:/etc/livekit.yaml:ro
+    ports:
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+    expose:
+      - "7880"
 
   document-server:
     container_name: magic-chat-document-server
@@ -137,6 +174,7 @@ services:
     volumes:
       - ./deploy/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/monitoring/push-alerts.yml:/etc/prometheus/rules/push-alerts.yml:ro
+      - ./deploy/monitoring/rtc-alerts.yml:/etc/prometheus/rules/rtc-alerts.yml:ro
       - prometheus-data:/prometheus
 
   caddy:

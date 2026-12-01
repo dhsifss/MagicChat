@@ -1,0 +1,40 @@
+# Standalone SFU on a dedicated media host; this is not an overlay for compose.yml.
+# The business server reaches 7880 over a private network. TURN owns TCP 443.
+services:
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    restart: unless-stopped
+    stop_grace_period: 10m
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - type: bind
+        source: ${LIVEKIT_PRODUCTION_CONFIG:?Set the absolute path to the rendered LiveKit config}
+        target: /etc/livekit.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${LIVEKIT_KEYS_FILE:?Set the absolute path to the API key map with mode 0600}
+        target: /run/secrets/livekit-keys.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TURN_CERT_FILE:?Set the absolute path to the TURN certificate chain}
+        target: /run/secrets/turn-fullchain.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TURN_KEY_FILE:?Set the absolute path to the TURN private key}
+        target: /run/secrets/turn-key.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${LIVEKIT_PRIVATE_IP:?Set a private bind IP reachable by MagicChat}:7880:7880/tcp"
+      - "7881:7881/tcp"
+      - "7882:7882/udp"
+      - "443:443/tcp"
+      - "3478:3478/udp"
+      - "30000-30100:30000-30100/udp"

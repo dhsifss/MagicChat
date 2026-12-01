@@ -64,6 +64,21 @@ func (s *Server) mobilePushMetrics(c echo.Context) error {
 	output.WriteString("# HELP magicchat_mobile_push_oldest_pending_job_age_seconds Age of the oldest pending push job.\n")
 	output.WriteString("# TYPE magicchat_mobile_push_oldest_pending_job_age_seconds gauge\n")
 	fmt.Fprintf(&output, "magicchat_mobile_push_oldest_pending_job_age_seconds %.0f\n", metrics.OldestPendingJobAgeSeconds)
+	if s.rtc != nil {
+		rtc, err := s.rtc.Metrics(c.Request().Context())
+		if err != nil {
+			return err
+		}
+		writePushStatusMetric(&output, "magicchat_rtc_sessions", "RTC business sessions by status.", rtc.Sessions)
+		writePushStatusMetric(&output, "magicchat_rtc_room_cleanup", "RTC room cleanup by status.", rtc.Cleanup)
+		writePushStatusMetric(&output, "magicchat_rtc_user_leases", "RTC account leases by status.", rtc.Leases)
+		writePushStatusMetric(&output, "magicchat_rtc_notifications", "RTC notification delivery by status.", rtc.Notifications)
+		output.WriteString("# TYPE magicchat_rtc_oldest_quarantine_seconds gauge\n")
+		fmt.Fprintf(&output, "magicchat_rtc_oldest_quarantine_seconds %.3f\n", rtc.OldestQuarantineSeconds)
+		output.WriteString("# TYPE magicchat_rtc_oldest_reconcile_seconds gauge\n")
+		fmt.Fprintf(&output, "magicchat_rtc_oldest_reconcile_seconds %.3f\n", rtc.OldestReconcileSeconds)
+		writeRTCControlMetrics(&output, rtc)
+	}
 	return c.Blob(
 		http.StatusOK,
 		"text/plain; version=0.0.4; charset=utf-8",

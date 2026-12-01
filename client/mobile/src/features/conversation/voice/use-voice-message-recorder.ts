@@ -1,3 +1,4 @@
+import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus"
 import {
   AudioQuality,
   IOSOutputFormat,
@@ -14,10 +15,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Platform } from "react-native"
 
 import type { PreparedClientVoiceMessage } from "@/data/messages/message-upload"
-import {
-  decodeFloat32Mono,
-  PCM16StreamEncoder,
-} from "@/domain/audio/pcm-audio"
+import { decodeFloat32Mono, PCM16StreamEncoder } from "@/domain/audio/pcm-audio"
 import { getVoiceRecordingFormat } from "@/domain/audio/voice-recording-format"
 import { stopActiveVoicePlayback } from "@/features/conversation/voice/voice-message-player-state"
 import {
@@ -72,11 +70,13 @@ export function useVoiceMessageRecorder({
   onTranscript?: (text: string) => void
   serverUrl: string
 }) {
+  const audioLeaseRef = useRef<AudioFocusLease | null>(null)
   const recorder = useAudioRecorder(VOICE_RECORDING_OPTIONS)
   const recorderState = useAudioRecorderState(recorder, 100)
   const mountedRef = useRef(true)
   const operationVersionRef = useRef(0)
   const recorderPreparationRef = useRef<Promise<boolean> | null>(null)
+  const recorderStopRef = useRef<Promise<void> | null>(null)
   const startedAtRef = useRef(0)
   const statusRef = useRef<VoiceMessageRecorderStatus>("idle")
   const stopRequestedRef = useRef(false)
@@ -87,8 +87,9 @@ export function useVoiceMessageRecorder({
   const onTranscriptRef = useRef(onTranscript)
   const asrClientRef = useRef<ASRRealtimeClient | null>(null)
   const asrConnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const asrCompletionTimerRef =
-    useRef<ReturnType<typeof setTimeout> | null>(null)
+  const asrCompletionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
   const asrPendingRef = useRef(false)
   const asrReadyRef = useRef(false)
   const asrCommitRequestedRef = useRef(false)
@@ -97,10 +98,10 @@ export function useVoiceMessageRecorder({
   const pendingPCMFramesRef = useRef<ArrayBuffer[]>([])
   const [completedDurationMS, setCompletedDurationMS] = useState(0)
   const [error, setError] = useState("")
-  const [recording, setRecording] =
-    useState<PreparedClientVoiceMessage | null>(null)
-  const [status, setStatusState] =
-    useState<VoiceMessageRecorderStatus>("idle")
+  const [recording, setRecording] = useState<PreparedClientVoiceMessage | null>(
+    null,
+  )
+  const [status, setStatusState] = useState<VoiceMessageRecorderStatus>("idle")
   const [transcriptionError, setTranscriptionError] = useState("")
   const { stream: audioStream } = useAudioStream({
     channels: 1,
@@ -125,18 +126,35 @@ export function useVoiceMessageRecorder({
     }
   }, [])
 
+  const stopNativeRecorder = useCallback(() => {
+    if (recorderStopRef.current) return recorderStopRef.current
+    const stopping = (async () => {
+      await recorder.stop()
+    })().finally(() => {
+      if (recorderStopRef.current === stopping) recorderStopRef.current = null
+    })
+    recorderStopRef.current = stopping
+    return stopping
+  }, [recorder])
+
   const releaseRecordingMode = useCallback(async () => {
+    const lease = audioLeaseRef.current
     try {
-      await setAudioModeAsync({
-        allowsRecording: false,
-        interruptionMode: "doNotMix",
-        playsInSilentMode: true,
-        shouldPlayInBackground: false,
-        shouldRouteThroughEarpiece: false,
+      await lease?.run(async () => {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          interruptionMode: "doNotMix",
+          playsInSilentMode: true,
+          shouldPlayInBackground: false,
+          shouldRouteThroughEarpiece: false,
+        })
       })
     } catch {
       // The recorder has already released the microphone. Audio mode reset is
       // best-effort so a platform interruption does not discard valid audio.
+    } finally {
+      lease?.release()
+      if (audioLeaseRef.current === lease) audioLeaseRef.current = null
     }
   }, [])
 
@@ -208,7 +226,7 @@ export function useVoiceMessageRecorder({
       if (mountedRef.current) setError(message)
       setStatus("idle")
     },
-    [clearMaxDurationTimer, closeASR, releaseRecordingMode, setStatus]
+    [clearMaxDurationTimer, closeASR, releaseRecordingMode, setStatus],
   )
 
   function failASR(asrClient: ASRRealtimeClient, message: string) {
@@ -244,11 +262,7 @@ export function useVoiceMessageRecorder({
 
   function commitASRIfReady() {
     const asrClient = asrClientRef.current
-    if (
-      !asrCommitRequestedRef.current ||
-      !asrReadyRef.current ||
-      !asrClient
-    ) {
+    if (!asrCommitRequestedRef.current || !asrReadyRef.current || !asrClient) {
       return
     }
     asrCommitRequestedRef.current = false
@@ -355,16 +369,16 @@ export function useVoiceMessageRecorder({
     }
 
     try {
-      await recorder.stop()
+      await stopNativeRecorder()
       const recorderStatus = recorder.getStatus()
       const uri = recorder.uri ?? recorderStatus.url
       const measuredDuration = Math.max(
         recorderStatus.durationMillis,
-        currentTimestampMS() - startedAtRef.current
+        currentTimestampMS() - startedAtRef.current,
       )
       const durationMS = Math.min(
         VOICE_MESSAGE_MAX_DURATION_MS,
-        Math.round(measuredDuration)
+        Math.round(measuredDuration),
       )
 
       await releaseRecordingMode()
@@ -416,13 +430,13 @@ export function useVoiceMessageRecorder({
   const discardPreparedNativeRecording = useCallback(async () => {
     const uri = recorder.uri || recorder.getStatus().url
     try {
-      await recorder.stop()
+      await stopNativeRecorder()
     } catch {
       // Stopping a prepared recorder that never started can reject on some
       // devices, but still releases the native recording session.
     }
     if (uri) safeDeleteFile(new File(uri))
-  }, [recorder])
+  }, [recorder, stopNativeRecorder])
 
   function beginRecorderPreparation() {
     const activePreparation = recorderPreparationRef.current
@@ -442,6 +456,41 @@ export function useVoiceMessageRecorder({
     const preparation = (async () => {
       try {
         assertVoiceRecordingPlatformSupport()
+        const lease = await audioFocus.acquire("recording", async () => {
+          // Normal stop/reset can already be in flight while status has moved
+          // beyond recording. A call must still wait for the native microphone.
+          try {
+            await recorderStopRef.current
+          } catch (error) {
+            if (mountedRef.current && recorder.getStatus().isRecording)
+              throw error
+          }
+          if (
+            !mountedRef.current ||
+            operationVersionRef.current !== operationVersion
+          )
+            return
+          const interrupted =
+            statusRef.current === "recording" ||
+            statusRef.current === "requesting" ||
+            recorder.getStatus().isRecording
+          if (!interrupted) return
+          operationVersionRef.current++
+          stopRequestedRef.current = true
+          clearMaxDurationTimer()
+          closeASR()
+          try {
+            await stopNativeRecorder()
+          } catch (error) {
+            if (mountedRef.current && recorder.getStatus().isRecording)
+              throw error
+          }
+          const uri = recorder.uri || recorder.getStatus().url
+          if (uri) safeDeleteFile(new File(uri))
+          setStatus("idle")
+          if (mountedRef.current) setError("录音已停止，请完成通话后重新录制")
+        })
+        audioLeaseRef.current = lease
         stopActiveVoicePlayback()
 
         const permission = await requestRecordingPermissionsAsync()
@@ -452,15 +501,18 @@ export function useVoiceMessageRecorder({
           stopRequestedRef.current ||
           operationVersionRef.current !== operationVersion
         ) {
+          await releaseRecordingMode()
           return false
         }
 
-        await setAudioModeAsync({
-          allowsRecording: true,
-          interruptionMode: "doNotMix",
-          playsInSilentMode: true,
-          shouldPlayInBackground: false,
-          shouldRouteThroughEarpiece: false,
+        await lease.run(async () => {
+          await setAudioModeAsync({
+            allowsRecording: true,
+            interruptionMode: "doNotMix",
+            playsInSilentMode: true,
+            shouldPlayInBackground: false,
+            shouldRouteThroughEarpiece: false,
+          })
         })
         if (
           stopRequestedRef.current ||
@@ -472,7 +524,7 @@ export function useVoiceMessageRecorder({
 
         const currentRecorderStatus = recorder.getStatus()
         if (!currentRecorderStatus.canRecord) {
-          await recorder.prepareToRecordAsync()
+          await lease.run(() => recorder.prepareToRecordAsync())
         }
         if (
           stopRequestedRef.current ||
@@ -490,6 +542,8 @@ export function useVoiceMessageRecorder({
           operationVersionRef.current === operationVersion
         ) {
           await fail(caughtError)
+        } else {
+          await releaseRecordingMode()
         }
         return false
       }
@@ -507,6 +561,7 @@ export function useVoiceMessageRecorder({
   async function ensureRecorderPrepared() {
     const currentRecorderStatus = recorder.getStatus()
     if (
+      audioLeaseRef.current?.current() &&
       currentRecorderStatus.canRecord &&
       !currentRecorderStatus.isRecording
     ) {
@@ -517,8 +572,9 @@ export function useVoiceMessageRecorder({
   }
 
   async function prepareRecording() {
-    if (statusRef.current !== "idle") return
-    await ensureRecorderPrepared()
+    // Composer prewarm must not reserve the microphone while merely viewing a
+    // conversation. Native preparation runs on the explicit recording gesture.
+    assertVoiceRecordingPlatformSupport()
   }
 
   async function startRecording() {
@@ -547,6 +603,7 @@ export function useVoiceMessageRecorder({
 
       const operationVersion = operationVersionRef.current
       startedAtRef.current = currentTimestampMS()
+      if (!audioLeaseRef.current?.current()) throw new Error("音频已由通话接管")
       recorder.record()
       setStatus("recording")
       maxDurationTimerRef.current = setTimeout(() => {
@@ -563,7 +620,7 @@ export function useVoiceMessageRecorder({
 
       if (asrPendingRef.current) {
         try {
-          await audioStream.start()
+          await audioLeaseRef.current?.run(() => audioStream.start())
           if (
             operationVersionRef.current !== operationVersion ||
             !isRecordingActive()
@@ -580,46 +637,48 @@ export function useVoiceMessageRecorder({
     }
   }
 
-  const resetRecording = useCallback((preservePreparedFile = false) => {
-    operationVersionRef.current += 1
-    stopRequestedRef.current = true
-    clearMaxDurationTimer()
-    closeASR()
-    if (
-      statusRef.current === "recording"
-    ) {
-      void recorder.stop().finally(() => releaseRecordingMode())
-    } else if (statusRef.current === "requesting") {
-      void releaseRecordingMode()
-    } else {
-      const recorderStatus = recorder.getStatus()
-      if (recorderStatus.canRecord && !recorderStatus.isRecording) {
-        void discardPreparedNativeRecording().finally(() =>
-          releaseRecordingMode()
-        )
+  const resetRecording = useCallback(
+    (preservePreparedFile = false) => {
+      operationVersionRef.current += 1
+      stopRequestedRef.current = true
+      clearMaxDurationTimer()
+      closeASR()
+      if (statusRef.current === "recording") {
+        void stopNativeRecorder().finally(() => releaseRecordingMode())
+      } else if (statusRef.current === "requesting") {
+        void releaseRecordingMode()
+      } else {
+        const recorderStatus = recorder.getStatus()
+        if (recorderStatus.canRecord && !recorderStatus.isRecording) {
+          void discardPreparedNativeRecording().finally(() =>
+            releaseRecordingMode(),
+          )
+        }
       }
-    }
-    if (preservePreparedFile) {
-      pendingRecordingRef.current = null
-      recordingRef.current = null
-    } else {
-      discardPreparedRecording()
-    }
-    if (mountedRef.current) {
-      setError("")
-      setCompletedDurationMS(0)
-      setTranscriptionError("")
-    }
-    setStatus("idle")
-  }, [
-    clearMaxDurationTimer,
-    closeASR,
-    discardPreparedNativeRecording,
-    discardPreparedRecording,
-    recorder,
-    releaseRecordingMode,
-    setStatus,
-  ])
+      if (preservePreparedFile) {
+        pendingRecordingRef.current = null
+        recordingRef.current = null
+      } else {
+        discardPreparedRecording()
+      }
+      if (mountedRef.current) {
+        setError("")
+        setCompletedDurationMS(0)
+        setTranscriptionError("")
+      }
+      setStatus("idle")
+    },
+    [
+      clearMaxDurationTimer,
+      closeASR,
+      discardPreparedNativeRecording,
+      discardPreparedRecording,
+      recorder,
+      releaseRecordingMode,
+      setStatus,
+      stopNativeRecorder,
+    ],
+  )
 
   const clearError = useCallback(() => {
     if (mountedRef.current) setError("")
@@ -642,11 +701,7 @@ export function useVoiceMessageRecorder({
       // can access an object Expo has already released.
       void releaseRecordingMode()
     }
-  }, [
-    clearMaxDurationTimer,
-    closeASR,
-    releaseRecordingMode,
-  ])
+  }, [clearMaxDurationTimer, closeASR, releaseRecordingMode])
 
   return {
     clearError,

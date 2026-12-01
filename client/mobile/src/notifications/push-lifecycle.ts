@@ -1,3 +1,4 @@
+import { synchronizeVoIPRegistration, clearNativeRTCGrant } from "@/notifications/rtc-push-registration"
 import * as Application from "expo-application"
 import * as Notifications from "expo-notifications"
 import { Platform } from "react-native"
@@ -45,7 +46,7 @@ import {
   type PendingPushRevocation,
 } from "@/notifications/push-types"
 
-const PRIVATE_PUSH_REGISTRATION_VERSION = 2
+const PRIVATE_PUSH_REGISTRATION_VERSION = 3
 
 function reportRegistrationStage(identity: PushAccountIdentity, stage: PushRegistrationStage) {
   if (isCurrentPushIdentity(identity)) updatePushRegistrationDiagnostic(identity, stage)
@@ -84,6 +85,7 @@ export async function queuePushDelegationRevocation(
   const delegation = await loadPushDelegation()
   if (!delegation || delegation.accountId !== identity.accountId || !targetsMatch(delegation.target, identity.target)) return
   setActiveRemotePushTarget(null)
+  await clearNativeRTCGrant(delegation.grantId)
   await enqueuePendingPushRevocation(toPendingRevocation(delegation, privateRevoked))
   await clearPushDelegation()
 }
@@ -300,6 +302,7 @@ async function synchronizeRemotePush(
     await savePushDelegation(delegation)
   }
 
+  await synchronizeVoIPRegistration(installation)
   setActiveRemotePushTarget(identity)
   return true
 }
@@ -336,6 +339,7 @@ async function markAndRevokeDelegation(
   installation: PushInstallation | null
 ) {
   setActiveRemotePushTarget(null)
+  await clearNativeRTCGrant(delegation.grantId)
   const pending = toPendingRevocation(delegation)
   await enqueuePendingPushRevocation(pending)
   await clearPushDelegation()

@@ -1,3 +1,4 @@
+import { RTCRecordButton } from "@/features/rtc/rtc-provider"
 // Tabler exposes per-icon runtime entry points without per-icon declarations.
 // eslint-disable-next-line import/no-unresolved
 import IconAlertCircleFilled from "@tabler/icons-react-native/IconAlertCircleFilled"
@@ -106,6 +107,7 @@ export const MessageBubble = memo(function MessageBubble({
           <Text style={{ color: colors.textPlaceholder, fontSize: 13, lineHeight: 20, textAlign: "center" }}>
             {formatClientMessageBodySummary(message.body, resolveMentionLabel)}
           </Text>
+          {message.body.type === "text" && message.body.rtc && <RTCRecordButton sessionId={message.body.rtc.session_id} />}
           {highlighted ? <MessageHighlightOutline key={highlightRequestKey} /> : null}
         </View>
       </View>

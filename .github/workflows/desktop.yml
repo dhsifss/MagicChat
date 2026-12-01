@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "client/desktop/**"
+      - "client/shared/**"
       - ".github/workflows/desktop.yml"
   workflow_dispatch:
 
@@ -19,12 +20,16 @@ jobs:
         include:
           - name: Windows x64
             runner: windows-2025
+            rtc-smoke: true
           - name: macOS universal
             runner: macos-15
+            rtc-smoke: true
           - name: Linux x64
             runner: ubuntu-24.04
+            rtc-smoke: true
           - name: Linux ARM64
             runner: ubuntu-24.04-arm
+            rtc-smoke: false
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -46,3 +51,23 @@ jobs:
       - name: 构建新桌面客户端
         working-directory: client/desktop
         run: pnpm build
+      - name: 安装 Linux 窗口测试环境
+        if: matrix.rtc-smoke && runner.os == 'Linux'
+        timeout-minutes: 5
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth fluxbox
+      - name: Electron 来电窗口和电源生命周期回归
+        if: matrix.rtc-smoke && runner.os != 'Linux'
+        timeout-minutes: 5
+        working-directory: client/desktop
+        run: pnpm test:rtc:electron
+      - name: Electron 来电窗口和电源生命周期回归（Linux）
+        if: matrix.rtc-smoke && runner.os == 'Linux'
+        timeout-minutes: 5
+        working-directory: client/desktop
+        run: |
+          xvfb-run -a sh -s <<'SH'
+            fluxbox &
+            wm_pid=$!
+            trap 'kill "$wm_pid" 2>/dev/null || true' EXIT
+            pnpm test:rtc:electron
+          SH

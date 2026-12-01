@@ -47,8 +47,12 @@ mac:
   icon: resources/AppIcon.icon
   artifactName: "Jiying-Desktop-Preview-${version}-mac-${arch}.${ext}"
   extendInfo:
+    NSMicrophoneUsageDescription: 即应需要使用麦克风进行语音通话和会议
+    NSCameraUsageDescription: 即应需要使用摄像头进行视频会议
     LSUIElement: false
     LSBackgroundOnly: false
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
   hardenedRuntime: true
   notarize: true
   target:

@@ -1,3 +1,4 @@
+import { usePlaybackAudioFocus } from "@/infrastructure/audio/use-playback-audio-focus"
 import {
   setAudioModeAsync,
   useAudioPlayer,
@@ -28,6 +29,7 @@ export function VoiceRecordingPreviewButton({
   const status = useAudioPlayerStatus(player)
   const shownErrorRef = useRef("")
   const playerId = player.id
+  const withAudioFocus = usePlaybackAudioFocus(player)
 
   const pause = useCallback(() => {
     player.pause()
@@ -58,31 +60,31 @@ export function VoiceRecordingPreviewButton({
     () => () => {
       deactivateVoicePlayer(playerId)
     },
-    [playerId]
+    [playerId],
   )
 
   async function startPlayback() {
     try {
-      await setAudioModeAsync({
-        allowsRecording: false,
-        interruptionMode: "doNotMix",
-        playsInSilentMode: true,
-        shouldPlayInBackground: false,
-        shouldRouteThroughEarpiece: false,
+      await withAudioFocus(async () => {
+        await setAudioModeAsync({
+          allowsRecording: false,
+          interruptionMode: "doNotMix",
+          playsInSilentMode: true,
+          shouldPlayInBackground: false,
+          shouldRouteThroughEarpiece: false,
+        })
+        if (
+          status.didJustFinish ||
+          (player.duration > 0 && player.currentTime >= player.duration - 0.05)
+        ) {
+          await player.seekTo(0)
+        }
+        activateVoicePlayer({ id: playerId, pause: () => player.pause() })
+        player.play()
       })
-      if (
-        status.didJustFinish ||
-        (player.duration > 0 && player.currentTime >= player.duration - 0.05)
-      ) {
-        await player.seekTo(0)
-      }
-      activateVoicePlayer({ id: playerId, pause: () => player.pause() })
-      player.play()
     } catch (error: unknown) {
       pause()
-      onPlaybackError(
-        error instanceof Error ? error.message : "请稍后重试"
-      )
+      onPlaybackError(error instanceof Error ? error.message : "请稍后重试")
     }
   }
 

@@ -19,7 +19,8 @@ function harness(file = "../src/features/video-preview/video-preview-screen.tsx"
   const pushes: any[] = []
   const diagnostics: unknown[][] = []
   const auth = { session: session as typeof session | null, generation: 1, phase: "authenticated" }
-  const environment = { focused: true, appState: "active", status: "readyToPlay", backs: 0, plays: 0, pauses: 0 }
+  const environment = {
+    audioAllowed:true, focused: true, appState: "active", status: "readyToPlay", backs: 0, plays: 0, pauses: 0 }
   let appStateListener = (_value: string) => {}
   const player = {
     get status() { return environment.status },
@@ -72,6 +73,7 @@ function harness(file = "../src/features/video-preview/video-preview-screen.tsx"
       error: (...args: unknown[]) => diagnostics.push(args),
     },
     require(name: string) {
+      if(name === "@/infrastructure/audio/use-video-audio-focus")return {useVideoAudioFocus:()=>environment.audioAllowed!==false}
       if (name === "react") return react
       if (name === "react/jsx-runtime") return {
         jsx: (type: unknown, props: unknown) => ({ type, props }),
@@ -399,4 +401,16 @@ test("普通会话与合并聊天记录均接入同一个视频预览入口，�
   }
   const layout = readFileSync(new URL("../src/app/_layout.tsx", import.meta.url), "utf8")
   assert.match(layout, /name="video-preview"/)
+})
+
+test("通话占用音频时视频不自动播放并关闭原生播放控制", () => {
+  const h=harness()
+  h.environment.audioAllowed=false
+  const tree=h.render(h.components.DownloadedVideo,{active:true,resource,onRetry(){}});h.commit()
+  assert.equal(h.environment.plays,0)
+  assert.equal(nodes(tree).find(node=>node.type==="VideoView").props.nativeControls,false)
+  h.environment.audioAllowed=true
+  h.render(h.components.DownloadedVideo,{active:true,resource,onRetry(){}});h.commit()
+  assert.equal(h.environment.plays,0)
+  h.unmount()
 })

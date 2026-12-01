@@ -102,14 +102,8 @@ test("compares complete authenticated push targets", () => {
 
 test("calculates grant renewal, registration refresh, and route expiration", () => {
   const now = Date.parse("2026-08-27T00:00:00Z")
-  assert.equal(
-    shouldRenewPushGrant("2026-09-02T00:00:00Z", now),
-    true
-  )
-  assert.equal(
-    shouldRenewPushGrant("2026-09-10T00:00:00Z", now),
-    false
-  )
+  assert.equal(shouldRenewPushGrant("2026-09-02T00:00:00Z", now), true)
+  assert.equal(shouldRenewPushGrant("2026-09-10T00:00:00Z", now), false)
   assert.equal(
     shouldRefreshPrivateRegistration("2026-08-25T00:00:00Z", now),
     true
@@ -127,7 +121,10 @@ test("calculates grant renewal, registration refresh, and route expiration", () 
     false
   )
   assert.equal(
-    pushSynchronizationShouldRetry({ code: "grant_limit_reached", status: 429 }),
+    pushSynchronizationShouldRetry({
+      code: "grant_limit_reached",
+      status: 429,
+    }),
     false
   )
   assert.equal(
@@ -215,40 +212,104 @@ test("uses the fixed public gateway and installation authorization", async () =>
 
 test("push policy uses the current authenticated server without client-supplied user/session IDs", async () => {
   const requests: Array<{ init?: RequestInit; url: string }> = []
-  const target = { id: "policy-server", url: "https://private.example", userId: "policy-user" }
+  const target = {
+    id: "policy-server",
+    url: "https://private.example",
+    userId: "policy-user",
+  }
   installTestAccountRuntime(target)
   const fetcher: ApiFetch = async (url, init) => {
     requests.push({ url, init })
-    const data = url.endsWith("/presence") ? { foreground: true }
-      : url.endsWith("/status") ? { enabled: true, registered: true, foreground: true, desktop_active: false, delay_seconds: 5, last_job: null }
-      : { pause_when_desktop_active: init?.method === "PUT" }
+    const data = url.endsWith("/presence")
+      ? { foreground: true }
+      : url.endsWith("/status")
+        ? {
+            enabled: true,
+            registered: true,
+            foreground: true,
+            desktop_active: false,
+            delay_seconds: 5,
+            last_job: null,
+          }
+        : { pause_when_desktop_active: init?.method === "PUT" }
     return Response.json({ success: true, data })
   }
   await reportPushPresence(target, "ios", true, { fetcher })
-  assert.deepEqual(JSON.parse(String(requests[0].init?.body)), { platform: "ios", foreground: true })
-  assert.equal((await getPushPreferences(target, { fetcher })).pause_when_desktop_active, false)
-  assert.equal((await setPushPreferences(target, { pause_when_desktop_active: true }, { fetcher })).pause_when_desktop_active, true)
-  assert.equal((await getPushDeliveryStatus(target, { fetcher })).delay_seconds, 5)
-  assert.ok(requests.every((request) => request.url.startsWith("https://private.example/api/client/push/")))
-  assert.ok(requests.every((request) => !String(request.init?.body).includes("user_id") && !String(request.init?.body).includes("session_id")))
+  assert.deepEqual(JSON.parse(String(requests[0].init?.body)), {
+    platform: "ios",
+    foreground: true,
+  })
+  assert.equal(
+    (await getPushPreferences(target, { fetcher })).pause_when_desktop_active,
+    false
+  )
+  assert.equal(
+    (
+      await setPushPreferences(
+        target,
+        { pause_when_desktop_active: true },
+        { fetcher }
+      )
+    ).pause_when_desktop_active,
+    true
+  )
+  assert.equal(
+    (await getPushDeliveryStatus(target, { fetcher })).delay_seconds,
+    5
+  )
+  assert.ok(
+    requests.every((request) =>
+      request.url.startsWith("https://private.example/api/client/push/")
+    )
+  )
+  assert.ok(
+    requests.every(
+      (request) =>
+        !String(request.init?.body).includes("user_id") &&
+        !String(request.init?.body).includes("session_id")
+    )
+  )
 })
 
 test("gateway delivery diagnostics use installation management credentials, never account bearer credentials", async () => {
-  let authorization = "", requestUrl = ""
-  const result = await getGatewayDeliveryStatus("grant-1", "management-token", { fetcher: async (url, init) => {
-    requestUrl = url
-    authorization = new Headers(init?.headers).get("authorization") ?? ""
-    return Response.json({ success: true, data: { grant_status: "active", installation_status: "active", provider: "apns", environment: "production", last_job: { status: "accepted", reason: "", updated_at: "2026-10-14T00:00:00Z" } } })
-  } })
-  assert.equal(requestUrl, "https://push.jiying.chat/api/v1/grants/grant-1/status")
+  let authorization = "",
+    requestUrl = ""
+  const result = await getGatewayDeliveryStatus("grant-1", "management-token", {
+    fetcher: async (url, init) => {
+      requestUrl = url
+      authorization = new Headers(init?.headers).get("authorization") ?? ""
+      return Response.json({
+        success: true,
+        data: {
+          grant_status: "active",
+          installation_status: "active",
+          provider: "apns",
+          environment: "production",
+          last_job: {
+            status: "accepted",
+            reason: "",
+            updated_at: "2026-10-14T00:00:00Z",
+          },
+        },
+      })
+    },
+  })
+  assert.equal(
+    requestUrl,
+    "https://push.jiying.chat/api/v1/grants/grant-1/status"
+  )
   assert.equal(authorization, "Installation management-token")
   assert.equal(result.last_job?.status, "accepted")
 })
 
 test("malformed gateway diagnostics fail safely instead of crashing the settings screen", async () => {
-  await assert.rejects(getGatewayDeliveryStatus("grant-1", "management-token", {
-    fetcher: async () => Response.json({ success: true, data: { provider: 123 } }),
-  }), /推送状态响应格式不正确/)
+  await assert.rejects(
+    getGatewayDeliveryStatus("grant-1", "management-token", {
+      fetcher: async () =>
+        Response.json({ success: true, data: { provider: 123 } }),
+    }),
+    /推送状态响应格式不正确/
+  )
 })
 
 test("registers grants and resolves routes only through the mapped private server", async () => {
@@ -285,7 +346,10 @@ test("registers grants and resolves routes only through the mapped private serve
       status: "pending_registration",
       target,
     },
-    { fetcher }
+    {
+      fetcher,
+      ringDeviceID: async () => "11111111-1111-4111-8111-111111111111",
+    }
   )
   const route = await resolvePrivatePushRoute(target, "r".repeat(43), {
     fetcher,
@@ -296,6 +360,10 @@ test("registers grants and resolves routes only through the mapped private serve
     "https://private.example/api/client/push/grants"
   )
   assert.equal(requests[0]?.init?.credentials, "omit")
+  assert.equal(
+    JSON.parse(String(requests[0]?.init?.body)).rtc_device_id,
+    "11111111-1111-4111-8111-111111111111"
+  )
   assert.equal(
     requests[1]?.url,
     "https://private.example/api/client/push/routes/resolve"
@@ -309,3 +377,98 @@ test("registers grants and resolves routes only through the mapped private serve
     messageId: "message-1",
   })
 })
+
+test("pre-RTC server rejection retries the same grant using the legacy payload", async () => {
+  const target = installTestAccountRuntime({
+    id: "legacy-server",
+    url: "https://legacy.example",
+    userId: "user-1",
+  })
+  const requests: Array<{ url: string; init?: RequestInit }> = []
+  const grant = {
+    expiresAt: "2099-01-01T00:00:00Z",
+    grantId: "grant-legacy",
+    installationId: "installation-1",
+    lastSyncedAt: null,
+    platform: "android" as const,
+    sendToken: "send-token",
+    status: "pending_registration" as const,
+    target,
+  }
+  await registerPrivatePushGrant(target, grant, {
+    ringDeviceID: async () => "11111111-1111-4111-8111-111111111111",
+    fetcher: async (url, init) => {
+      requests.push({ url, init })
+      const payload = JSON.parse(String(init?.body))
+      if ("rtc_device_id" in payload)
+        return Response.json(
+          {
+            success: false,
+            error: { code: "invalid_request", message: "unknown field" },
+          },
+          { status: 400 }
+        )
+      assert.deepEqual(payload, {
+        expires_at: grant.expiresAt,
+        grant_id: grant.grantId,
+        installation_id: grant.installationId,
+        platform: grant.platform,
+        send_token: grant.sendToken,
+      })
+      return Response.json({ success: true, data: {} })
+    },
+  })
+  assert.equal(requests.length, 2)
+  for (const { url, init } of requests) {
+    assert.equal(url, "https://legacy.example/api/client/push/grants")
+    assert.equal(init?.method, "PUT")
+    assert.equal(
+      new Headers(init?.headers).get("Authorization"),
+      "Bearer test-session-token"
+    )
+  }
+})
+
+for (const failure of [
+  { status: 400, code: "invalid_grant" },
+  { status: 401, code: "unauthorized" },
+  { status: 403, code: "forbidden" },
+  { status: 503, code: "internal_error" },
+  { status: 0, code: "network" },
+]) {
+  test(`push registration does not downgrade on ${failure.code}`, async () => {
+    const target = installTestAccountRuntime({
+      id: "server",
+      url: "https://private.example",
+      userId: "user-1",
+    })
+    let requests = 0
+    await assert.rejects(
+      registerPrivatePushGrant(
+        target,
+        {
+          expiresAt: "2099-01-01T00:00:00Z",
+          grantId: "grant-1",
+          installationId: "installation-1",
+          lastSyncedAt: null,
+          platform: "ios",
+          sendToken: "send-token",
+          status: "pending_registration",
+          target,
+        },
+        {
+          ringDeviceID: async () => "11111111-1111-4111-8111-111111111111",
+          fetcher: async () => {
+            requests++
+            if (!failure.status) throw new TypeError("network unavailable")
+            return Response.json(
+              { success: false, error: { code: failure.code } },
+              { status: failure.status }
+            )
+          },
+        }
+      )
+    )
+    assert.equal(requests, 1)
+  })
+}

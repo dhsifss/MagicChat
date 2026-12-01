@@ -307,6 +307,7 @@ export type MessageReplyToResponse = {
 }
 
 export type TextMessageBodyResponse = {
+ rtc?: import("../../../../shared/rtc-record").RTCMessageReference
   content?: string
   type?: "text"
 }
@@ -971,6 +972,7 @@ export type ClientMessageReplyTo = {
 }
 
 export type ClientTextMessageBody = {
+ rtc?: import("../../../../shared/rtc-record").RTCMessageReference
   content: string
   type: "text"
 }

@@ -59,6 +59,18 @@ func TestMigrationDirectoryContainsExpectedMigrations(t *testing.T) {
 		"00044_add_app_message_send_limits.sql",
 		"00045_add_push_presence_and_preferences.sql",
 		"00046_add_client_entity_changes.sql",
+		"00047_add_push_endpoint_revocations.sql",
+		"00048_push_registration_recovery.sql",
+		"00049_pin_push_job_submission.sql",
+		"00050_add_rtc.sql",
+		"00051_add_rtc_notifications.sql",
+		"00052_add_rtc_retention_timestamps.sql",
+		"00053_add_rtc_microphone_requests.sql",
+		"00054_add_rtc_permission_convergence.sql",
+		"00055_add_rtc_request_permits.sql",
+		"00056_add_rtc_credential_keys.sql",
+		"00057_add_rtc_device_preferences.sql",
+		"00058_add_rtc_replacement_ownership.sql",
 	}
 	if len(matches) != len(want) {
 		t.Fatalf("migration file count = %d, want %d: %v", len(matches), len(want), matches)

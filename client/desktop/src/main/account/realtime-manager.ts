@@ -51,6 +51,7 @@ export class RealtimeManager {
       synchronize: () => Promise<void>
       applyPresenceEvent: (event: RealtimeEvent) => void
       applyEvent: (event: RealtimeEvent) => Promise<void>
+      onRTC?: () => void
       onStateChange: (state: RealtimeState) => void
     },
   ) {}
@@ -196,7 +197,9 @@ export class RealtimeManager {
       this.handleResponse(envelope)
       return
     }
+    if (envelope.name.startsWith("rtc.")) { this.options.onRTC?.(); return }
     if (envelope.name === READY_EVENT) {
+      this.options.onRTC?.()
       if (!this.synchronizing && !this.ready) void this.synchronize(socket, generation)
       return
     }
