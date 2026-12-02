@@ -8,6 +8,7 @@
 
 ## 架构与设计
 
+- [MagicDoc 文档接入与迁移设计](magicdoc-integration-design.md)
 - [语音通话与音视频会议设计](livekit-design.md)
 - [对话状态功能设计](conversation-status-design.md)
 - [用户资料缓存与活动时间合并写入](server-account-cache.md)
