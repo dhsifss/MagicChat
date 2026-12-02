@@ -486,6 +486,9 @@ type Document struct {
 	Title           string                `gorm:"size:500;not null;default:无标题文档"`
 	SortOrder       int64                 `gorm:"not null;default:0"`
 	SchemaVersion   int                   `gorm:"not null;default:1"`
+	ContentEngine   *string               `gorm:"size:32"`
+	ContentEpoch    int64                 `gorm:"not null;default:1"`
+	MetadataVersion int64                 `gorm:"not null;default:1"`
 	CreatedByUserID string                `gorm:"type:uuid;not null"`
 	CreatedByUser   User                  `gorm:"foreignKey:CreatedByUserID;constraint:OnDelete:RESTRICT;"`
 	UpdatedByUserID string                `gorm:"type:uuid;not null"`
@@ -507,7 +510,7 @@ type DocumentContributor struct {
 type DocumentCollabState struct {
 	DocumentID    string    `gorm:"type:uuid;primaryKey"`
 	Document      Document  `gorm:"constraint:OnDelete:CASCADE;"`
-	YDocState     []byte    `gorm:"type:bytea;not null"`
+	YDocState     []byte    `gorm:"column:ydoc_state;type:bytea;not null"`
 	StateRevision int64     `gorm:"not null;default:1"`
 	SchemaVersion int       `gorm:"not null;default:1"`
 	UpdatedAt     time.Time `gorm:"not null"`

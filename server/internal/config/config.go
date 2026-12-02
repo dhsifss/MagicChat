@@ -19,6 +19,7 @@ type Config struct {
 	ASRModel ASRModelConfig
 	Push     PushConfig
 	RTC      RTCConfig
+	MagicDoc MagicDocConfig
 }
 
 type ServerConfig struct {
@@ -267,6 +268,11 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	cfg.RTC = rtc
+	magicdoc, err := loadMagicDocConfig()
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.MagicDoc = magicdoc
 	storage, err := loadStorageConfig()
 	if err != nil {
 		return Config{}, err
@@ -332,10 +338,14 @@ func loadDatabaseConfig() (DatabaseConfig, error) {
 		return DatabaseConfig{}, err
 	}
 
+	port, err := httpsPortFromEnv("POSTGRES_PORT", 5432)
+	if err != nil {
+		return DatabaseConfig{}, err
+	}
 	dsn := (&url.URL{
 		Scheme:   "postgres",
 		User:     url.UserPassword(user, password),
-		Host:     net.JoinHostPort(host, "5432"),
+		Host:     net.JoinHostPort(host, strconv.Itoa(int(port))),
 		Path:     "/" + database,
 		RawQuery: "sslmode=disable",
 	}).String()

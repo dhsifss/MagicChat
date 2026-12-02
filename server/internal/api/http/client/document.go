@@ -35,9 +35,10 @@ type createDocumentRequest struct {
 }
 
 type updateDocumentRequest struct {
-	Title     documentOptionalString `json:"title" swaggertype:"string"`
-	ParentID  documentOptionalString `json:"parent_id" swaggertype:"string" extensions:"x-nullable"`
-	SortOrder documentOptionalInt64  `json:"sort_order" swaggertype:"integer" format:"int64"`
+	ExpectedVersion *int64                 `json:"expected_version"`
+	Title           documentOptionalString `json:"title" swaggertype:"string"`
+	ParentID        documentOptionalString `json:"parent_id" swaggertype:"string" extensions:"x-nullable"`
+	SortOrder       documentOptionalInt64  `json:"sort_order" swaggertype:"integer" format:"int64"`
 }
 
 type moveDocumentRequest struct {
@@ -46,6 +47,9 @@ type moveDocumentRequest struct {
 }
 
 type documentResponse struct {
+	ContentEngine    *string               `json:"content_engine"`
+	ContentEpoch     int64                 `json:"content_epoch"`
+	MetadataVersion  int64                 `json:"metadata_version"`
 	ID               string                `json:"id"`
 	ProjectID        string                `json:"project_id"`
 	ParentID         *string               `json:"parent_id" extensions:"x-nullable"`
@@ -143,7 +147,9 @@ func (a *DocumentAPI) create(c echo.Context) error {
 	if err := decodeStrictJSON(c, &req); err != nil {
 		return writeFailure(c, http.StatusBadRequest, string(document.CodeInvalidRequest), "请求格式错误")
 	}
+	session, _ := CurrentAccountSession(c)
 	value, err := a.documents.Create(c.Request().Context(), document.CreateCommand{
+		SessionID: session.ID, IdempotencyKey: c.Request().Header.Get("Idempotency-Key"),
 		AccountID:    current.ID,
 		ProjectID:    c.Param("project_id"),
 		Kind:         documentStringField(req.Kind),
@@ -212,7 +218,7 @@ func (a *DocumentAPI) update(c echo.Context) error {
 		return writeFailure(c, http.StatusBadRequest, string(document.CodeInvalidRequest), "请求格式错误")
 	}
 	value, err := a.documents.Update(c.Request().Context(), document.UpdateCommand{
-		AccountID:  current.ID,
+		ExpectedVersion: req.ExpectedVersion, AccountID: current.ID,
 		DocumentID: c.Param("document_id"),
 		Title:      documentStringField(req.Title),
 		ParentID:   documentStringField(req.ParentID),
@@ -326,7 +332,7 @@ func newDocumentResponse(value document.Document) documentResponse {
 	}
 	return documentResponse{
 		ID: value.ID, ProjectID: value.ProjectID, ParentID: value.ParentID, Kind: value.Kind,
-		DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion,
+		DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion, ContentEngine: value.ContentEngine, ContentEpoch: value.ContentEpoch, MetadataVersion: value.MetadataVersion,
 		Creator: documentUserResponse(value.Creator), UpdatedBy: documentUserResponse(value.UpdatedBy),
 		Contributors: contributors, ContributorCount: len(contributors),
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
@@ -346,6 +352,9 @@ func writeDocumentError(c echo.Context, err error) error {
 		status = http.StatusNotFound
 	case document.CodeConflict:
 		status = http.StatusConflict
+	case document.CodeServiceUnavailable:
+		status = http.StatusServiceUnavailable
+		c.Response().Header().Set("Retry-After", "2")
 	}
 	return writeFailure(c, status, string(document.ErrorCodeOf(err)), document.ErrorMessage(err))
 }

@@ -26,6 +26,24 @@ func New(cfg config.StorageConfig) fileapp.BlobStorage {
 	return &Store{cfg: cfg}
 }
 
+func NewPrivate(cfg config.StorageConfig) *Store { return &Store{cfg: cfg} }
+
+func (s *Store) PutPrivate(ctx context.Context, key string, data []byte) error {
+	client, err := s.client(ctx)
+	if err != nil {
+		return err
+	}
+	return client.PutPrivateObject(ctx, key, data)
+}
+
+func (s *Store) GetPrivate(ctx context.Context, key string) (io.ReadCloser, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetPrivateObject(ctx, key)
+}
+
 func (s *Store) PutPublic(ctx context.Context, objectKey string, content io.Reader, sizeBytes int64, contentType string) (string, error) {
 	client, err := s.client(ctx)
 	if err != nil {

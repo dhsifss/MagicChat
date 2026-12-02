@@ -80,6 +80,24 @@ func TestLoadReadsEnvironmentConfiguration(t *testing.T) {
 	}
 }
 
+func TestLoadDatabaseConfigUsesExplicitPort(t *testing.T) {
+	setRequiredEnvironment(t)
+	t.Setenv("POSTGRES_HOST", "127.0.0.1")
+	t.Setenv("POSTGRES_PORT", "25432")
+	cfg, err := loadDatabaseConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(cfg.DSN)
+	if err != nil || u.Host != "127.0.0.1:25432" {
+		t.Fatal("database port was ignored", u, err)
+	}
+	t.Setenv("POSTGRES_PORT", "0")
+	if _, err = loadDatabaseConfig(); err == nil {
+		t.Fatal("invalid database port accepted")
+	}
+}
+
 func TestLoadUsesEnvironmentDefaults(t *testing.T) {
 	setRequiredEnvironment(t)
 	t.Setenv("CLIENT_HTTPS_PORT", "")
@@ -265,6 +283,7 @@ func setRequiredEnvironment(t *testing.T) {
 		"PRIVATE_ASSETS_HOSTNAME":            "private-assets.example.com",
 		"TEMPORARY_ASSETS_HOSTNAME":          "temporary-assets.example.com",
 		"POSTGRES_DB":                        "magic-chat",
+		"POSTGRES_PORT":                      "5432",
 		"POSTGRES_USER":                      "magic-chat",
 		"POSTGRES_PASSWORD":                  "test-postgres-password",
 		"ADMIN_PASSWORD":                     "test-admin-password",

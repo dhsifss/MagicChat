@@ -13,6 +13,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
 
+func (c *Client) GetTemporaryObject(ctx context.Context, key string) (io.ReadCloser, error) {
+	result, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.cfg.Buckets.Temporary), Key: aws.String(key)})
+	if err != nil {
+		return nil, err
+	}
+	return result.Body, nil
+}
+
 const TemporaryReadURLTTL = 24 * time.Hour
 
 func (c *Client) PutTemporaryObject(ctx context.Context, key string, body io.Reader, sizeBytes int64, contentType string) error {

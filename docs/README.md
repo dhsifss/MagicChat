@@ -16,6 +16,8 @@
 
 ## 部署、运维与测试
 
+- [MagicDoc 接入、迁移与验证](magicdoc.md)
+- [MagicDoc 本地验证记录](magicdoc-validation.md)
 - [LiveKit 部署与运维](livekit.md)
 - [LiveKit 测试与性能基线](livekit-testing.md)
 - [手机推送运行监控](mobile-push-operations.md)

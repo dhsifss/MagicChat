@@ -34,4 +34,6 @@ new HocuspocusProvider({
 
 在线人员、光标和选区通过 Yjs Awareness 临时广播，不写入数据库。服务端会在 `beforeHandleAwareness` 中用已认证连接的用户 ID、姓名和头像覆盖客户端声明的身份，防止 Presence 冒充其他用户。
 
-当前部署模型是单实例；启用多实例前需要增加跨实例广播机制。
+当前部署模型是单实例；启用多实例前需要增加跨实例广播机制。服务启动时以独立 PostgreSQL 连接持有当前 schema 的 advisory lock，第二个实例会拒绝启动；该连接失效后立即停止接入和写入并断开现有协作连接，必须重启后重新取得所有权。它独立于 `DOCUMENT_DB_POOL_SIZE` 的业务连接池，部署连接预算须额外计入一个连接。
+
+迁移冻结会暂停新消息、排空已接受消息，并显式持久化正文、标题及贡献者。Markdown 和其他文档持续工作；冻结文档的内存实例在关闭服务时正常卸载，不阻塞进程退出。控制请求必须携带业务签发的任务 ID、fence 和源 epoch。真实 WebSocket 与 PostgreSQL 回归入口见 `src/migration-live-postgres.test.ts`。

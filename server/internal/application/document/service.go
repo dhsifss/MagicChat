@@ -22,13 +22,15 @@ var (
 )
 
 type Dependencies struct {
-	DB  *gorm.DB
-	Now func() time.Time
+	Office *OfficeService
+	DB     *gorm.DB
+	Now    func() time.Time
 }
 
 type Service struct {
-	db  *gorm.DB
-	now func() time.Time
+	office *OfficeService
+	db     *gorm.DB
+	now    func() time.Time
 }
 
 func NewService(deps Dependencies) *Service {
@@ -36,7 +38,7 @@ func NewService(deps Dependencies) *Service {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Service{db: deps.DB, now: now}
+	return &Service{db: deps.DB, now: now, office: deps.Office}
 }
 
 func (s *Service) List(ctx context.Context, cmd ListCommand) ([]Document, error) {
@@ -82,10 +84,66 @@ func (s *Service) Create(ctx context.Context, cmd CreateCommand) (Document, erro
 		return Document{}, err
 	}
 	accountID := strings.TrimSpace(cmd.AccountID)
+	engine := EngineYjs
+	var enginePtr *string
+	if kind == KindDocument {
+		enginePtr = &engine
+	}
+	useOffice := kind == KindDocument && documentType != nil && *documentType == store.DocumentTypeDocument && s.office.Configured() && s.office.cfg.AllowsProject(projectID)
+	documentID := uuid.NewString()
+	var revision store.DocumentOfficeRevision
+	var idemID, requestHash string
+	if useOffice {
+		if err := s.office.Ready(ctx); err != nil {
+			return Document{}, err
+		}
+		if err := requireProjectAccess(s.db.WithContext(ctx), projectID, accountID, false); err != nil {
+			return Document{}, mapLookupError(err)
+		}
+		if err := s.office.validateLogin(ctx, s.db, accountID, cmd.SessionID); err != nil {
+			return Document{}, err
+		}
+		if _, err := uuid.Parse(cmd.IdempotencyKey); err != nil {
+			return Document{}, invalid("Idempotency-Key 必须为 UUID", err)
+		}
+		idemID = digest([]byte("create:" + accountID + ":" + cmd.SessionID + ":" + projectID + ":" + cmd.IdempotencyKey))
+		requestHash = digest(s.office.marshal(map[string]any{"kind": kind, "type": documentType, "title": title, "parent": parentID}))
+		var idem store.DocumentOfficeIdempotency
+		if err := s.db.WithContext(ctx).First(&idem, "id = ?", idemID).Error; err == nil {
+			if idem.RequestHash != requestHash {
+				return Document{}, officeConflict("幂等键对应其他请求")
+			}
+			return s.Get(ctx, GetCommand{AccountID: accountID, DocumentID: idem.ResultID})
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return Document{}, internalError(err)
+		}
+		var err error
+		revision, err = s.office.initialRevision(ctx, documentID, blankDOCX(), "create")
+		if err != nil {
+			return Document{}, err
+		}
+		engine = EngineMagicDoc
+	}
 	var value store.Document
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := requireProjectAccess(tx, projectID, accountID, true); err != nil {
 			return err
+		}
+		if useOffice {
+			if err := s.office.validateLogin(ctx, tx, accountID, cmd.SessionID); err != nil {
+				return err
+			}
+			// Another request can finish while this one uploads its initial
+			// object. Recheck under the project lock before creating metadata.
+			var idem store.DocumentOfficeIdempotency
+			if err := tx.First(&idem, "id = ?", idemID).Error; err == nil {
+				if idem.RequestHash != requestHash {
+					return officeConflict("幂等键对应其他请求")
+				}
+				return tx.First(&value, "id = ?", idem.ResultID).Error
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
 		}
 		if err := validateParent(tx, projectID, parentID, ""); err != nil {
 			return err
@@ -96,12 +154,23 @@ func (s *Service) Create(ctx context.Context, cmd CreateCommand) (Document, erro
 		}
 		now := s.now().UTC()
 		value = store.Document{
-			ID: uuid.NewString(), ProjectID: projectID, ParentID: parentID,
-			Kind: kind, DocumentType: documentType, Title: title, SortOrder: sortOrder, SchemaVersion: 1,
+			ID: documentID, ProjectID: projectID, ParentID: parentID,
+			Kind: kind, DocumentType: documentType, Title: title, SortOrder: sortOrder, SchemaVersion: 1, ContentEngine: enginePtr, ContentEpoch: 1, MetadataVersion: 1,
 			CreatedByUserID: accountID, UpdatedByUserID: accountID, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := tx.Create(&value).Error; err != nil {
 			return err
+		}
+		if useOffice {
+			if err := tx.Create(&revision).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&store.DocumentOfficeContent{DocumentID: value.ID, CurrentRevisionID: revision.ID}).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&store.DocumentOfficeIdempotency{ID: idemID, RequestHash: requestHash, ResultID: value.ID, CreatedAt: now}).Error; err != nil {
+				return err
+			}
 		}
 		if err := upsertDocumentContributor(tx, value.ID, accountID, now); err != nil {
 			return err
@@ -169,8 +238,20 @@ func (s *Service) Update(ctx context.Context, cmd UpdateCommand) (Document, erro
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&value, "id = ? AND project_id = ?", documentID, existing.ProjectID).Error; err != nil {
 			return err
 		}
+		if value.ContentEngine != nil && *value.ContentEngine == EngineMagicDoc && title != nil && (cmd.ExpectedVersion == nil || *cmd.ExpectedVersion != value.MetadataVersion) {
+			return officeConflict("文档标题版本已变更，请刷新后重试")
+		}
+		if s.office.Configured() {
+			var count int64
+			if err := tx.Model(&store.DocumentMigration{}).Where("document_id = ? AND state IN ?", value.ID, []string{"quiescing", "frozen", "converting", "recovering"}).Count(&count).Error; err != nil {
+				return err
+			}
+			if count > 0 {
+				return officeConflict("文档正在迁移")
+			}
+		}
 		updates := map[string]any{}
-		if title != nil && value.Kind == store.DocumentKindDocument {
+		if title != nil && value.Kind == store.DocumentKindDocument && (value.ContentEngine == nil || *value.ContentEngine != EngineMagicDoc) {
 			return errCollaborativeTitleRequired
 		}
 		if title != nil {
@@ -206,6 +287,8 @@ func (s *Service) Update(ctx context.Context, cmd UpdateCommand) (Document, erro
 		now := s.now().UTC()
 		updates["updated_by_user_id"] = accountID
 		updates["updated_at"] = now
+		updates["metadata_version"] = gorm.Expr("metadata_version + 1")
+		value.MetadataVersion++
 		result := tx.Model(&store.Document{}).Where("id = ? AND project_id = ?", value.ID, value.ProjectID).Updates(updates)
 		if result.Error != nil {
 			return result.Error
@@ -578,6 +661,10 @@ func mapLookupError(err error) error {
 }
 
 func mapMutationError(err error) error {
+	var domainErr *Error
+	if errors.As(err, &domainErr) {
+		return err
+	}
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return notFound(err)
@@ -597,7 +684,7 @@ func newDocument(value store.Document) Document {
 	}
 	return Document{
 		ID: value.ID, ProjectID: value.ProjectID, ParentID: value.ParentID, Kind: value.Kind,
-		DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion,
+		DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion, ContentEngine: value.ContentEngine, ContentEpoch: value.ContentEpoch, MetadataVersion: value.MetadataVersion,
 		Creator: userSummary(value.CreatedByUser), UpdatedBy: userSummary(value.UpdatedByUser), Contributors: contributors,
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
 	}

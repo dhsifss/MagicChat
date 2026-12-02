@@ -14,6 +14,7 @@ import * as Y from "yjs"
 
 import { ClientDocumentTitle } from "@/components/client-document-title"
 import { StandaloneCardDialog } from "@/components/conversation/send-card-dialog"
+import { MagicDocDocumentSession } from "@/components/documents/magicdoc-document-session"
 import { DocumentEditor } from "@/components/documents/document-editor"
 import { DocumentWorkspaceSidebar } from "@/components/documents/document-workspace-sidebar"
 import {
@@ -155,6 +156,8 @@ export function DocumentPage() {
       currentUser={loaded.currentUser}
       documentId={loaded.document.id}
       documentType={loaded.document.documentType}
+      contentEngine={loaded.document.contentEngine ?? "yjs"}
+      initialVersion={loaded.document.metadataVersion ?? 1}
       initialTitle={loaded.document.title}
       key={loaded.document.projectId}
       loading={
@@ -175,6 +178,8 @@ function DocumentWorkspace({
   currentUser,
   documentId,
   documentType,
+  contentEngine,
+  initialVersion,
   initialTitle,
   loading,
   projectAvatar,
@@ -186,6 +191,8 @@ function DocumentWorkspace({
   currentUser: ClientUser
   documentId: string
   documentType: ClientDocumentType
+  contentEngine: "yjs" | "magicdoc" | null
+  initialVersion: number
   initialTitle: string
   loading: boolean
   projectAvatar: string
@@ -234,6 +241,17 @@ function DocumentWorkspace({
         <DocumentContentError message={contentError} />
       ) : loading ? (
         <DocumentContentLoading />
+      ) : contentEngine === "magicdoc" ? (
+        <MagicDocDocumentSession
+          documentId={documentId}
+          initialTitle={initialTitle}
+          initialVersion={initialVersion}
+          key={documentId}
+          onLeaveGuardChange={handleLeaveGuardChange}
+          onSidebarTitleChange={handleSidebarTitleChange}
+          projectId={projectId}
+          projectName={projectName}
+        />
       ) : (
         <DocumentSession
           currentUser={currentUser}

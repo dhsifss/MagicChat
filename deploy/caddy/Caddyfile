@@ -117,3 +117,14 @@ https://bootstrap.invalid {
 	tls /etc/caddy/bootstrap/tls.crt /etc/caddy/bootstrap/tls.key
 	respond 421
 }
+
+https://{$MAGICDOC_HOSTNAME:magicdoc.localhost} {
+	encode zstd gzip
+	header Referrer-Policy strict-origin
+	header Content-Security-Policy "frame-ancestors https://{$PUBLIC_HOSTNAME:localhost} https://{$PUBLIC_HOSTNAME:localhost}:{$CLIENT_HTTPS_PORT:443}"
+	@host_apis path /example /example/* /studio/api/* /magicchat/*
+	respond @host_apis 404
+	reverse_proxy magicdoc-editor:80 {
+		header_up -Cookie
+	}
+}

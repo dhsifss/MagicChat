@@ -115,14 +115,14 @@ func NewRouter(db *gorm.DB, cfg config.Config) *echo.Echo {
 }
 
 func NewRouterWithRealtimeOptions(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options) *echo.Echo {
-	router, _ := newRouter(db, cfg, realtimeOptions, nil)
+	router, _, _ := newRouter(db, cfg, realtimeOptions, nil)
 	return router
 }
 
 // The returned function must be called after HTTP shutdown and cancellation of
 // ctx, so buffered activity is persisted before the process exits.
 func NewRouterWithTaskReminderWorker(ctx context.Context, db *gorm.DB, cfg config.Config) (*echo.Echo, func(context.Context) error) {
-	router, accounts := newRouter(db, cfg, realtime.Options{}, ctx)
+	router, accounts, officeDone := newRouter(db, cfg, realtime.Options{}, ctx)
 	activityDone := make(chan struct{})
 	go func() {
 		defer close(activityDone)
@@ -131,14 +131,19 @@ func NewRouterWithTaskReminderWorker(ctx context.Context, db *gorm.DB, cfg confi
 	return router, func(shutdownCtx context.Context) error {
 		select {
 		case <-activityDone:
-			return accounts.CloseActivity(shutdownCtx)
+			select {
+			case <-officeDone:
+				return accounts.CloseActivity(shutdownCtx)
+			case <-shutdownCtx.Done():
+				return shutdownCtx.Err()
+			}
 		case <-shutdownCtx.Done():
 			return shutdownCtx.Err()
 		}
 	}
 }
 
-func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options, workerContext context.Context) (*echo.Echo, *account.Service) {
+func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options, workerContext context.Context) (*echo.Echo, *account.Service, <-chan struct{}) {
 	if err := store.InstallUserNicknamePolicy(db); err != nil {
 		panic(err)
 	}
@@ -205,7 +210,15 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 		NicknamePolicy: server.settings,
 	})
 	server.clientProjects = clientapi.NewProjectAPI(server.projects)
-	server.documents = documentapp.NewService(documentapp.Dependencies{DB: db})
+	office := documentapp.NewOfficeService(db, cfg.MagicDoc, filestorage.NewPrivate(cfg.Storage))
+	server.documents = documentapp.NewService(documentapp.Dependencies{DB: db, Office: office})
+	officeDone := make(chan struct{})
+	if workerContext != nil && office.Configured() {
+		go func() { defer close(officeDone); office.Run(workerContext) }()
+	} else {
+		close(officeDone)
+	}
+	officeAPI := clientapi.NewOfficeAPI(office)
 	server.clientDocuments = clientapi.NewDocumentAPI(server.documents)
 	server.entityCards = entitycardapp.NewService(entitycardapp.Dependencies{
 		DB: db, Projects: server.projects,
@@ -318,6 +331,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	router.HideBanner = true
 	router.HidePort = true
 
+	officeAPI.RegisterInternalRoutes(router)
 	router.GET("/healthz", func(c echo.Context) error {
 		return success(c, http.StatusOK, map[string]any{"status": "ok"})
 	})
@@ -345,6 +359,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	server.clientFiles.RegisterRoutes(client)
 	server.clientProjects.RegisterRoutes(client)
 	server.clientDocuments.RegisterRoutes(client)
+	officeAPI.RegisterRoutes(client)
 	server.clientTasks.RegisterRoutes(client)
 	server.clientConversations.RegisterRoutes(client)
 	server.clientReports.RegisterRoutes(client)
@@ -377,7 +392,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 			go server.runRTCEvents(workerContext)
 		}
 	}
-	return router, server.accounts
+	return router, server.accounts, officeDone
 }
 
 func legacyUserFromAccount(value account.Account) store.User {

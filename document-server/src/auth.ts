@@ -101,6 +101,8 @@ export class DocumentAuthorizer {
         WHERE d.id = $1
           AND d.kind = 'document'
           AND d.document_type IN ('document', 'markdown')
+          AND d.content_engine = 'yjs'
+          AND NOT EXISTS (SELECT 1 FROM document_migrations m WHERE m.document_id=d.id AND m.state IN ('quiescing','frozen','converting','recovering'))
           AND d.deleted_at IS NULL
           AND p.deleted_at IS NULL
           AND (

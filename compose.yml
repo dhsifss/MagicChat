@@ -50,6 +50,7 @@ services:
         condition: service_healthy
     environment:
       POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
       POSTGRES_DB: ${POSTGRES_DB:-magic-chat}
       POSTGRES_USER: ${POSTGRES_USER:-magic-chat}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-app}
@@ -99,6 +100,15 @@ services:
       TEMPORARY_ASSETS_EXPIRE_DAYS: ${TEMPORARY_ASSETS_EXPIRE_DAYS:-180}
       LARGE_TEMPORARY_ASSETS_EXPIRE_DAYS: ${LARGE_TEMPORARY_ASSETS_EXPIRE_DAYS:-180}
       S3_ABORT_MULTIPART_DAYS: ${S3_ABORT_MULTIPART_DAYS:-7}
+      MAGICDOC_ENABLED: ${MAGICDOC_ENABLED:-false}
+      MAGICDOC_PROJECT_IDS: ${MAGICDOC_PROJECT_IDS:-}
+      MAGICDOC_EDITOR_URL: ${MAGICDOC_EDITOR_URL:-}
+      MAGICDOC_INTERNAL_URL: ${MAGICDOC_INTERNAL_URL:-http://magicdoc-editor}
+      MAGICDOC_HOST_URL: ${MAGICDOC_HOST_URL:-http://server:20080}
+      MAGICDOC_JWT_SECRET: ${MAGICDOC_JWT_SECRET:-}
+      MAGICDOC_BRIDGE_SECRET: ${MAGICDOC_BRIDGE_SECRET:-}
+      MAGICDOC_SAVE_INTERVAL_SECONDS: ${MAGICDOC_SAVE_INTERVAL_SECONDS:-30}
+      MAGICDOC_MAX_DOCUMENT_BYTES: ${MAGICDOC_MAX_DOCUMENT_BYTES:-52428800}
     volumes:
       - ./data/server/log:/app/log
       - ./data/server/push:/app/data/push
@@ -150,12 +160,41 @@ services:
       DOCUMENT_MAX_MESSAGE_BYTES: ${DOCUMENT_MAX_MESSAGE_BYTES:-16777216}
       DOCUMENT_DB_POOL_SIZE: ${DOCUMENT_DB_POOL_SIZE:-10}
       DOCUMENT_DB_CONNECTION_TIMEOUT_MS: ${DOCUMENT_DB_CONNECTION_TIMEOUT_MS:-5000}
+      DOCUMENT_INTERNAL_SECRET: ${MAGICDOC_BRIDGE_SECRET:-}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:20100/healthz >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  magicdoc-editor:
+    profiles: [magicdoc]
+    hostname: magicdoc-editor
+    image: ${MAGICDOC_IMAGE:-magicdoc/editor:local}
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      EXAMPLE_ENABLED: "false"
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${MAGICDOC_JWT_SECRET:-}
+      MAGICCHAT_HOST_URL: ${MAGICDOC_HOST_URL:-http://server:20080}
+      MAGICCHAT_BRIDGE_SECRET: ${MAGICDOC_BRIDGE_SECRET:-}
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+    volumes:
+      - ./data/magicdoc/data:/var/www/euro-office/Data
+      - ./data/magicdoc/state:/var/lib/euro-office/documentserver
+      - magicdoc-postgresql:/var/lib/postgresql
+      - magicdoc-rabbitmq:/var/lib/rabbitmq
+      - magicdoc-redis:/var/lib/redis
+      - ./data/magicdoc/logs:/var/log/euro-office
+    expose: ["80"]
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(curl -fsS http://localhost/healthcheck)\" = true"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
 
   prometheus:
     container_name: magic-chat-prometheus
@@ -189,6 +228,7 @@ services:
     environment:
       PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
       CLIENT_HTTPS_PORT: ${CLIENT_HTTPS_PORT:-443}
+      MAGICDOC_HOSTNAME: ${MAGICDOC_HOSTNAME:-magicdoc.localhost}
     ports:
       - "80:80"
       - "${CLIENT_HTTPS_PORT:-443}:443"
@@ -210,4 +250,7 @@ services:
       start_period: 10s
 
 volumes:
+  magicdoc-postgresql:
+  magicdoc-rabbitmq:
+  magicdoc-redis:
   prometheus-data:

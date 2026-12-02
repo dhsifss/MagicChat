@@ -1,3 +1,4 @@
+import { createClientMessageId } from "@/lib/message-id"
 import { ClientDataRequestError } from "@/lib/client-data-api"
 
 type DocumentDataFetch = (
@@ -19,6 +20,9 @@ type DocumentUserResponse = {
 }
 
 type DocumentResponse = {
+  content_engine?: string | null
+  content_epoch?: number
+  metadata_version?: number
   contributor_count?: number
   contributors?: DocumentUserResponse[]
   created_at?: string
@@ -57,6 +61,9 @@ export type ClientDocumentUser = {
 }
 
 export type ClientDocument = {
+  contentEngine?: "yjs" | "magicdoc" | null
+  contentEpoch?: number
+  metadataVersion?: number
   contributorCount: number
   contributors: ClientDocumentUser[]
   createdAt: string
@@ -87,6 +94,7 @@ export type CreateClientDocumentInput =
     }
 
 export type UpdateClientDocumentInput = {
+  expectedVersion?: number
   parentId?: string | null
   sortOrder?: number
   title?: string
@@ -156,6 +164,8 @@ export async function updateClientDocument(
 ): Promise<ClientDocument> {
   const body: Record<string, unknown> = {}
   if (input.title !== undefined) body.title = input.title
+  if (input.expectedVersion !== undefined)
+    body.expected_version = input.expectedVersion
   if (input.parentId !== undefined) body.parent_id = input.parentId
   if (input.sortOrder !== undefined) body.sort_order = input.sortOrder
   return normalizeDocument(
@@ -229,7 +239,12 @@ function jsonRequest(method: "PATCH" | "POST", body: unknown): RequestInit {
   return {
     body: JSON.stringify(body),
     credentials: "include",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(method === "POST"
+        ? { "Idempotency-Key": createClientMessageId() }
+        : {}),
+    },
     method,
   }
 }
@@ -299,12 +314,28 @@ function normalizeDocument(value: DocumentResponse): ClientDocument {
   ) {
     throw new ClientDataRequestError("文档类型响应格式不正确")
   }
+  if (
+    value.content_engine != null &&
+    value.content_engine !== "yjs" &&
+    value.content_engine !== "magicdoc"
+  )
+    throw new ClientDataRequestError("文档引擎不受支持，请更新客户端")
+  if (value.content_engine === "magicdoc" && documentType !== "document")
+    throw new ClientDataRequestError("文档引擎与类型不匹配")
   const creator = normalizeUser(value.creator)
   const updatedBy = normalizeUser(value.updated_by)
   const contributors = Array.isArray(value.contributors)
     ? value.contributors.map(normalizeUser)
     : uniqueUsers([creator, updatedBy])
   return {
+    contentEngine:
+      value.kind === "folder"
+        ? null
+        : value.content_engine === "magicdoc"
+          ? "magicdoc"
+          : "yjs",
+    contentEpoch: value.content_epoch ?? 1,
+    metadataVersion: value.metadata_version ?? 1,
     contributorCount:
       typeof value.contributor_count === "number" &&
       Number.isInteger(value.contributor_count) &&
