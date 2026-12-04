@@ -43,14 +43,6 @@ https://{$PUBLIC_HOSTNAME:localhost} {
 			respond "ok" 200
 		}
 
-		handle /api/client/document/collaboration/* {
-			reverse_proxy document-server:20100
-		}
-
-		handle /api/client/document/collaboration {
-			reverse_proxy document-server:20100
-		}
-
 		@client_api path /api/client/* /api/app/*
 		handle @client_api {
 			request_body {
@@ -121,10 +113,11 @@ https://bootstrap.invalid {
 https://{$MAGICDOC_HOSTNAME:magicdoc.localhost} {
 	encode zstd gzip
 	header Referrer-Policy strict-origin
-	header Content-Security-Policy "frame-ancestors https://{$PUBLIC_HOSTNAME:localhost} https://{$PUBLIC_HOSTNAME:localhost}:{$CLIENT_HTTPS_PORT:443}"
-	@host_apis path /example /example/* /studio/api/* /magicchat/*
-	respond @host_apis 404
-	reverse_proxy magicdoc-editor:80 {
+	header Content-Security-Policy "frame-ancestors 'self' https://{$PUBLIC_HOSTNAME:localhost} https://{$PUBLIC_HOSTNAME:localhost}:{$CLIENT_HTTPS_PORT:443}"
+	reverse_proxy {$MAGICDOC_URL:http://magicdoc.invalid} {
 		header_up -Cookie
+		header_up -Authorization
+		header_up -X-Forwarded-For
+		header_up -X-Real-IP
 	}
 }

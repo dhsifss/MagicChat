@@ -6,6 +6,7 @@ import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { parseContactLink } from "../../shared/contact-links.ts"
 import { parseTaskLink } from "../../shared/task-links.ts"
+import { parseDocumentLink } from "../../shared/document-workspace.ts"
 
 test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不变", () => {
   const text = readFileSync(new URL("../src/features/conversation/messages/message-body.tsx", import.meta.url), "utf8")
@@ -20,10 +21,11 @@ test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不�
   const code = ts.transpileModule("exports.MessageBody = " + component.getText(ast), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
   }).outputText
-  const messages: any[] = [], targets: any[] = [], alerts: any[] = [], external: string[] = []
+  const messages: any[] = [], targets: any[] = [], alerts: any[] = [], external: string[] = [], documents: any[] = []
   const exports = {} as any
   runInNewContext(code, {
-    exports, cardDisplayTitle, parseTaskLink, parseContactLink, MessageLinkCard: "MessageLinkCard",
+    exports, cardDisplayTitle, parseTaskLink, parseContactLink, parseDocumentLink, MessageLinkCard: "MessageLinkCard",
+    useRouter: () => ({ push: (value: any) => documents.push(JSON.parse(JSON.stringify(value))) }),
     useXGUITheme: () => ({ colors: {} }),
     useXGUIToast: () => ({ show: (value: any) => messages.push(value) }),
     useRef: (current: any) => ({ current }),
@@ -51,5 +53,12 @@ test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不�
   assert.equal(messages.length, 2)
   assert.equal(external.length, 0)
   click("https://example.test")
+  assert.deepEqual(external, ["https://example.test"])
+  const types = ["document", "markdown", "spreadsheet", "presentation", "pdf", "diagram"]
+  for (const documentType of types) click(`/documents/${documentType}/${id}`)
+  assert.deepEqual(documents, types.map(documentType => ({ pathname: "/office/documents", params: { documentType, documentId: id } })))
+  assert.equal(targets.length, 3)
+  assert.equal(messages.length, 2)
+  assert.equal(alerts.length, 1)
   assert.deepEqual(external, ["https://example.test"])
 })

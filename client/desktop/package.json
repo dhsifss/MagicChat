@@ -25,7 +25,8 @@
     "test:release": "node --test scripts/tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "format:check": "prettier --check .",
-    "format": "prettier --write ."
+    "format": "prettier --write .",
+    "test:documents:electron": "node tests/electron/document-workspace-smoke.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

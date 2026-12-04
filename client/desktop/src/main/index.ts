@@ -1,3 +1,5 @@
+import { DocumentWorkspace } from "./document-workspace"
+import { documentWorkspacePath } from "../../../shared/document-workspace"
 import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 import { DesktopRTCSystem } from "./rtc-system"
 import { bindRTCSystemLifecycle } from "./rtc-system-lifecycle"
@@ -90,7 +92,7 @@ const mainWindowSizeStore = new MainWindowSizeStore(app.getPath("userData"))
 let mainWindow: BrowserWindow | null = null
 const mainWindowMessages = new MainWindowMessages(() => mainWindow)
 const rendererEventChannels = new Set<string>([
- RTC_SYSTEM_CHANNELS.action,
+  RTC_SYSTEM_CHANNELS.action,
   DESKTOP_CHANNELS.openSettings,
   DESKTOP_CHANNELS.requestSignOut,
   DESKTOP_CHANNELS.requestQuit,
@@ -238,7 +240,6 @@ function requestQuit() {
 }
 
 function quitApp() {
-  isQuitting = true
   app.quit()
 }
 
@@ -367,6 +368,11 @@ void app.whenReady().then(async () => {
     if (!app.isPackaged) app.dock?.setIcon(developmentDockIconPath)
     await app.dock?.show()
   }
+  const documentWorkspace = new DocumentWorkspace(
+    () => mainWindow,
+    path.join(__dirname, "../preload/documentWorkspace.cjs"),
+    () => auth.getAppSettings().then((settings) => settings.theme),
+  )
   let notificationSettings: NotificationSettings = DEFAULT_NOTIFICATION_SETTINGS
   let activeConversation: { targetId: string; conversationId: string } | null = null
   const activeNotifications = new Set<SystemNotification>()
@@ -478,13 +484,27 @@ void app.whenReady().then(async () => {
   powerMonitor.on("suspend", suspendPresence)
   powerMonitor.on("unlock-screen", resumePresence)
   powerMonitor.on("resume", resumePresence)
-  const rtcSystem=new DesktopRTCSystem({
-   isActiveTarget:(id)=>auth.isActiveTarget(id),
-   createWindow:(call,action,closed)=>createRTCIncomingWindow(path.join(__dirname,"../preload/rtcIncoming.cjs"),call,action,closed),
-   preventSleep:()=>powerSaveBlocker.start("prevent-app-suspension"),
-   allowSleep:(id)=>{if(powerSaveBlocker.isStarted(id))powerSaveBlocker.stop(id)},
-   backgroundThrottling:(enabled)=>{if(mainWindow && !mainWindow.isDestroyed())mainWindow.webContents.setBackgroundThrottling(enabled)},
-   action:(event)=>{showMainWindow();mainWindowMessages.send(RTC_SYSTEM_CHANNELS.action,event)},
+  const rtcSystem = new DesktopRTCSystem({
+    isActiveTarget: (id) => auth.isActiveTarget(id),
+    createWindow: (call, action, closed) =>
+      createRTCIncomingWindow(
+        path.join(__dirname, "../preload/rtcIncoming.cjs"),
+        call,
+        action,
+        closed,
+      ),
+    preventSleep: () => powerSaveBlocker.start("prevent-app-suspension"),
+    allowSleep: (id) => {
+      if (powerSaveBlocker.isStarted(id)) powerSaveBlocker.stop(id)
+    },
+    backgroundThrottling: (enabled) => {
+      if (mainWindow && !mainWindow.isDestroyed())
+        mainWindow.webContents.setBackgroundThrottling(enabled)
+    },
+    action: (event) => {
+      showMainWindow()
+      mainWindowMessages.send(RTC_SYSTEM_CHANNELS.action, event)
+    },
   })
   const disposeRTCSystemLifecycle = bindRTCSystemLifecycle(rtcSystem, () => mainWindow)
   const mediaPreview = new MediaPreviewWindow(
@@ -532,8 +552,19 @@ void app.whenReady().then(async () => {
       }),
     )
   }
-  handleIpc(RTC_SYSTEM_CHANNELS.sync,async(input)=>{rtcSystem.sync(input as DesktopRTCSystemState);return null})
-  handleIpc(RTC_SYSTEM_CHANNELS.clear,async(input)=>{if(isRecord(input) && typeof input.targetId==="string" && typeof input.controllerId==="string")rtcSystem.clear(input.targetId,input.controllerId);return null})
+  handleIpc(RTC_SYSTEM_CHANNELS.sync, async (input) => {
+    rtcSystem.sync(input as DesktopRTCSystemState)
+    return null
+  })
+  handleIpc(RTC_SYSTEM_CHANNELS.clear, async (input) => {
+    if (
+      isRecord(input) &&
+      typeof input.targetId === "string" &&
+      typeof input.controllerId === "string"
+    )
+      rtcSystem.clear(input.targetId, input.controllerId)
+    return null
+  })
   ipcMain.on(DESKTOP_CHANNELS.rendererReady, (event, channel: unknown, ready: unknown) => {
     if (
       typeof channel !== "string" ||
@@ -770,7 +801,35 @@ void app.whenReady().then(async () => {
     onSignOut: () => {
       clearUnreadAttention()
       taskWindows.closeAll()
+      documentWorkspace.closeAll()
     },
+  })
+  handleIpc(DESKTOP_CHANNELS.layoutDocuments, async (input) => {
+    if (
+      !isRecord(input) ||
+      typeof input.targetId !== "string" ||
+      (input.bounds !== null && !isRecord(input.bounds))
+    )
+      throw new AuthFailure("invalid_request", "文档区域无效")
+    auth.documentWorkspaceCredentials(input.targetId)
+    return documentWorkspace.layout(
+      input.targetId,
+      input.bounds as import("./document-workspace").WorkspaceBounds | null,
+    )
+  })
+  handleIpc(DESKTOP_CHANNELS.openDocuments, async (input) => {
+    if (!isRecord(input)) throw new AuthFailure("invalid_request", "文档请求无效")
+    const target = {
+      projectId: input.projectId as string | undefined,
+      documentId: input.documentId as string | undefined,
+      documentType: input.documentType as string | undefined,
+    }
+    documentWorkspacePath(target)
+    if (!isRecord(input.bounds)) throw new AuthFailure("invalid_request", "文档区域尺寸无效")
+    return documentWorkspace.open(auth.documentWorkspaceCredentials(input.targetId), {
+      ...target,
+      bounds: input.bounds as unknown as import("./document-workspace").WorkspaceBounds,
+    })
   })
   handleIpc(DESKTOP_CHANNELS.openHomepage, async () => {
     await shell.openExternal(JIYING_HOMEPAGE)
@@ -844,6 +903,7 @@ void app.whenReady().then(async () => {
     await auth.setTheme(theme)
     mediaPreview.notifyThemeChanged(theme)
     taskWindows.notifyThemeChanged(theme)
+    await documentWorkspace.syncTheme(theme).catch(() => undefined)
     return null
   })
   handleIpc(DESKTOP_CHANNELS.setContentZoom, async (input) => {
@@ -960,9 +1020,10 @@ void app.whenReady().then(async () => {
       isMainFrame: (frame) => frame === mainWindow?.webContents.mainFrame,
       selectSource: async () => {
         const { desktopCapturer, dialog } = await import("electron")
-        const sources = (
-          await desktopCapturer.getSources({ types: ["screen", "window"] })
-        ).slice(0, 8)
+        const sources = (await desktopCapturer.getSources({ types: ["screen", "window"] })).slice(
+          0,
+          8,
+        )
         if (sources.length === 0) return undefined
         const { response } = await dialog.showMessageBox(mainWindow!, {
           type: "question",
@@ -982,7 +1043,12 @@ void app.whenReady().then(async () => {
   createWindow()
   createTray()
   app.on("activate", showMainWindow)
-  app.once("before-quit", () => {
+  app.prependListener("before-quit", (event) => {
+    if (!documentWorkspace.canClose()) event.preventDefault()
+  })
+  app.on("before-quit", (event) => {
+    if (event.defaultPrevented) return
+    documentWorkspace.closeAll()
     disposeRTCSystemLifecycle()
     clearUnreadAttention()
     shortcuts.close()
@@ -1040,7 +1106,8 @@ function getSystemInfo(): SystemInfo {
   return { type, version: process.getSystemVersion(), architecture: process.arch }
 }
 
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
+  if (event.defaultPrevented) return
   isQuitting = true
   tray?.destroy()
   tray = null

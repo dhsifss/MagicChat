@@ -42,6 +42,10 @@ func newTestRouter(t *testing.T) (*httptest.Server, *gorm.DB) {
 }
 
 func newTestRouterWithRealtimeOptions(t *testing.T, options realtime.Options) (*httptest.Server, *gorm.DB) {
+	return newTestRouterWithDocumentConfig(t, options, config.MagicDocConfig{})
+}
+
+func newTestRouterWithDocumentConfig(t *testing.T, options realtime.Options, magicdoc config.MagicDocConfig) (*httptest.Server, *gorm.DB) {
 	t.Helper()
 
 	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{
@@ -63,6 +67,7 @@ func newTestRouterWithRealtimeOptions(t *testing.T, options realtime.Options) (*
 		Database: config.DatabaseConfig{DSN: "sqlite-test"},
 		Admin:    config.AdminConfig{Password: "admin-secret"},
 		Apps:     config.AppsConfig{AIAssistantSecret: "test-ai-assistant-secret"},
+		MagicDoc: magicdoc,
 	}
 	if _, err := appregistry.EnsureAIAssistantApp(db, serverConfig.Apps); err != nil {
 		t.Fatalf("seed assistant app: %v", err)
@@ -93,7 +98,7 @@ func newTestDatabaseLogger(t *testing.T) gormlogger.Interface {
 }
 
 func migrateTestSchema(db *gorm.DB) error {
-	return db.AutoMigrate(
+	if err := db.AutoMigrate(
 		&store.ClientEntityChange{},
 		&store.User{},
 		&store.AdminSession{},
@@ -119,6 +124,9 @@ func migrateTestSchema(db *gorm.DB) error {
 		&store.Project{},
 		&store.ProjectGroup{},
 		&store.Document{},
+		&store.DocumentOfficeIdempotency{},
+		&store.DocumentExternalBinding{},
+		&store.DocumentExternalMigration{},
 		&store.DocumentContributor{},
 		&store.DocumentCollabState{},
 		&store.Task{},
@@ -138,7 +146,10 @@ func migrateTestSchema(db *gorm.DB) error {
 		&store.ThirdPartyLoginProvider{},
 		&store.ThirdPartyLoginState{},
 		&store.ThirdPartyAccount{},
-	)
+	); err != nil {
+		return err
+	}
+	return nil
 }
 
 func postJSON(t *testing.T, server *httptest.Server, path string, body map[string]any, cookies ...*http.Cookie) (*http.Response, map[string]any) {
@@ -180,6 +191,9 @@ func requestJSONWithClient(t *testing.T, client *http.Client, server *httptest.S
 	req.Header.Set("Content-Type", "application/json")
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
+	}
+	if len(cookies) > 0 {
+		req.Header.Set("Origin", server.URL)
 	}
 
 	resp, err := client.Do(req)

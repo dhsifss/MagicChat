@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react"
-import { Mic, MicOff, Phone, PhoneOff, Video, Monitor, X, Lock, Hand } from "lucide-react"
+import { Mic, MicOff, Phone, PhoneOff, Video, VideoOff, Monitor, X, Lock, Hand } from "lucide-react"
 import { Track, type Participant } from "livekit-client"
 import {
   RTCController,
@@ -201,6 +201,7 @@ function RTCHost() {
     <>
       {state.error && !s && (
         <div
+          data-native-view-overlay
           role="alert"
           className="fixed bottom-5 right-5 z-50 max-w-sm rounded border bg-background p-4 shadow-xl"
         >
@@ -215,6 +216,7 @@ function RTCHost() {
         .map((i) => (
           <section
             key={i.id}
+            data-native-view-overlay
             role="alert"
             className="fixed right-5 top-20 z-50 w-80 rounded-xl border bg-background p-4 shadow-xl"
           >
@@ -245,6 +247,7 @@ function RTCHost() {
         ))}
       {s && state.minimized && (
         <button
+          data-native-view-overlay
           className="fixed bottom-5 right-5 z-50 rounded border bg-background px-4 py-3 shadow-lg"
           onClick={controller.restore}
         >
@@ -389,11 +392,12 @@ function RTCHost() {
                     <button
                       className="rounded border p-2"
                       aria-label="切换摄像头"
+                      title={state.camera ? "关闭摄像头" : "开启摄像头"}
                       aria-pressed={state.camera}
                       disabled={state.busy}
                       onClick={() => void controller.toggleCamera()}
                     >
-                      <Video size={18} />
+                      {state.camera ? <Video size={18} /> : <VideoOff size={18} />}
                     </button>
                     <button
                       className="rounded border p-2"

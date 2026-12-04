@@ -56,10 +56,6 @@ CREATE TABLE document_office_callbacks (
  revision_id uuid REFERENCES document_office_revisions(id), payload bytea, last_error text NOT NULL DEFAULT '',
  created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, UNIQUE(session_id,digest)
 );
-CREATE TABLE document_office_events (
- id text PRIMARY KEY, session_id uuid NOT NULL REFERENCES document_office_sessions(id) ON DELETE CASCADE,
- participant_id uuid NOT NULL REFERENCES document_office_participants(id), occurred_at timestamptz NOT NULL, created_at timestamptz NOT NULL
-);
 CREATE TABLE document_office_idempotencies (
  id text PRIMARY KEY, request_hash text NOT NULL, result_id uuid NOT NULL, created_at timestamptz NOT NULL
 );
@@ -84,9 +80,10 @@ END $$;
 -- +goose StatementEnd
 DROP TABLE document_migrations;
 DROP TABLE document_office_idempotencies;
-DROP TABLE document_office_events;
 DROP TABLE document_office_callbacks;
 DROP TABLE document_office_save_requests;
+-- Earlier installations of migration 59 retain this table and its foreign keys.
+DROP TABLE IF EXISTS document_office_events;
 DROP TABLE document_office_participants;
 DROP TABLE document_office_contents;
 DROP TABLE document_office_sessions;

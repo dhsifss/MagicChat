@@ -45,12 +45,11 @@ import { cn } from "@/lib/utils"
 
 export type AppSection = "chat" | "contacts" | "projects" | "goals" | "documents" | "drive"
 
-export function SectionPlaceholder({ section }: { section: Exclude<AppSection, "chat"> }) {
+export function SectionPlaceholder({ section }: { section: Exclude<AppSection, "chat" | "documents"> }) {
   const label = {
     contacts: "通讯录",
     projects: "项目管理",
     goals: "目标管理",
-    documents: "文档",
     drive: "云网盘",
   }[section]
   return (

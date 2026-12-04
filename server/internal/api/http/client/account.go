@@ -138,6 +138,7 @@ func (a *AccountAPI) RegisterPublicRoutes(router *echo.Echo) {
 
 func (a *AccountAPI) RegisterProtectedRoutes(group *echo.Group) {
 	group.GET("/me", a.getCurrentAccount)
+	group.GET("/auth/document-session", a.documentWorkspace)
 	group.PATCH("/me", a.updateCurrentAccount)
 	group.POST("/me/avatar", a.uploadCurrentAccountAvatar)
 }
@@ -147,6 +148,9 @@ func (a *AccountAPI) RequireSession(next echo.HandlerFunc) echo.HandlerFunc {
 		credential, valid := sessionCredentialFromRequest(c.Request())
 		if !valid || credential.token == "" {
 			return writeFailure(c, http.StatusUnauthorized, string(account.CodeUnauthorized), "未登录")
+		}
+		if !trustedCookieRequest(c, credential) {
+			return writeFailure(c, http.StatusForbidden, "untrusted_origin", "请求来源无效")
 		}
 
 		session, err := a.sessions.AuthenticateSession(c.Request().Context(), credential.token)
@@ -225,6 +229,9 @@ func (a *AccountAPI) logout(c echo.Context) error {
 	credential, valid := sessionCredentialFromRequest(c.Request())
 	if !valid {
 		return writeFailure(c, http.StatusUnauthorized, string(account.CodeUnauthorized), "未登录")
+	}
+	if !trustedCookieRequest(c, credential) {
+		return writeFailure(c, http.StatusForbidden, "untrusted_origin", "请求来源无效")
 	}
 	if err := a.accounts.Logout(c.Request().Context(), account.LogoutCommand{
 		Token: credential.token, InstallationID: c.Request().Header.Get(PushInstallationIDHeader),

@@ -2,6 +2,8 @@ import { useId, useState, type ReactNode } from "react"
 import { parseContactLink } from "../../../../../../shared/contact-links"
 import { cardDisplayTitle } from "../../../../../../shared/card-title"
 import { parseTaskLink } from "../../../../../../shared/task-links"
+import { parseDocumentLink } from "../../../../../../shared/document-workspace"
+import { openDocument } from "../../documents/document-navigation"
 import { openContactEvent } from "@/components/send-namecard-button"
 import {
   CalendarCheckIcon,
@@ -165,6 +167,11 @@ export function CardBody({
           : "grid w-80 max-w-full cursor-pointer gap-2 text-left"
       }
       onClick={() => {
+        const document = parseDocumentLink(url)
+        if (document) {
+          openDocument(targetId, document)
+          return
+        }
         if (task) {
           void openTask(task.projectId, task.taskId)
           return

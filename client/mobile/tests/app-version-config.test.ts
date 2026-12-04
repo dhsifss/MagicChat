@@ -1,16 +1,18 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
+import { nativeProjectFixture } from "./native-project-fixture.ts"
 
 const root = new URL("../", import.meta.url)
 
 test("原生平台版本与 Expo 配置保持一致", async () => {
+  const nativeRoot = await nativeProjectFixture()
   const [appConfig, mobilePackage, androidGradle, iosProject, iosInfo] = await Promise.all([
     readFile(new URL("app.json", root), "utf8").then(JSON.parse),
     readFile(new URL("package.json", root), "utf8").then(JSON.parse),
-    readFile(new URL("android/app/build.gradle", root), "utf8"),
-    readFile(new URL("ios/app.xcodeproj/project.pbxproj", root), "utf8"),
-    readFile(new URL("ios/app/Info.plist", root), "utf8"),
+    readFile(new URL("android/app/build.gradle", nativeRoot), "utf8"),
+    readFile(new URL("ios/app.xcodeproj/project.pbxproj", nativeRoot), "utf8"),
+    readFile(new URL("ios/app/Info.plist", nativeRoot), "utf8"),
   ])
 
   assert.equal(appConfig.expo.version, "2.9.2")

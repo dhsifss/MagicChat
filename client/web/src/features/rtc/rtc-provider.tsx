@@ -14,6 +14,7 @@ import {
   Phone,
   PhoneOff,
   Video,
+  VideoOff,
   Monitor,
   X,
   Lock,
@@ -389,11 +390,12 @@ function RTCHost() {
                     <button
                       className="rounded border p-2"
                       aria-label="切换摄像头"
+                      title={state.camera ? "关闭摄像头" : "开启摄像头"}
                       aria-pressed={state.camera}
                       disabled={state.busy}
                       onClick={() => void controller.toggleCamera()}
                     >
-                      <Video size={18} />
+                      {state.camera ? <Video size={18} /> : <VideoOff size={18} />}
                     </button>
                     <button
                       className="rounded border p-2"

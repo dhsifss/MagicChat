@@ -31,11 +31,16 @@ const subscribeAccountDataChanged = createSubscriptionMultiplexer<AccountDataCha
 )
 
 const bridge: DesktopBridge = {
- rtcSystem:{
-  sync:(value)=>ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.sync,value),
-  clear:(targetId,controllerId)=>ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.clear,{targetId,controllerId}),
-  onAction:(callback)=>subscribe<DesktopRTCAction>(RTC_SYSTEM_CHANNELS.action,callback),
- },
+  documents: {
+    open: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.openDocuments, input),
+    layout: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.layoutDocuments, input),
+  },
+  rtcSystem: {
+    sync: (value) => ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.sync, value),
+    clear: (targetId, controllerId) =>
+      ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.clear, { targetId, controllerId }),
+    onAction: (callback) => subscribe<DesktopRTCAction>(RTC_SYSTEM_CHANNELS.action, callback),
+  },
   taskWindows: {
     open: (input) => ipcRenderer.invoke(TASK_WINDOW_CHANNELS.open, input),
     notifyChanged: (change) => ipcRenderer.invoke(TASK_WINDOW_CHANNELS.notifyChanged, change),

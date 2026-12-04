@@ -103,7 +103,7 @@ jobs:
           pnpm lint
           pnpm build
 
-      - name: Verify document server
+      - name: Verify document migration tools
         working-directory: document-server
         run: |
           pnpm install --frozen-lockfile
@@ -138,10 +138,6 @@ jobs:
           - image: assistant
             context: .
             dockerfile: assistant/Dockerfile
-            build_args: ""
-          - image: document-server
-            context: .
-            dockerfile: document-server/Dockerfile
             build_args: ""
           - image: caddy
             context: .

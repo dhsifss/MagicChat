@@ -74,14 +74,6 @@ type DocumentOfficeCallback struct {
 	UpdatedAt  time.Time
 }
 
-type DocumentOfficeEvent struct {
-	ID            string `gorm:"primaryKey"`
-	SessionID     string `gorm:"type:uuid;not null"`
-	ParticipantID string `gorm:"type:uuid;not null"`
-	OccurredAt    time.Time
-	CreatedAt     time.Time
-}
-
 type DocumentOfficeIdempotency struct {
 	ID          string `gorm:"primaryKey"`
 	RequestHash string `gorm:"not null"`

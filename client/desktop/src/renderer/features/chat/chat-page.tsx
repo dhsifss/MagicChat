@@ -26,6 +26,8 @@ import { AppRail, SectionPlaceholder, type AppSection } from "./components/app-n
 import { hasUnmutedUnreadConversations, unmutedUnreadCount } from "./conversation-unread"
 import { ClientAppDialog } from "../contacts/client-app-dialog"
 import { ContactsPage } from "../contacts/contacts-page"
+import { DocumentsPage } from "../documents/documents-page"
+import { openDocumentEvent, type OpenDocumentDetail } from "../documents/document-navigation"
 import { ProjectsPage } from "../projects/projects-page"
 import { ProjectCreateDialog } from "../projects/project-create-dialog"
 import { ChatHeader } from "./components/chat-header"
@@ -123,6 +125,21 @@ export function ChatPage({
 }) {
   const { showToast } = useAnimatedToast()
   const [activeSection, setActiveSection] = useState<AppSection>("chat")
+  const [documentRequest, setDocumentRequest] = useState<OpenDocumentDetail | null>(null)
+  useEffect(() => {
+    if (activeSection !== "documents") setDocumentRequest(null)
+  }, [activeSection])
+  useEffect(() => {
+    setDocumentRequest(null)
+    const open = (event: Event) => {
+      const detail = (event as CustomEvent<OpenDocumentDetail>).detail
+      if (detail.targetId !== targetId) return
+      setDocumentRequest(detail)
+      setActiveSection("documents")
+    }
+    window.addEventListener(openDocumentEvent, open)
+    return () => window.removeEventListener(openDocumentEvent, open)
+  }, [targetId])
   const [contactSelection, setContactSelection] = useState<{
     targetId: string
     target: ContactLinkTarget
@@ -263,19 +280,33 @@ export function ChatPage({
       window.removeEventListener("focus", openNotificationConversation)
     }
   }, [notificationTarget, targetId, setSelectedId, onNotificationHandled])
-  const groupProfileConversationId = selected?.type === "group" || selected?.type === "topic" ? selected.id : ""
+  const groupProfileConversationId =
+    selected?.type === "group" || selected?.type === "topic" ? selected.id : ""
   useEffect(() => {
     if (activeSection !== "chat" || !groupProfileConversationId || !window.desktop) return
-    const refresh = () => { void window.desktop!.accountData.refreshGroupProfile({ targetId, conversationId: groupProfileConversationId }).catch(() => undefined) }
+    const refresh = () => {
+      void window
+        .desktop!.accountData.refreshGroupProfile({
+          targetId,
+          conversationId: groupProfileConversationId,
+        })
+        .catch(() => undefined)
+    }
     refresh()
     let disconnected = false
     window.addEventListener("focus", refresh)
     const unsubscribe = window.desktop.accountData.onSyncStateChange((event) => {
       if (event.targetId !== targetId) return
       if (event.state === "loading") disconnected = true
-      else if (disconnected) { disconnected = false; refresh() }
+      else if (disconnected) {
+        disconnected = false
+        refresh()
+      }
     })
-    return () => { unsubscribe(); window.removeEventListener("focus", refresh) }
+    return () => {
+      unsubscribe()
+      window.removeEventListener("focus", refresh)
+    }
   }, [activeSection, groupProfileConversationId, targetId])
   const conversationStatus = useConversationStatus({
     targetId,
@@ -789,9 +820,12 @@ export function ChatPage({
         }
         return
       }
+      if (section === "documents") {
+        setDocumentRequest({ targetId, document: {} })
+      }
       setActiveSection(section)
     },
-    [activeSection],
+    [activeSection, targetId],
   )
   const selectConversation = useCallback(
     (conversationId: string) => {
@@ -1068,6 +1102,12 @@ export function ChatPage({
           onSelectSearchResult={selectSearchResult}
           onSearchResultCloseAutoFocus={focusComposer}
           mentionLabelResolver={resolveMentionLabel}
+        />
+      ) : activeSection === "documents" ? (
+        <DocumentsPage
+          key={`documents:${targetId}`}
+          targetId={targetId}
+          request={documentRequest}
         />
       ) : activeSection === "projects" ? (
         <ProjectsPage

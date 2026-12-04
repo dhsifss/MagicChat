@@ -1,5 +1,5 @@
 import { WebRTC } from "@/features/rtc/web-rtc"
-import { Navigate, Route, Routes } from "react-router"
+import { Navigate, Outlet, Route, Routes } from "react-router"
 
 import { NamecardDialogHost } from "@/components/send-namecard-button"
 import { AppLayout } from "@/components/app-layout"
@@ -17,6 +17,7 @@ import { AppInfoProvider } from "@/components/app-info-provider"
 import { ChatPage } from "@/pages/chat-page"
 import { ContactsPage } from "@/pages/contacts-page"
 import { DebugColorsPage } from "@/pages/debug-colors-page"
+import { DocumentsPage } from "@/pages/documents-page"
 import { DocumentPage } from "@/pages/document-page"
 import { LoginPage } from "@/pages/login-page"
 import { ProjectDefaultRedirect } from "@/pages/projects/project-default-redirect"
@@ -54,75 +55,67 @@ export function App() {
             </>
           }
         />
-        <Route
-          path="/documents/:documentType/:documentId"
-          element={<DocumentWorkspaceRoute />}
-        />
-        <Route
-          path="/tasks/:projectId/:taskId?"
-          element={<TaskWorkspaceRoute />}
-        />
-        <Route
-          element={
-            <>
-              <GlobalBeforeUnloadGuard />
-              <ClientRealtimeProvider>
-                <ClientDataProvider>
-                  <ClientConversationRealtimeSync />
-                  <ClientMessageNotificationSync />
-                  <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
-                  <NamecardDialogHost />
-                  <WebRTC><AppLayout /></WebRTC>
-                </ClientDataProvider>
-              </ClientRealtimeProvider>
-            </>
-          }
-        >
+        <Route element={<AuthenticatedWorkspace />}>
+          <Route path="/documents" element={<DocumentsPage />} />
           <Route
-            path="/init"
+            path="/documents/:documentType/:documentId"
+            element={<DocumentPage />}
+          />
+          <Route
+            path="/tasks/:projectId/:taskId?"
             element={
               <>
-                <ClientDocumentTitle title="正在加载" disableMessageAlert />
-                <InitPage />
+                <ClientDocumentTitle title="任务" />
+                <TaskWorkspacePage />
               </>
             }
           />
-          <Route
-            path="/chat/:conversationId?"
-            element={
-              <>
-                <ClientDocumentTitle title="聊天" />
-                <ChatPage />
-              </>
-            }
-          />
-          <Route
-            path="/contacts/:directoryType?/:directoryId?"
-            element={
-              <>
-                <ClientDocumentTitle title="联系人" />
-                <ContactsPage />
-              </>
-            }
-          />
-          <Route
-            path="/projects"
-            element={
-              <>
-                <ClientDocumentTitle title="项目" />
-                <ProjectsLayout />
-              </>
-            }
-          >
-            <Route index element={<ProjectEmptyPage />} />
-            <Route path=":projectId" element={<ProjectDetailLayout />}>
-              <Route index element={<ProjectDefaultRedirect />} />
-              <Route path="tasks" element={<ProjectTasksPage />} />
-              <Route path="goals" element={<ProjectGoalsPage />} />
-              <Route path="documents" element={<ProjectDocumentsPage />} />
-              <Route path="members" element={<ProjectMembersPage />} />
-              <Route path="*" element={<ProjectDefaultRedirect />} />
+          <Route element={<AppLayout />}>
+            <Route
+              path="/init"
+              element={
+                <>
+                  <ClientDocumentTitle title="正在加载" disableMessageAlert />
+                  <InitPage />
+                </>
+              }
+            />
+            <Route
+              path="/chat/:conversationId?"
+              element={
+                <>
+                  <ClientDocumentTitle title="聊天" />
+                  <ChatPage />
+                </>
+              }
+            />
+            <Route
+              path="/contacts/:directoryType?/:directoryId?"
+              element={
+                <>
+                  <ClientDocumentTitle title="联系人" />
+                  <ContactsPage />
+                </>
+              }
+            />
+            <Route
+              path="/projects"
+              element={
+                <>
+                  <ClientDocumentTitle title="项目" />
+                  <ProjectsLayout />
+                </>
+              }
+            >
+              <Route index element={<ProjectEmptyPage />} />
+              <Route path=":projectId" element={<ProjectDetailLayout />}>
+                <Route index element={<ProjectDefaultRedirect />} />
+                <Route path="tasks" element={<ProjectTasksPage />} />
+                <Route path="goals" element={<ProjectGoalsPage />} />
+                <Route path="documents" element={<ProjectDocumentsPage />} />
+                <Route path="members" element={<ProjectMembersPage />} />
+                <Route path="*" element={<ProjectDefaultRedirect />} />
+              </Route>
             </Route>
           </Route>
         </Route>
@@ -134,30 +127,34 @@ export function App() {
 
 export default App
 
-function DocumentWorkspaceRoute() {
+function AuthenticatedWorkspace() {
+  const host = window as Window & {
+    documentHost?: unknown
+    ReactNativeWebView?: unknown
+  }
+  // Native clients already own their RTC and notification runtimes. The embedded
+  // document view only needs the shared data/authentication and document routes.
+  const nativeWorkspace = !!(host.documentHost || host.ReactNativeWebView)
   return (
-    <ClientDataProvider>
+    <>
+      {!nativeWorkspace && <GlobalBeforeUnloadGuard />}
       <ClientRealtimeProvider>
-        <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
-                  <NamecardDialogHost />
-        <DocumentPage />
+        <ClientDataProvider>
+          {!nativeWorkspace && <ClientConversationRealtimeSync />}
+          {!nativeWorkspace && <ClientMessageNotificationSync />}
+          <ClientUserDirectoryRealtimeSync />
+          <ClientEntityRealtimeSync />
+          <NamecardDialogHost />
+          {nativeWorkspace ? (
+            <Outlet />
+          ) : (
+            <WebRTC>
+              <Outlet />
+            </WebRTC>
+          )}
+        </ClientDataProvider>
       </ClientRealtimeProvider>
-    </ClientDataProvider>
-  )
-}
-
-function TaskWorkspaceRoute() {
-  return (
-    <ClientDataProvider>
-      <ClientRealtimeProvider>
-        <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
-                  <NamecardDialogHost />
-        <ClientDocumentTitle title="任务" />
-        <TaskWorkspacePage />
-      </ClientRealtimeProvider>
-    </ClientDataProvider>
+    </>
   )
 }
 

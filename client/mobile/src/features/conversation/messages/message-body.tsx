@@ -3,6 +3,8 @@ import { cardDisplayTitle } from "../../../../../shared/card-title"
 import * as Clipboard from "expo-clipboard"
 import { parseContactLink } from "../../../../../shared/contact-links"
 import { parseTaskLink } from "../../../../../shared/task-links"
+import { parseDocumentLink } from "../../../../../shared/document-workspace"
+import { useRouter } from "expo-router"
 import { memo, useRef, useState } from "react"
 import { Alert, Image, Linking, Pressable, View } from "react-native"
 import { Text } from "@/components/mi-sans-text"
@@ -66,6 +68,7 @@ export const MessageBody = memo(function MessageBody({
 }) {
   const { colors } = useXGUITheme()
   const toast = useXGUIToast()
+  const router = useRouter()
   const retriedImageIds = useRef(new Set<string>())
   const didLongPressResourceRef = useRef(false)
 
@@ -122,6 +125,11 @@ export const MessageBody = memo(function MessageBody({
         description={body.description}
         onLongPress={onMessageLongPress}
         onPress={body.url.trim() ? () => {
+          const document = parseDocumentLink(body.url)
+          if (document) {
+            router.push({ pathname: "/office/documents", params: document })
+            return
+          }
           if (parseTaskLink(body.url)) {
             toast.show({ message: "暂不支持查看任务", modal: false, type: "text", duration: 1_000 })
             return

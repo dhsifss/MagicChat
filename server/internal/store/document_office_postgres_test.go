@@ -94,3 +94,75 @@ func TestPostgresMagicDocMigrationAndConstraints(t *testing.T) {
 		t.Fatal("destructive downgrade permitted")
 	}
 }
+
+func TestPostgresMagicDocRollbackWithLegacyEvents(t *testing.T) {
+	dsn := os.Getenv("POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN not configured")
+	}
+	base, err := OpenPostgres(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseSQL, err := base.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { baseSQL.Close() })
+	for _, legacyEvents := range []bool{false, true} {
+		name := "current_schema"
+		if legacyEvents {
+			name = "legacy_events_schema"
+		}
+		t.Run(name, func(t *testing.T) {
+			schema := "magicdoc_rollback_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+			if err := base.Exec("CREATE SCHEMA " + quotePostgresTestIdentifier(schema)).Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { base.Exec("DROP SCHEMA " + quotePostgresTestIdentifier(schema) + " CASCADE") })
+			testDSN, err := postgresDSNWithSearchPath(dsn, schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := OpenPostgres(testDSN)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, err := db.DB()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { sqlDB.Close() })
+			if err = runPostgresTestMigrationsTo(db, 59); err != nil {
+				t.Fatal(err)
+			}
+			if legacyEvents {
+				// An already-applied migration 59 retains this table and its
+				// foreign keys; Goose does not rerun an edited Up section.
+				if err = db.Exec(`CREATE TABLE document_office_events (
+ id text PRIMARY KEY, session_id uuid NOT NULL REFERENCES document_office_sessions(id) ON DELETE CASCADE,
+ participant_id uuid NOT NULL REFERENCES document_office_participants(id), occurred_at timestamptz NOT NULL, created_at timestamptz NOT NULL
+)`).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err = runPostgresTestMigrationsTo(db, 59); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err = runPostgresTestMigrationsDownTo(db, 58); err != nil {
+				t.Fatal("MagicDoc rollback failed", err)
+			}
+			for _, table := range []string{"document_office_events", "document_office_participants", "document_office_sessions", "document_office_revisions"} {
+				if db.Migrator().HasTable(table) {
+					t.Errorf("rollback retained %s", table)
+				}
+			}
+			if !db.Migrator().HasTable("documents") || db.Migrator().HasColumn("documents", "content_engine") {
+				t.Fatal("rollback did not restore the pre-MagicDoc document schema")
+			}
+			if err = runPostgresTestMigrationsTo(db, 59); err != nil {
+				t.Fatal("could not reapply MagicDoc migration", err)
+			}
+		})
+	}
+}

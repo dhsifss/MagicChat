@@ -17,6 +17,7 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core"
 import {
+  Download,
   Ellipsis,
   FileCode2,
   FileText,
@@ -27,11 +28,13 @@ import {
   Pencil,
   Plus,
   Search,
+  Send,
   Trash2,
 } from "lucide-react"
 import { createPortal } from "react-dom"
 import { Link } from "react-router"
 import { toast } from "sonner"
+import { StandaloneCardDialog } from "@/components/conversation/send-card-dialog"
 
 import {
   AlertDialog,
@@ -82,7 +85,6 @@ import {
   listClientDocuments,
   moveClientDocument,
   updateClientDocument,
-  updateCollaborativeDocumentTitle,
   type ClientDocument,
   type ClientDocumentKind,
   type ClientDocumentType,
@@ -230,11 +232,11 @@ export function ProjectDocumentsTab({ projectId }: { projectId: string }) {
         }
         toast.success(created.kind === "folder" ? "目录已创建" : "文档已创建")
       } else {
-        if (editDialog.node.kind === "document") {
-          await updateCollaborativeDocumentTitle(editDialog.node.id, title)
-        } else {
-          await updateClientDocument(editDialog.node.id, { title })
-        }
+        const node = editDialog.node
+        await updateClientDocument(node.id, {
+          title,
+          expectedVersion: node.metadataVersion,
+        })
         toast.success("名称已更新")
       }
       setEditDialog(null)
@@ -484,6 +486,20 @@ function DocumentToolbar({
             </span>
             新建文档
           </DropdownMenuItem>
+          {(
+            [
+              ["spreadsheet", "新建电子表格"],
+              ["presentation", "新建演示文稿"],
+            ] as const
+          ).map(([kind, label]) => (
+            <DropdownMenuItem
+              key={kind}
+              onSelect={() => onCreate("document", kind)}
+            >
+              <FileText className="size-4" />
+              {label}
+            </DropdownMenuItem>
+          ))}
           <DropdownMenuItem onSelect={() => onCreate("document", "markdown")}>
             <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-emerald-50 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-300">
               <FileCode2 className="size-4" />
@@ -647,6 +663,7 @@ function DocumentTreeRow({
   open: boolean
   rowDropTarget: DocumentDropTarget
 }) {
+  const [share, setShare] = React.useState(false)
   const {
     attributes,
     isDragging,
@@ -740,7 +757,6 @@ function DocumentTreeRow({
             onPointerDown={stopDocumentDragActivation}
             onTouchStart={stopDocumentDragActivation}
             style={{ marginLeft: depth * 24 }}
-            target="_blank"
             to={getClientDocumentPath(node.id, node.documentType)}
           >
             {name}
@@ -783,6 +799,24 @@ function DocumentTreeRow({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            {node.kind === "document" && (
+              <DropdownMenuItem onSelect={() => setShare(true)}>
+                <Send />
+                发送到对话
+              </DropdownMenuItem>
+            )}
+            {node.kind === "document" &&
+              (node.externalService || node.contentEngine === "external") && (
+                <DropdownMenuItem asChild>
+                  <a
+                    download
+                    href={`/api/client/documents/${node.id}/download`}
+                  >
+                    <Download />
+                    {node.fileType === "rich" ? "下载富文本 JSON" : "下载"}
+                  </a>
+                </DropdownMenuItem>
+              )}
             {node.kind === "folder" && (
               <>
                 <DropdownMenuItem
@@ -818,6 +852,18 @@ function DocumentTreeRow({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      {node.kind === "document" && node.documentType && (
+        <StandaloneCardDialog
+          card={{
+            type: "card",
+            title: `文档 - ${Array.from(node.title).slice(0, 248).join("")}`,
+            description: "点击打开文档",
+            url: getClientDocumentPath(node.id, node.documentType),
+          }}
+          open={share}
+          onOpenChange={setShare}
+        />
+      )}
     </div>
   )
 }

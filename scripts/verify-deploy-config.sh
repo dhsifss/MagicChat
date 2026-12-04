@@ -38,7 +38,6 @@ assert_not_contains() {
 assert_file "compose.yml"
 assert_file "server/Dockerfile"
 assert_file "assistant/Dockerfile"
-assert_file "document-server/Dockerfile"
 assert_file "deploy/caddy/Dockerfile"
 assert_file "deploy/caddy/Caddyfile"
 assert_not_exists "deploy/nginx"
@@ -53,10 +52,6 @@ assert_contains "compose.yml" "assistant:"
 assert_contains "compose.yml" "container_name: magic-chat-postgres"
 assert_contains "compose.yml" "container_name: magic-chat-assistant"
 assert_contains "compose.yml" "container_name: magic-chat-server"
-assert_contains "compose.yml" "document-server:"
-assert_contains "compose.yml" "container_name: magic-chat-document-server"
-assert_contains "compose.yml" "stop_grace_period: 40s"
-assert_contains "compose.yml" '${IMAGE_REGISTRY:-ghcr.1ms.run/chaitin/magicchat}/document-server:${IMAGE_TAG:-latest}'
 assert_contains "compose.yml" "caddy:"
 assert_contains "compose.yml" "container_name: magic-chat-caddy"
 assert_not_contains "compose.yml" "name: mygod"
@@ -190,9 +185,6 @@ assert_contains "deploy/caddy/Caddyfile" 'https://{$PUBLIC_HOSTNAME:localhost}'
 assert_contains "deploy/caddy/Caddyfile" 'https://{$PUBLIC_HOSTNAME:localhost}:1443'
 assert_contains "deploy/caddy/Caddyfile" "protocols h1 h2"
 assert_contains "deploy/caddy/Caddyfile" "handle /gateway-healthz"
-assert_contains "deploy/caddy/Caddyfile" "handle /api/client/document/collaboration/*"
-assert_contains "deploy/caddy/Caddyfile" "handle /api/client/document/collaboration"
-assert_contains "deploy/caddy/Caddyfile" "reverse_proxy document-server:20100"
 assert_contains "deploy/caddy/Caddyfile" "@client_api path /api/client/* /api/app/*"
 assert_contains "deploy/caddy/Caddyfile" "handle /api/*"
 assert_contains "deploy/caddy/Caddyfile" "reverse_proxy server:20080"
@@ -217,9 +209,6 @@ assert_contains "server/Dockerfile" "COPY server/migrations"
 assert_contains "server/Dockerfile" "COPY api-docs"
 assert_not_contains "server/Dockerfile" "config.example.yaml"
 assert_contains "assistant/Dockerfile" "go build"
-assert_contains "document-server/Dockerfile" "corepack prepare pnpm@10.32.1 --activate"
-assert_contains "document-server/Dockerfile" "pnpm install --frozen-lockfile"
-assert_contains "document-server/Dockerfile" 'ENTRYPOINT ["node", "dist/index.js"]'
 assert_contains "assistant/internal/config/config.go" 'AIAssistantAppID        = "00000000-0000-0000-0000-000000000001"'
 assert_contains "assistant/internal/config/config.go" "DefaultAgentMaxTurns    = 50"
 assert_contains "assistant/internal/config/config.go" "DefaultAgentMaxSessions = 1000"
@@ -235,8 +224,6 @@ assert_contains "deploy/caddy/Dockerfile" "COPY client/admin/public/assets/avata
 assert_contains ".github/workflows/docker.yml" "ghcr.io"
 assert_contains ".github/workflows/docker.yml" "server/Dockerfile"
 assert_contains ".github/workflows/docker.yml" "assistant/Dockerfile"
-assert_contains ".github/workflows/docker.yml" "document-server/Dockerfile"
-assert_contains ".github/workflows/docker.yml" "image: document-server"
 assert_contains ".github/workflows/docker.yml" "image: caddy"
 assert_contains ".github/workflows/docker.yml" "deploy/caddy/Dockerfile"
 assert_not_contains ".github/workflows/docker.yml" "deploy/nginx/Dockerfile"
@@ -331,5 +318,13 @@ assert_contains "deploy/caddy/Caddyfile" "@client_version path /version.json"
 assert_contains "deploy/caddy/Caddyfile" 'Cache-Control "no-store, no-cache, must-revalidate"'
 assert_contains "deploy/caddy/Caddyfile" "@client_document"
 assert_contains "deploy/caddy/Caddyfile" 'not path /assets/* /version.json'
+
+
+assert_not_contains "compose.yml" "magicdoc-editor:"
+assert_not_contains "compose.yml" "document-server:"
+assert_contains "compose.yml" 'MAGICDOC_URL: ${MAGICDOC_URL:-}'
+assert_contains "deploy/caddy/Caddyfile" 'reverse_proxy {$MAGICDOC_URL:http://magicdoc.invalid}'
+assert_contains "deploy/caddy/Caddyfile" "frame-ancestors 'self' https://"
+assert_not_contains ".github/workflows/docker.yml" "image: document-server"
 
 echo "deploy config check passed"

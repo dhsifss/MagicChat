@@ -20,6 +20,10 @@ type DocumentUserResponse = {
 }
 
 type DocumentResponse = {
+  external_service?: boolean
+  shared_only?: boolean
+  file_type?: string
+  original_file_type?: string
   content_engine?: string | null
   content_epoch?: number
   metadata_version?: number
@@ -45,13 +49,9 @@ type DeleteDocumentResponse = {
   document_id?: string
 }
 
-type CollaborativeTitleResponse = {
-  document_id?: string
-  title?: string
-}
-
 export type ClientDocumentKind = "document" | "folder"
-export type ClientDocumentType = "document" | "markdown"
+export type ClientDocumentType =
+  "document" | "markdown" | "spreadsheet" | "presentation" | "pdf" | "diagram"
 
 export type ClientDocumentUser = {
   avatar: string
@@ -61,7 +61,11 @@ export type ClientDocumentUser = {
 }
 
 export type ClientDocument = {
-  contentEngine?: "yjs" | "magicdoc" | null
+  externalService?: boolean
+  sharedOnly?: boolean
+  fileType?: string
+  originalFileType?: string
+  contentEngine?: "yjs" | "magicdoc" | "external" | null
   contentEpoch?: number
   metadataVersion?: number
   contributorCount: number
@@ -196,26 +200,6 @@ export async function moveClientDocument(
   )
 }
 
-export async function updateCollaborativeDocumentTitle(
-  documentId: string,
-  title: string,
-  fetcher: DocumentDataFetch = fetch
-): Promise<string> {
-  const data = await request<CollaborativeTitleResponse>(
-    `/api/client/document/collaboration/${encodeURIComponent(documentId)}/title`,
-    {
-      ...jsonRequest("PATCH", { title }),
-      keepalive: true,
-    },
-    "保存文档标题失败",
-    fetcher
-  )
-  if (data.document_id !== documentId || typeof data.title !== "string") {
-    throw new ClientDataRequestError("文档标题响应格式不正确")
-  }
-  return data.title
-}
-
 export async function deleteClientDocument(
   documentId: string,
   fetcher: DocumentDataFetch = fetch
@@ -304,10 +288,16 @@ function normalizeDocument(value: DocumentResponse): ClientDocument {
   ) {
     throw new ClientDataRequestError("文档响应格式不正确")
   }
-  const documentType: ClientDocumentType | null =
-    value.document_type === "document" || value.document_type === "markdown"
-      ? value.document_type
-      : null
+  const documentType: ClientDocumentType | null = [
+    "document",
+    "markdown",
+    "spreadsheet",
+    "presentation",
+    "pdf",
+    "diagram",
+  ].includes(value.document_type ?? "")
+    ? (value.document_type as ClientDocumentType)
+    : null
   if (
     (value.kind === "document" && documentType === null) ||
     (value.kind === "folder" && value.document_type != null)
@@ -317,10 +307,11 @@ function normalizeDocument(value: DocumentResponse): ClientDocument {
   if (
     value.content_engine != null &&
     value.content_engine !== "yjs" &&
+    value.content_engine !== "external" &&
     value.content_engine !== "magicdoc"
   )
     throw new ClientDataRequestError("文档引擎不受支持，请更新客户端")
-  if (value.content_engine === "magicdoc" && documentType !== "document")
+  if (value.content_engine === "magicdoc" && documentType === "markdown")
     throw new ClientDataRequestError("文档引擎与类型不匹配")
   const creator = normalizeUser(value.creator)
   const updatedBy = normalizeUser(value.updated_by)
@@ -331,9 +322,17 @@ function normalizeDocument(value: DocumentResponse): ClientDocument {
     contentEngine:
       value.kind === "folder"
         ? null
-        : value.content_engine === "magicdoc"
-          ? "magicdoc"
-          : "yjs",
+        : value.content_engine === "external"
+          ? "external"
+          : value.content_engine === "magicdoc"
+            ? "magicdoc"
+            : "yjs",
+    fileType:
+      value.file_type ||
+      (value.content_engine === "magicdoc" ? "docx" : undefined),
+    originalFileType: value.original_file_type,
+    ...(value.external_service ? { externalService: true } : {}),
+    ...(value.shared_only ? { sharedOnly: true } : {}),
     contentEpoch: value.content_epoch ?? 1,
     metadataVersion: value.metadata_version ?? 1,
     contributorCount:

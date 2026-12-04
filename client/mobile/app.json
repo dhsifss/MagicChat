@@ -73,6 +73,7 @@
       "./plugins/with-jpush-vendor-channels",
       "expo-notifications",
       "./plugins/with-apns-environments",
+      "./plugins/with-ios-version",
       [
         "expo-media-library",
         {

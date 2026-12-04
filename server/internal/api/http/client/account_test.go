@@ -145,6 +145,7 @@ func TestAccountAPILogoutUsesExactCredential(t *testing.T) {
 
 	service.invalidToken = "expired-cookie-placeholder"
 	expiredCookie := httptest.NewRequest(http.MethodPost, "/api/client/auth/logout", nil)
+	expiredCookie.Header.Set("Origin", "http://example.com")
 	expiredCookie.AddCookie(&http.Cookie{
 		Name:  UserSessionCookieName,
 		Value: "expired-cookie-placeholder",

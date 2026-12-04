@@ -145,12 +145,14 @@ type AdminSession struct {
 }
 
 type UserSession struct {
-	ID                       string    `gorm:"type:uuid;primaryKey"`
-	TokenHash                string    `gorm:"size:64;not null;uniqueIndex"`
-	UserID                   string    `gorm:"type:uuid;not null;index"`
-	User                     User      `gorm:"constraint:OnDelete:CASCADE;"`
-	ExpiresAt                time.Time `gorm:"not null;index"`
-	RefreshTokenHash         *string   `gorm:"size:64;uniqueIndex"`
+	ParentSessionID          *string      `gorm:"type:uuid;index"`
+	ParentSession            *UserSession `gorm:"foreignKey:ParentSessionID;constraint:OnDelete:CASCADE;"`
+	ID                       string       `gorm:"type:uuid;primaryKey"`
+	TokenHash                string       `gorm:"size:64;not null;uniqueIndex"`
+	UserID                   string       `gorm:"type:uuid;not null;index"`
+	User                     User         `gorm:"constraint:OnDelete:CASCADE;"`
+	ExpiresAt                time.Time    `gorm:"not null;index"`
+	RefreshTokenHash         *string      `gorm:"size:64;uniqueIndex"`
 	RefreshExpiresAt         *time.Time
 	RefreshAbsoluteExpiresAt *time.Time
 	NativeExchangeUntil      *time.Time
@@ -476,27 +478,31 @@ type ProjectGroup struct {
 }
 
 type Document struct {
-	ID              string                `gorm:"type:uuid;primaryKey"`
-	ProjectID       string                `gorm:"type:uuid;not null;index"`
-	Project         Project               `gorm:"constraint:OnDelete:CASCADE;"`
-	ParentID        *string               `gorm:"type:uuid;index"`
-	Parent          *Document             `gorm:"foreignKey:ParentID;constraint:OnDelete:CASCADE;"`
-	Kind            string                `gorm:"size:32;not null"`
-	DocumentType    *string               `gorm:"size:32"`
-	Title           string                `gorm:"size:500;not null;default:无标题文档"`
-	SortOrder       int64                 `gorm:"not null;default:0"`
-	SchemaVersion   int                   `gorm:"not null;default:1"`
-	ContentEngine   *string               `gorm:"size:32"`
-	ContentEpoch    int64                 `gorm:"not null;default:1"`
-	MetadataVersion int64                 `gorm:"not null;default:1"`
-	CreatedByUserID string                `gorm:"type:uuid;not null"`
-	CreatedByUser   User                  `gorm:"foreignKey:CreatedByUserID;constraint:OnDelete:RESTRICT;"`
-	UpdatedByUserID string                `gorm:"type:uuid;not null"`
-	UpdatedByUser   User                  `gorm:"foreignKey:UpdatedByUserID;constraint:OnDelete:RESTRICT;"`
-	Contributors    []DocumentContributor `gorm:"foreignKey:DocumentID"`
-	CreatedAt       time.Time             `gorm:"not null"`
-	UpdatedAt       time.Time             `gorm:"not null"`
-	DeletedAt       gorm.DeletedAt
+	InitialMarkdown   string                `gorm:"type:text"`
+	OriginalObjectKey string                `gorm:"type:text"`
+	FileType          string                `gorm:"size:16"`
+	OriginalFileType  string                `gorm:"size:16"`
+	ID                string                `gorm:"type:uuid;primaryKey"`
+	ProjectID         string                `gorm:"type:uuid;not null;index"`
+	Project           Project               `gorm:"constraint:OnDelete:CASCADE;"`
+	ParentID          *string               `gorm:"type:uuid;index"`
+	Parent            *Document             `gorm:"foreignKey:ParentID;constraint:OnDelete:CASCADE;"`
+	Kind              string                `gorm:"size:32;not null"`
+	DocumentType      *string               `gorm:"size:32"`
+	Title             string                `gorm:"size:500;not null;default:无标题文档"`
+	SortOrder         int64                 `gorm:"not null;default:0"`
+	SchemaVersion     int                   `gorm:"not null;default:1"`
+	ContentEngine     *string               `gorm:"size:32"`
+	ContentEpoch      int64                 `gorm:"not null;default:1"`
+	MetadataVersion   int64                 `gorm:"not null;default:1"`
+	CreatedByUserID   string                `gorm:"type:uuid;not null"`
+	CreatedByUser     User                  `gorm:"foreignKey:CreatedByUserID;constraint:OnDelete:RESTRICT;"`
+	UpdatedByUserID   string                `gorm:"type:uuid;not null"`
+	UpdatedByUser     User                  `gorm:"foreignKey:UpdatedByUserID;constraint:OnDelete:RESTRICT;"`
+	Contributors      []DocumentContributor `gorm:"foreignKey:DocumentID"`
+	CreatedAt         time.Time             `gorm:"not null"`
+	UpdatedAt         time.Time             `gorm:"not null"`
+	DeletedAt         gorm.DeletedAt
 }
 
 type DocumentContributor struct {

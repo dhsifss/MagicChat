@@ -2,7 +2,9 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -29,7 +31,7 @@ type documentOptionalInt64 struct {
 
 type createDocumentRequest struct {
 	Kind         documentOptionalString `json:"kind" swaggertype:"string" enums:"document,folder" binding:"required"`
-	DocumentType documentOptionalString `json:"document_type" swaggertype:"string" enums:"document,markdown" extensions:"x-nullable"`
+	DocumentType documentOptionalString `json:"document_type" swaggertype:"string" enums:"document,markdown,spreadsheet,presentation,pdf,diagram" extensions:"x-nullable"`
 	Title        documentOptionalString `json:"title" swaggertype:"string" binding:"required"`
 	ParentID     documentOptionalString `json:"parent_id" swaggertype:"string" extensions:"x-nullable"`
 }
@@ -47,6 +49,10 @@ type moveDocumentRequest struct {
 }
 
 type documentResponse struct {
+	ExternalService  bool                  `json:"external_service"`
+	SharedOnly       bool                  `json:"shared_only"`
+	FileType         string                `json:"file_type"`
+	OriginalFileType string                `json:"original_file_type,omitempty"`
 	ContentEngine    *string               `json:"content_engine"`
 	ContentEpoch     int64                 `json:"content_epoch"`
 	MetadataVersion  int64                 `json:"metadata_version"`
@@ -82,6 +88,8 @@ func NewDocumentAPI(documents document.ClientService) *DocumentAPI {
 func (a *DocumentAPI) RegisterRoutes(group *echo.Group) {
 	group.GET("/projects/:project_id/documents", a.list)
 	group.POST("/projects/:project_id/documents", a.create)
+	group.GET("/documents/formats", func(c echo.Context) error { return writeSuccess(c, 200, document.OfficeFormats()) })
+	group.POST("/projects/:project_id/documents/import", a.importFile)
 	group.GET("/documents/:document_id", a.get)
 	group.PATCH("/documents/:document_id", a.update)
 	group.POST("/documents/:document_id/move", a.move)
@@ -124,7 +132,7 @@ func (a *DocumentAPI) list(c echo.Context) error {
 // create godoc
 //
 // @Summary 创建文档或目录
-// @Description 在项目根目录或指定父目录下创建富文本文档、Markdown 文档或目录；document_type 省略时默认为 document。
+// @Description 在项目根目录或指定父目录下创建文字文档、电子表格、演示文稿、Markdown 文档或目录；document_type 省略时默认为 document。
 // @Tags 客户端文档
 // @Accept json
 // @Produce json
@@ -331,8 +339,10 @@ func newDocumentResponse(value document.Document) documentResponse {
 		})
 	}
 	return documentResponse{
-		ID: value.ID, ProjectID: value.ProjectID, ParentID: value.ParentID, Kind: value.Kind,
-		DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion, ContentEngine: value.ContentEngine, ContentEpoch: value.ContentEpoch, MetadataVersion: value.MetadataVersion,
+		ExternalService: value.ExternalService,
+		SharedOnly:      value.SharedOnly,
+		ID:              value.ID, ProjectID: value.ProjectID, ParentID: value.ParentID, Kind: value.Kind,
+		FileType: value.FileType, OriginalFileType: value.OriginalFileType, DocumentType: value.DocumentType, Title: value.Title, SortOrder: value.SortOrder, SchemaVersion: value.SchemaVersion, ContentEngine: value.ContentEngine, ContentEpoch: value.ContentEpoch, MetadataVersion: value.MetadataVersion,
 		Creator: documentUserResponse(value.Creator), UpdatedBy: documentUserResponse(value.UpdatedBy),
 		Contributors: contributors, ContributorCount: len(contributors),
 		CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt,
@@ -357,4 +367,42 @@ func writeDocumentError(c echo.Context, err error) error {
 		c.Response().Header().Set("Retry-After", "2")
 	}
 	return writeFailure(c, status, string(document.ErrorCodeOf(err)), document.ErrorMessage(err))
+}
+
+func (a *DocumentAPI) importFile(c echo.Context) error {
+	session, ok := CurrentAccountSession(c)
+	if !ok {
+		return writeFailure(c, 401, "unauthorized", "请登录")
+	}
+	importer, ok := a.documents.(interface {
+		ImportFile(context.Context, document.ImportCommand) (document.Document, error)
+	})
+	if !ok {
+		return writeFailure(c, 503, "service_unavailable", "文件导入暂不可用")
+	}
+	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, 201<<20)
+	file, err := c.FormFile("file")
+	if err != nil {
+		return writeFailure(c, 400, "invalid_request", "请选择文件")
+	}
+	if c.Request().MultipartForm != nil {
+		defer c.Request().MultipartForm.RemoveAll()
+	}
+	if file.Size > 200<<20 {
+		return writeFailure(c, 400, "invalid_request", "文件超过大小限制")
+	}
+	body, err := file.Open()
+	if err != nil {
+		return writeFailure(c, 400, "invalid_request", "无法读取文件")
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, 200<<20+1))
+	if err != nil {
+		return writeFailure(c, 400, "invalid_request", "无法读取文件")
+	}
+	value, err := importer.ImportFile(c.Request().Context(), document.ImportCommand{AccountID: session.Account.ID, SessionID: session.ID, ProjectID: c.Param("project_id"), ParentID: c.FormValue("parent_id"), FileName: file.Filename, IdempotencyKey: c.Request().Header.Get("Idempotency-Key"), Data: data})
+	if err != nil {
+		return writeDocumentError(c, err)
+	}
+	return writeSuccess(c, 201, newDocumentResponse(value))
 }

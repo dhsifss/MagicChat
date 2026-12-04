@@ -96,6 +96,8 @@ export type SystemInfo = {
 }
 
 export const DESKTOP_CHANNELS = {
+  openDocuments: "desktop-next:v1:open-documents",
+  layoutDocuments: "desktop-next:v1:layout-documents",
   rendererReady: "desktop-next:v1:renderer-ready",
   openHomepage: "desktop-next:v1:open-homepage",
   openExternalLink: "desktop-next:v1:open-external-link",
@@ -150,11 +152,23 @@ export function isSafeWebUrl(value: unknown): value is string {
 }
 
 export interface DesktopBridge {
- readonly rtcSystem: {
-  sync(value: import("./rtc-system").DesktopRTCSystemState): Promise<AuthResult<null>>
-  clear(targetId:string,controllerId:string): Promise<AuthResult<null>>
-  onAction(callback:(value:import("./rtc-system").DesktopRTCAction)=>void):()=>void
- }
+  readonly documents: {
+    open(
+      input: import("../../../shared/document-workspace").DocumentWorkspaceTarget & {
+        targetId: string
+        bounds: { x: number; y: number; width: number; height: number }
+      },
+    ): Promise<AuthResult<null>>
+    layout(input: {
+      targetId: string
+      bounds: { x: number; y: number; width: number; height: number } | null
+    }): Promise<AuthResult<null>>
+  }
+  readonly rtcSystem: {
+    sync(value: import("./rtc-system").DesktopRTCSystemState): Promise<AuthResult<null>>
+    clear(targetId: string, controllerId: string): Promise<AuthResult<null>>
+    onAction(callback: (value: import("./rtc-system").DesktopRTCAction) => void): () => void
+  }
 
   readonly taskWindows: import("./task-window").TaskWindowOpener
   readonly auth: AuthBridge

@@ -47,6 +47,10 @@ export function OfficeScreen() {
   const { colors } = useXGUITheme()
 
   function handleEntryPress(key: OfficeEntryKey) {
+    if (key === "documents") {
+      router.push("/office/documents" as Href)
+      return
+    }
     if (key === "projects") {
       router.push("/office/projects" as Href)
       return

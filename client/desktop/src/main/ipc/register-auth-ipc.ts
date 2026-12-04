@@ -27,7 +27,11 @@ export function registerAuthIpc({
   handle(AUTH_CHANNELS.deleteServer, (input) => auth.deleteServer(input as string))
   handle(AUTH_CHANNELS.checkServer, (input) => auth.checkServer(input as string))
   handle(AUTH_CHANNELS.checkServers, () => auth.checkServers())
-  handle(AUTH_CHANNELS.connect, (input) => auth.connect(input as string))
+  handle(AUTH_CHANNELS.connect, async (input) => {
+    const result = await auth.connect(input as string)
+    onSignOut?.()
+    return result
+  })
   handle(AUTH_CHANNELS.signIn, (input) => auth.signIn(input as SignInInput))
   handle(AUTH_CHANNELS.signInThirdParty, (input) => {
     const mainWindow = getMainWindow()

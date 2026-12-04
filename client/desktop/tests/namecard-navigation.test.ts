@@ -31,6 +31,7 @@ test("桌面端三类名片派发当前账号的资料导航，不打开浏览�
     exports,
     cardDisplayTitle,
     parseContactLink,
+    parseDocumentLink,
     parseTaskLink,
     HugeiconsIcon: "HugeiconsIcon",
     ContactIcon: "ContactIcon",
@@ -115,3 +116,4 @@ test("推荐给好友复用修改资料的secondary动效按钮，并位于主�
     popover.indexOf("onClick={() => void handleAction()}") < popover.indexOf("<SendNamecardButton"),
   )
 })
+import { parseDocumentLink } from "../../shared/document-workspace.ts"

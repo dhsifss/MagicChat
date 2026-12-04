@@ -3,6 +3,7 @@ import {
   forwardRef,
   memo,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ComponentPropsWithoutRef,
@@ -136,6 +137,13 @@ export const MessageList = memo(function MessageList({
   const gapRef = useRef<HTMLDivElement>(null)
   const gapAutoArmedRef = useRef(true)
   const expandedMessageIdsRef = useRef({ conversationId: "", ids: new Set<string>() })
+  useLayoutEffect(
+    () => () => {
+      const viewport = historyRef.current
+      if (viewport) onViewportScroll(viewport)
+    },
+    [historyRef, onViewportScroll],
+  )
   useEffect(() => {
     if (loading || loadingBefore || beforeMessagesError || messages.length === 0) return
     const frame = window.requestAnimationFrame(() => {

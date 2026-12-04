@@ -1,5 +1,6 @@
 import {
   BriefcaseBusiness,
+  FileText,
   CircleUserRound,
   House,
   Loader2Icon,
@@ -56,6 +57,7 @@ const navItems = [
   { label: "聊天", to: "/chat", icon: MessageCircleMore },
   { label: "通讯录", to: "/contacts", icon: CircleUserRound },
   { label: "项目", to: "/projects", icon: BriefcaseBusiness },
+  { label: "文档", to: "/documents", icon: FileText },
 ]
 
 const themeItems = [

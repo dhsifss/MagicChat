@@ -279,7 +279,9 @@ export class AuthController {
     return this.initializeAccountRuntime(active, runtime, () => runtime.refreshAll(), false)
   }
 
-  async rtc(...args: Parameters<AccountDataFacade["rtc"]>) { return this.accountData.rtc(...args) }
+  async rtc(...args: Parameters<AccountDataFacade["rtc"]>) {
+    return this.accountData.rtc(...args)
+  }
 
   async getProfile(targetId: string) {
     const user = await this.accountData.getProfile(targetId)
@@ -898,9 +900,10 @@ export class AuthController {
       await operation()
       return null
     } catch (error) {
-      if (this.accountRuntime === runtime && (
-        resetOnFailure || (error instanceof AuthFailure && isAuthenticationFailure(error.code))
-      )) {
+      if (
+        this.accountRuntime === runtime &&
+        (resetOnFailure || (error instanceof AuthFailure && isAuthenticationFailure(error.code)))
+      ) {
         const credential = active.credential
         const accountKey = active.user ? createAccountKey(active.server.url, active.user.id) : null
         this.destroyAccountRuntime()
@@ -1000,6 +1003,22 @@ export class AuthController {
   private destroyAccountRuntime() {
     this.accountRuntime?.close()
     this.accountRuntime = undefined
+  }
+
+  documentWorkspaceCredentials(targetId: unknown) {
+    const active = this.requireTarget(targetId)
+    if (!active.user || !active.credential) throw new AuthFailure("unauthorized", "请先登录")
+    return {
+      targetId: active.targetId,
+      serverUrl: active.server.url,
+      userId: active.user.id,
+      token: async () => {
+        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+        const value = await this.accessToken(active)
+        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+        return value
+      },
+    }
   }
 
   private requireTarget(targetId: unknown): ActiveConnection {

@@ -13,3 +13,4 @@ minimumReleaseAgeExclude:
 patchedDependencies:
   'expo-audio@57.0.2': patches/expo-audio@57.0.2.patch
   react-native-reanimated@4.5.0: patches/react-native-reanimated@4.5.0.patch
+  react-native-webview@13.16.1: patches/react-native-webview@13.16.1.patch
