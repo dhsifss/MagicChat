@@ -130,7 +130,7 @@ func setup(t *testing.T, kind string) (*Service, *fakeRooms, []Actor, string) {
 		t.Fatal(e)
 	}
 	if db.Dialector.Name() != "postgres" {
-		if e = db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.Conversation{}, &store.ConversationMember{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCSession{}, &store.RTCRoom{}, &store.RTCParticipant{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCUserLease{}, &store.RTCIdempotency{}, &store.RTCRequestPermit{}, &store.RTCOutbox{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}, &store.RTCPreference{}, &store.RTCDevicePreference{}, &store.Message{}); e != nil {
+		if e = db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.Conversation{}, &store.ConversationMember{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCSession{}, &store.RTCTarget{}, &store.RTCRoom{}, &store.RTCParticipant{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCUserLease{}, &store.RTCIdempotency{}, &store.RTCRequestPermit{}, &store.RTCOutbox{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}, &store.RTCPreference{}, &store.RTCDevicePreference{}, &store.Message{}); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -314,6 +314,84 @@ func TestCreateIdempotencyAndOldKeys(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+func TestDirectVideoCallRequiresAcceptance(t *testing.T) {
+	s, _, actors, conversationID := setup(t, "direct")
+	ctx := context.Background()
+	created := create(t, s, actors[0], conversationID, "video")
+	if created.Kind != "call" || created.MediaMode != "video" {
+		t.Fatalf("unexpected video call: %+v", created.RTCSession)
+	}
+	reconcile(t, s, created.ID)
+	_, err := s.Mutate(ctx, actors[0], "join", created.ID, "", key(), Command{})
+	if _, code := ErrorInfo(err); code != "not_ready" {
+		t.Fatalf("join before acceptance: %v", err)
+	}
+	callee, err := s.Snapshot(ctx, actors[1], created.ID)
+	must(t, err)
+	if len(callee.Invitations) != 1 || callee.Invitations[0].Status != "pending" {
+		t.Fatal("video call must ring the selected user")
+	}
+	_, err = s.Mutate(ctx, actors[1], "accept", callee.Invitations[0].ID, "", key(), Command{})
+	must(t, err)
+	var connections int64
+	must(t, s.db.Model(&store.RTCConnection{}).Count(&connections).Error)
+	if connections != 0 {
+		t.Fatal("acceptance must not issue media credentials")
+	}
+	for _, actor := range actors[:2] {
+		result := join(t, s, actor, created.ID)
+		if result.Token == "" || !AllowedPublishedSources(result.MediaPolicy, []string{"camera", "microphone"}) {
+			t.Fatal("accepted video call must allow both participants to publish camera and audio")
+		}
+	}
+	var message store.Message
+	must(t, s.db.Where("conversation_id = ?", conversationID).Order("seq DESC").First(&message).Error)
+	if !strings.Contains(message.Summary, "视频通话") {
+		t.Fatalf("incorrect call label: %s", message.Summary)
+	}
+}
+
+func TestMeetingCreateInitialInvitationsAreAtomicAndIdempotent(t *testing.T) {
+	s, _, actors, conversationID := setup(t, "group")
+	ctx := context.Background()
+	command := Command{ConversationID: conversationID, MediaMode: "video", UserIDs: []string{actors[1].UserID, actors[2].UserID, actors[1].UserID}}
+	k := key()
+	first, err := s.Mutate(ctx, actors[0], "create", "", "", k, command)
+	must(t, err)
+	second, err := s.Mutate(ctx, actors[0], "create", "", "", k, command)
+	must(t, err)
+	if first.(Snapshot).ID != second.(Snapshot).ID {
+		t.Fatal("retry created another meeting")
+	}
+	var invitations int64
+	must(t, s.db.Model(&store.RTCInvitation{}).Count(&invitations).Error)
+	if invitations != 2 {
+		t.Fatalf("got %d invitations", invitations)
+	}
+	var permits []store.RTCRequestPermit
+	must(t, s.db.Where("category = ?", "invite").Find(&permits).Error)
+	if len(permits) != 1 || permits[0].Cost != 2 {
+		t.Fatalf("initial invitations must consume invite quota: %+v", permits)
+	}
+}
+
+func TestMeetingCreateRejectsUnauthorizedInitialInviteWithoutPartialSession(t *testing.T) {
+	s, _, actors, conversationID := setup(t, "direct")
+	// Make the two-member conversation a group so the third user is an outsider.
+	must(t, s.db.Model(&store.Conversation{}).Where("id = ?", conversationID).Update("kind", "group").Error)
+	_, err := s.Mutate(context.Background(), actors[0], "create", "", "", key(), Command{ConversationID: conversationID, MediaMode: "audio", UserIDs: []string{actors[1].UserID, actors[2].UserID}})
+	if _, code := ErrorInfo(err); code != "forbidden" {
+		t.Fatalf("got %v", err)
+	}
+	for _, model := range []any{&store.RTCSession{}, &store.RTCTarget{}, &store.RTCRoom{}, &store.RTCInvitation{}, &store.RTCUserLease{}} {
+		var count int64
+		must(t, s.db.Model(model).Count(&count).Error)
+		if count != 0 {
+			t.Fatalf("partial state left for %T: %d", model, count)
+		}
+	}
+}
+
 func TestCallAcceptRaceAndNoPreacceptCredentials(t *testing.T) {
 	s, _, a, cid := setup(t, "direct")
 	v := create(t, s, a[0], cid, "audio")

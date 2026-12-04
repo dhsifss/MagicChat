@@ -10,7 +10,11 @@ export type RTCConnection = {
   status: string
   left_reason?: string
   connection_phase:
-    "joining" | "activating" | "connected" | "recovering" | "left"
+    | "joining"
+    | "activating"
+    | "connected"
+    | "recovering"
+    | "left"
   phase_deadline: string | null
   recovery_deadline: string | null
 }
@@ -32,10 +36,22 @@ export type RTCInvitation = {
   status: string
   expires_at: string
 }
+export type RTCMeetingDestination = {
+  type: "group" | "user"
+  id: string
+  conversation_id: string
+}
+export type RTCResolvedMeeting = {
+  conversationId?: string
+  userIds?: string[]
+  targets?: RTCMeetingDestination[]
+}
 export type RTCSession = {
   device_ring_enabled?: boolean
   id: string
   conversation_id: string
+  conversation_ids?: string[]
+  targeted?: boolean
   kind: "call" | "meeting"
   media_mode: RTCMediaMode
   status: string
@@ -47,7 +63,7 @@ export type RTCSession = {
   started_at: string | null
   ended_at: string | null
   deadline: string | null
-  members: { user_id: string; name: string }[]
+  members: { user_id: string; name: string; avatar?: string }[]
   participants: RTCParticipant[]
   connections: RTCConnection[]
   connection: RTCConnection | null
@@ -204,9 +220,11 @@ export class RTCController {
   private connecting = false
   private shouldJoin = false
   private initialJoinHistory:
-    { sessionId: string; connectionId: string } | undefined
+    | { sessionId: string; connectionId: string }
+    | undefined
   private takeoverTarget:
-    { sessionId: string; roomId: string; connection: RTCConnection } | undefined
+    | { sessionId: string; roomId: string; connection: RTCConnection }
+    | undefined
   private pendingAcceptance:
     | {
         sessionId: string
@@ -370,7 +388,7 @@ export class RTCController {
     const requestedAt = Date.now()
     const selection = this.value.selected?.id
     const all: RTCSession[] = []
-    for (let offset = 0; ;) {
+    for (let offset = 0; ; ) {
       const result = await this.request<{
         sessions: RTCSession[]
         next_offset: number
@@ -732,13 +750,23 @@ export class RTCController {
     return !this.stopped && epoch === this.epoch
   }
   begin = (conversationId: string, mode: RTCMediaMode) =>
+    this.beginResolved(async () => ({ conversationId }), mode)
+  beginResolved = (
+    resolve: () => Promise<RTCResolvedMeeting>,
+    mode: RTCMediaMode,
+  ) =>
     this.operation(async () => {
       if (!this.value.creationEnabled) throw new Error("当前不开放新的通话")
       if (!(await this.prepareJoin())) return
+      const epoch = this.epoch
+      const { conversationId, userIds, targets } = await resolve()
+      if (this.stopped || epoch !== this.epoch) return
       this.initialJoinHistory = undefined
       const session = await this.write<RTCSession>("/rtc/sessions", {
-        conversation_id: conversationId,
+        ...(conversationId ? { conversation_id: conversationId } : {}),
+        ...(targets?.length ? { targets } : {}),
         media_mode: mode,
+        ...(userIds?.length ? { user_ids: userIds } : {}),
       })
       if (this.stopped) return
       this.shouldJoin = true
@@ -1483,6 +1511,14 @@ export class RTCController {
         return
       if (result.version >= this.value.selected.version)
         this.publish({ selected: result, minimized: false })
+      await this.refresh()
+    })
+  inviteTargets = (targets: RTCMeetingDestination[], sessionId?: string) =>
+    this.operation(async () => {
+      const s = this.value.selected
+      if (!s || (sessionId && s.id !== sessionId))
+        throw new Error("会议状态已变化，请重新选择")
+      await this.write(`/rtc/sessions/${s.id}/invitations`, { targets })
       await this.refresh()
     })
   invite = (userIds: string[]) =>

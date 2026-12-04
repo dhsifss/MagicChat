@@ -180,7 +180,7 @@ export function useRTCConversationActions(
       return []
     const meeting = state.sessions.find(
       (s) =>
-        s.conversation_id === conversation.id &&
+        (s.conversation_id === conversation.id || s.conversation_ids?.includes(conversation.id)) &&
         s.status !== "ended" &&
         s.kind === "meeting",
     )

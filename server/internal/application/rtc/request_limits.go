@@ -42,7 +42,11 @@ func (s *Service) limitRequest(tx *gorm.DB, a Actor, op, id, scope, key, digest 
 		if cmd.MediaMode != "audio" && cmd.MediaMode != "video" {
 			return nil, fail("invalid_media_mode", 400)
 		}
-		if _, _, err := s.member(tx, cmd.ConversationID, a.UserID); err != nil {
+		if len(cmd.Targets) > 0 {
+			if _, err := s.validateTargets(tx, a, cmd); err != nil {
+				return nil, err
+			}
+		} else if _, _, err := s.member(tx, cmd.ConversationID, a.UserID); err != nil {
 			return nil, err
 		}
 	} else {
@@ -60,13 +64,22 @@ func (s *Service) limitRequest(tx *gorm.DB, a Actor, op, id, scope, key, digest 
 			if session.Kind != "meeting" || !s.manager(tx, session, a.UserID) {
 				return nil, fail("forbidden", 403)
 			}
-			targets, err := s.invitationTargets(tx, a, id, cmd.UserIDs)
-			if err != nil {
-				return nil, err
-			}
-			cost = len(targets)
-			if cost == 0 {
-				return nil, nil
+			if len(cmd.Targets) > 0 {
+				cmd.MediaMode = session.MediaMode
+				targets, err := s.validateTargets(tx, a, cmd)
+				if err != nil {
+					return nil, err
+				}
+				cost = len(targets)
+			} else {
+				targets, err := s.invitationTargets(tx, a, id, cmd.UserIDs)
+				if err != nil {
+					return nil, err
+				}
+				cost = len(targets)
+				if cost == 0 {
+					return nil, nil
+				}
 			}
 		} else {
 			if cmd.Intent != "" && cmd.Intent != "initial" && cmd.Intent != "rejoin" {

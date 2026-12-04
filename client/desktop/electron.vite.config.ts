@@ -14,6 +14,7 @@ export default defineConfig({
           index: path.join(directory, "src/preload/index.ts"),
           documentWorkspace: path.join(directory, "src/preload/document-workspace.ts"),
           rtcIncoming: path.join(directory, "src/preload/rtc-incoming.ts"),
+          rtcMeeting: path.join(directory, "src/preload/rtc-meeting.ts"),
           mediaPreview: path.join(directory, "src/preload/media-preview.ts"),
           screenshot: path.join(directory, "src/preload/screenshot.ts"),
         },

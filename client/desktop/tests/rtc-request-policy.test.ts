@@ -67,3 +67,21 @@ test("RTC IPC accepts an independent stable ring device UUID", () => {
     true,
   )
 })
+
+test("RTC IPC permits bounded target pages and group-member pages", () => {
+  for (const path of [
+    "/rtc/targets?kind=group&keyword=Team&offset=20&limit=20",
+    "/rtc/targets?kind=user&keyword=%E7%94%A8%E6%88%B7&offset=0&limit=20",
+    `/rtc/targets/${id}/members?offset=20&limit=20`,
+  ])
+    assert.equal(isRTCRequestAllowed({ ...base, path, method: "GET" }), true)
+  for (const path of [
+    "/rtc/targets?kind=app&limit=20",
+    "/rtc/targets?kind=user&offset=-1",
+    "/rtc/targets?kind=user&limit=1000",
+    "/rtc/targets?kind=user&kind=group",
+    "/rtc/targets?kind=user&token=secret",
+    `/rtc/targets/${id}/members?offset=0&limit=20&kind=user`,
+  ])
+    assert.equal(isRTCRequestAllowed({ ...base, path, method: "GET" }), false)
+})

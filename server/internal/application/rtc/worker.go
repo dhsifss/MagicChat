@@ -173,12 +173,14 @@ func (s *Service) expire(tx *gorm.DB, v *store.RTCSession) error {
 			return finish(tx, v, "permission_revoked")
 		}
 	}
-	var conversation store.Conversation
-	if e := tx.First(&conversation, "id = ?", v.ConversationID).Error; e != nil {
-		return e
-	}
-	if conversation.Status != store.ConversationStatusActive {
-		return finish(tx, v, "permission_revoked")
+	if !v.Targeted && !v.HasTargets {
+		var conversation store.Conversation
+		if e := tx.First(&conversation, "id = ?", v.ConversationID).Error; e != nil {
+			return e
+		}
+		if conversation.Status != store.ConversationStatusActive {
+			return finish(tx, v, "permission_revoked")
+		}
 	}
 	if v.Deadline != nil && !v.Deadline.After(now) {
 		reason := "connection_failed"
@@ -234,6 +236,11 @@ func (s *Service) expire(tx *gorm.DB, v *store.RTCSession) error {
 		}
 		for _, id := range ids {
 			eligible[id] = true
+		}
+		if v.Targeted || v.HasTargets {
+			if err := s.filterTargetConnectionEligibility(tx, *v, cs, eligible); err != nil {
+				return err
+			}
 		}
 	}
 	for _, c := range cs {
@@ -443,14 +450,18 @@ func (s *Service) reconcile(ctx context.Context, id string) (resultErr error) {
 			if e := tx.Model(&store.RTCRoom{}).Where("id = ?", room.ID).Updates(map[string]any{"sid": remote.SID, "status": "ready", "operation": "", "operation_started_at": nil}).Error; e != nil {
 				return e
 			}
-			deadline := time.Now().UTC().Add(5 * time.Minute)
+			readyAt := time.Now().UTC()
+			invitationDeadline := readyAt.Add(30 * time.Second)
+			deadline := readyAt.Add(5 * time.Minute)
 			session.Status = "open"
 			if session.Kind == "call" {
 				session.Status = "ringing"
-				deadline = time.Now().UTC().Add(30 * time.Second)
-				if e := tx.Model(&store.RTCInvitation{}).Where("session_id = ? AND status = 'pending'", session.ID).Update("expires_at", deadline).Error; e != nil {
-					return e
-				}
+				deadline = invitationDeadline
+			}
+			// Initial invitations become deliverable only now. Give both calls
+			// and meetings a full ringing window, once per room preparation.
+			if e := tx.Model(&store.RTCInvitation{}).Where("session_id = ? AND status = 'pending'", session.ID).Update("expires_at", invitationDeadline).Error; e != nil {
+				return e
 			}
 			session.Deadline = &deadline
 			return emit(tx, &session, "rtc.invitation.created")

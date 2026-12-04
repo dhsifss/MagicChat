@@ -6,10 +6,58 @@ import (
 	"testing"
 	"time"
 
+	"app/internal/application/directmessagepolicy"
 	"app/internal/store"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+func TestExpandedMeetingReconcileHasBoundedQueries(t *testing.T) {
+	for _, standalone := range []bool{false, true} {
+		for _, kind := range []string{"group", "user"} {
+			for _, total := range []int{2, 50} {
+				t.Run(fmt.Sprintf("shared=%t/%s/%d", standalone, kind, total), func(t *testing.T) {
+					s, f, actors, v, room := stableMeeting(t, total)
+					settings := &rtcDirectorySettings{mode: store.ContactDirectoryModeFriends}
+					s.direct = directmessagepolicy.New(settings)
+					targets := []store.RTCTarget{}
+					for _, guest := range actors[1:] {
+						target := store.RTCTarget{SessionID: v.ID, Type: kind, ID: guest.UserID, InviterID: actors[0].UserID}
+						if kind == "user" {
+							addRTCFriendship(t, s, actors[0].UserID, guest.UserID)
+							target.ConversationID = targetConversation(t, s, "direct", actors[0], guest)
+							must(t, s.db.Where("conversation_id=? AND member_id=?", v.ConversationID, guest.UserID).Delete(&store.ConversationMember{}).Error)
+						} else {
+							target.ID = targetConversation(t, s, "group", actors[0], guest)
+							target.ConversationID = target.ID
+						}
+						targets = append(targets, target)
+					}
+					must(t, s.db.Create(&targets).Error)
+					must(t, s.db.Model(&store.RTCSession{}).Where("id=?", v.ID).Update("has_targets", true).Error)
+					if standalone {
+						must(t, s.db.Model(&store.RTCSession{}).Where("id=?", v.ID).Updates(map[string]any{"targeted": true, "conversation_id": nil}).Error)
+					}
+					reads := 0
+					const callback = "rtc-expanded-reads"
+					must(t, s.db.Callback().Query().Before("gorm:query").Register(callback, func(*gorm.DB) { reads++ }))
+					updates := f.updates
+					must(t, s.reconcile(t.Context(), room.ID))
+					must(t, s.db.Callback().Query().Remove(callback))
+					t.Logf("members=%d reads=%d", total, reads)
+					if reads > 24 || f.updates != updates || settings.calls > 1 {
+						t.Fatalf("expanded reconciliation repeated member work: reads=%d media_updates=%d", reads, f.updates-updates)
+					}
+					var connected int64
+					must(t, s.db.Model(&store.RTCConnection{}).Where("session_id=? AND status='connected'", v.ID).Count(&connected).Error)
+					if connected != int64(total) {
+						t.Fatalf("batch eligibility disconnected valid members: %d", connected)
+					}
+				})
+			}
+		}
+	}
+}
 
 func stableMeeting(t *testing.T, total int) (*Service, *fakeRooms, []Actor, Snapshot, store.RTCRoom) {
 	t.Helper()

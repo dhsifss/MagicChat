@@ -1,3 +1,8 @@
+import { EntityAvatar } from "@/components/avatar/entity-avatar"
+import type {
+  RTCMeetingPageQuery,
+  RTCMeetingTargetPage,
+} from "../../../../../shared/rtc-meeting-pages"
 import { useCallback, useEffect, useMemo, type ReactNode } from "react"
 import type { RTCTransport } from "../../../../../shared/rtc"
 import { browserRTCRingDeviceID } from "../../../../../shared/rtc-device-id"
@@ -37,6 +42,39 @@ export function DesktopRTC({
     },
     [device, targetId, ringDevice],
   )
+  const renderAvatar = useCallback(
+    (member: { user_id: string; name: string }, size: number) => (
+      <EntityAvatar
+        targetId={targetId}
+        type="user"
+        id={member.user_id}
+        label={`${member.name}的头像`}
+        theme={document.documentElement.classList.contains("dark") ? "dark" : "light"}
+        size={size}
+        className="rounded-full"
+      />
+    ),
+    [targetId],
+  )
+  const meetingTargets = useMemo(
+    () => ({
+      loadPage: (query: RTCMeetingPageQuery) =>
+        request<RTCMeetingTargetPage>(
+          `/rtc/targets?${new URLSearchParams({ kind: query.kind, keyword: query.keyword, offset: String(query.offset), limit: String(query.limit) })}`,
+        ),
+      openUser: async (id: string) => {
+        if (!window.desktop) throw new Error("会话服务不可用")
+        const result = await window.desktop.accountData.openContactConversation({
+          targetId,
+          type: "user",
+          id,
+        })
+        if (!result.ok) throw new Error(result.error.message)
+        return result.data
+      },
+    }),
+    [targetId, request],
+  )
   useEffect(
     () =>
       window.desktop?.accountData.onChanged((event) => {
@@ -46,7 +84,14 @@ export function DesktopRTC({
     [targetId],
   )
   return (
-    <RTCProvider key={targetId} request={request} userId={userId} targetId={targetId}>
+    <RTCProvider
+      key={targetId}
+      request={request}
+      userId={userId}
+      targetId={targetId}
+      meetingTargets={meetingTargets}
+      renderAvatar={renderAvatar}
+    >
       {children}
     </RTCProvider>
   )

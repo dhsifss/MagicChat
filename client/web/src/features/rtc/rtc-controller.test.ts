@@ -1086,3 +1086,58 @@ it("a late poll cannot roll back a newer mutation snapshot", async () => {
     controller.stop()
   }
 })
+
+it("does not create the meeting conversation until microphone permission is granted", async () => {
+  const port = media()
+  vi.mocked(port.requestPermissions).mockRejectedValueOnce(
+    new Error("microphone denied")
+  )
+  const request = transport((path) =>
+    path === "/rtc/capabilities"
+      ? { enabled: true }
+      : { sessions: [], next_offset: 0 }
+  )
+  const c = new RTCController(request, port, "me")
+  const resolve = vi.fn(async () => ({
+    conversationId: "meeting-group",
+    userIds: ["bob"],
+  }))
+  try {
+    await c.start()
+    await c.beginResolved(resolve, "audio")
+    expect(resolve).not.toHaveBeenCalled()
+    expect(c.getSnapshot().error).toBe("microphone denied")
+  } finally {
+    c.stop()
+  }
+})
+
+it("stopping while participant resolution is pending cannot create a late session", async () => {
+  const port = media()
+  let finish!: (result: { conversationId: string }) => void
+  let entered!: () => void
+  const started = new Promise<void>((resolve) => {
+    entered = resolve
+  })
+  const resolver = async () => {
+    entered()
+    return new Promise<{ conversationId: string }>((resolve) => {
+      finish = resolve
+    })
+  }
+  const writes: string[] = []
+  const api = transport((path, method) => {
+    if (method === "POST") writes.push(path)
+    return path === "/rtc/capabilities"
+      ? { enabled: true }
+      : { sessions: [], next_offset: 0 }
+  })
+  const c = new RTCController(api, port, "me")
+  await c.start()
+  const pending = c.beginResolved(resolver, "audio")
+  await started
+  c.stop()
+  finish({ conversationId: "group" })
+  await pending
+  expect(writes).toEqual([])
+})

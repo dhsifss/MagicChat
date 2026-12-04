@@ -109,7 +109,7 @@ func newRTCMediaFixture(t *testing.T, apiKey, apiSecret string, previous map[str
 		sqlDB.SetMaxOpenConns(1)
 	}
 	if db.Dialector.Name() != "postgres" {
-		if e := db.AutoMigrate(&store.RTCNotification{}, &store.RTCNotificationDelivery{}, &store.RTCSession{}, &store.RTCRoom{}, &store.RTCParticipant{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCUserLease{}, &store.RTCIdempotency{}, &store.RTCRequestPermit{}, &store.RTCOutbox{}, &store.RTCWebhookInbox{}, &store.RTCPreference{}, &store.RTCDevicePreference{}); e != nil {
+		if e := db.AutoMigrate(&store.RTCNotification{}, &store.RTCNotificationDelivery{}, &store.RTCSession{}, &store.RTCTarget{}, &store.RTCRoom{}, &store.RTCParticipant{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCUserLease{}, &store.RTCIdempotency{}, &store.RTCRequestPermit{}, &store.RTCOutbox{}, &store.RTCWebhookInbox{}, &store.RTCPreference{}, &store.RTCDevicePreference{}); e != nil {
 			t.Fatal(e)
 		}
 	}

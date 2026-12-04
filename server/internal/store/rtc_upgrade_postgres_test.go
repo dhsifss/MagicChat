@@ -49,7 +49,7 @@ func TestPostgresRTCUpgradePreservesPushMigrationHistory(t *testing.T) {
 	}
 	sessionID, roomID, userID, loginID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	session := RTCSession{ID: sessionID, ConversationID: uuid.NewString(), Kind: "meeting", MediaMode: "audio", CreatedBy: userID, Status: "active", Version: 3, CreatedAt: time.Now().UTC()}
-	if err = db.Create(&session).Error; err != nil {
+	if err = db.Omit("Targeted", "HasTargets").Create(&session).Error; err != nil {
 		t.Fatal(err)
 	}
 	room := RTCRoom{ID: roomID, SessionID: sessionID, Name: uuid.NewString(), Status: "ready", CleanupStatus: "none", NextAttemptAt: time.Now().UTC()}

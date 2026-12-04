@@ -1,20 +1,23 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
+import { rtcWindowCommand } from "../../../web/tests/browser/rtc-window-command.mjs"
 
 // Run by rtc-smoke.mjs against the explicitly started loopback Go/Vite fixture.
 // Alice is the real Electron microphone; Bob uses a synthetic browser source.
-export async function testElectronCall({ run, port, session, callURL }) {
+export async function testElectronCall({ run: rawRun, port, session, callURL }) {
+  const run = rtcWindowCommand(rawRun)
   const target = new URL(callURL)
   assert.equal(target.hostname, "127.0.0.1")
   assert.equal(target.pathname, "/tests/browser/rtc.html")
   const peerSession = session + "-peer"
   const peerURL = new URL("/tests/browser/rtc.html?user=bob&observeAudio=true", target)
-  const peer = (...args) =>
+  const rawPeer = (...args) =>
     execFileSync("agent-browser", ["--session", peerSession, ...args], {
       encoding: "utf8",
       timeout: 40000,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim()
+  const peer = rtcWindowCommand(rawPeer)
   const button = (client, name) => {
     client(
       "wait",

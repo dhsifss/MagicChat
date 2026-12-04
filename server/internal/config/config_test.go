@@ -329,9 +329,14 @@ func TestRTCDrainKeepsCredentialsConfigured(t *testing.T) {
 	if cfg.ReconcileWorkers != 4 {
 		t.Fatal("incorrect default workers")
 	}
-	if cfg.CreatePerMinute != 30 || cfg.CreateBurst != 6 || cfg.InvitePerMinute != 120 || cfg.InviteBurst != 32 || cfg.JoinPerMinute != 60 || cfg.JoinBurst != 12 {
+	if cfg.CreatePerMinute != 30 || cfg.CreateBurst != 6 || cfg.InvitePerMinute != 120 || cfg.InviteBurst != 64 || cfg.JoinPerMinute != 60 || cfg.JoinBurst != 12 {
 		t.Fatalf("request defaults: %+v", cfg)
 	}
+	t.Setenv("RTC_INVITE_BURST", "32")
+	if custom, err := loadRTCConfig(); err != nil || custom.InviteBurst != 32 {
+		t.Fatalf("custom invitation budget: %+v %v", custom, err)
+	}
+	t.Setenv("RTC_INVITE_BURST", "")
 	for _, name := range []string{"RTC_CREATE_PER_MINUTE", "RTC_CREATE_BURST", "RTC_INVITE_PER_MINUTE", "RTC_INVITE_BURST", "RTC_JOIN_PER_MINUTE", "RTC_JOIN_BURST"} {
 		for _, bad := range []string{"0", "-1", "invalid"} {
 			t.Setenv(name, bad)

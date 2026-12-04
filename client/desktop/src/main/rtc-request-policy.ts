@@ -2,6 +2,26 @@ import type { RTCRequestInput } from "../shared/account-data"
 
 const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 const session = `/rtc/sessions/${uuid}`
+function isMeetingPagePath(path: string) {
+  if (!new RegExp(`^/rtc/targets(?:/${uuid}/members)?\\?`).test(path)) return false
+  const url = new URL(path, "https://rtc.local")
+  if (url.hash) return false
+  const members = url.pathname.endsWith("/members")
+  const allowed = members ? ["offset", "limit"] : ["kind", "keyword", "offset", "limit"]
+  for (const key of url.searchParams.keys())
+    if (!allowed.includes(key) || url.searchParams.getAll(key).length !== 1) return false
+  const offset = url.searchParams.get("offset") ?? "0"
+  const limit = url.searchParams.get("limit") ?? "20"
+  return (
+    /^\d+$/.test(offset) &&
+    Number(offset) <= 100000 &&
+    /^\d+$/.test(limit) &&
+    Number(limit) > 0 &&
+    Number(limit) <= 50 &&
+    (members || ["group", "user"].includes(url.searchParams.get("kind") ?? "")) &&
+    (url.searchParams.get("keyword")?.length ?? 0) <= 256
+  )
+}
 const routes = {
   GET: new RegExp(
     `^/rtc/(?:capabilities|preferences|sessions/active(?:\\?offset=\\d+)?|sessions/${uuid})$`,
@@ -23,9 +43,10 @@ export function isRTCRequestAllowed(value: unknown): value is RTCRequestInput {
       (typeof input.ringDeviceId === "string" &&
         new RegExp(`^${uuid}$`).test(input.ringDeviceId))) &&
     typeof input.path === "string" &&
-    input.path.length <= 512 &&
+    input.path.length <= 4096 &&
     Object.hasOwn(routes, input.method) &&
-    routes[input.method].test(input.path) &&
+    (routes[input.method].test(input.path) ||
+      (input.method === "GET" && isMeetingPagePath(input.path))) &&
     (input.key === undefined || (typeof input.key === "string" && input.key.length <= 160))
   )
 }

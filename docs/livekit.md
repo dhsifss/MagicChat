@@ -26,7 +26,7 @@
 | `RTC_ADMISSION_MAX_QUEUE_DELAY_MS` | 新建、指定邀请及新席位入会允许的最长对账排队时间，默认 `1000` 毫秒 |
 | `RTC_ADMISSION_MAX_RECONCILE_AGE_MS` | 受管就绪房间最近成功对账的最长年龄，默认 `6000` 毫秒；超出后暂停新增受理 |
 | `RTC_CREATE_PER_MINUTE` / `RTC_CREATE_BURST` | 每账号滚动 60 秒／10 秒创建操作上限，默认 `30` / `6` |
-| `RTC_INVITE_PER_MINUTE` / `RTC_INVITE_BURST` | 每账号滚动 60 秒／10 秒新增会议邀请目标上限，默认 `120` / `32` |
+| `RTC_INVITE_PER_MINUTE` / `RTC_INVITE_BURST` | 每账号滚动 60 秒／10 秒新增会议邀请目标上限，默认 `120` / `64`，可容纳一批最多 49 名用户的语音会议邀请 |
 | `RTC_JOIN_PER_MINUTE` / `RTC_JOIN_BURST` | 每账号滚动 60 秒／10 秒新入会、完整重连及接管操作上限，默认 `60` / `12` |
 | `LIVEKIT_URL` | 公网业务准入网关，例如 `wss://chat.example.com/api/client/rtc/livekit` |
 | `LIVEKIT_INTERNAL_URL` | SFU 的内部 HTTP 管理／信令地址，如 `http://livekit:7880` |

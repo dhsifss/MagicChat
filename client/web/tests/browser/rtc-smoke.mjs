@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process"
 import assert from "node:assert/strict"
+import { rtcWindowCommand } from "./rtc-window-command.mjs"
 
 // Run after TestRTCBrowserFixture + the dedicated Vite configuration are ready.
 // agent-browser drives real controls; only media capture devices are synthetic.
 const base = process.env.RTC_BROWSER_URL ?? "http://127.0.0.1:17470"
+const client = process.env.RTC_BROWSER_CLIENT ?? "web"
+assert.ok(["web", "desktop"].includes(client))
 assert.equal(
   new URL(base).hostname,
   "127.0.0.1",
@@ -14,23 +17,33 @@ const root = execFileSync(
   ["session", "id", "--scope", "worktree", "--prefix", "rtc-smoke"],
   { encoding: "utf8" }
 ).trim()
-const sessions = { alice: `${root}-alice`, bob: `${root}-bob` }
+const sessions = {
+  alice: `${root}-${client}-alice`,
+  bob: `${root}-${client}-bob`,
+}
 const flags =
   "--use-fake-ui-for-media-stream,--use-fake-device-for-media-stream,--auto-select-desktop-capture-source=Entire screen,--autoplay-policy=no-user-gesture-required"
-function run(user, ...args) {
+function raw(user, ...args) {
   return execFileSync("agent-browser", ["--session", sessions[user], ...args], {
     encoding: "utf8",
     timeout: 40000,
     stdio: ["ignore", "pipe", "pipe"],
   }).trim()
 }
+const commands = Object.fromEntries(
+  Object.keys(sessions).map((user) => [
+    user,
+    rtcWindowCommand((...args) => raw(user, ...args)),
+  ])
+)
+const run = (user, ...args) => commands[user](...args)
 const button = (user, name) =>
   run(user, "find", "role", "button", "click", "--name", name, "--exact")
 const wait = (user, condition) => run(user, "wait", "--fn", condition)
 const ready = (user, name) =>
   wait(
     user,
-    `Array.from(document.querySelectorAll('button')).some(b=>(b.getAttribute('aria-label')===${JSON.stringify(name)}||b.getAttribute('title')===${JSON.stringify(name)}||b.textContent.trim()===${JSON.stringify(name)})&&!b.disabled)`
+    `Array.from(document.querySelectorAll('button')).some(b=>(b.getAttribute('aria-label')===${JSON.stringify(name)}||b.getAttribute('title')===${JSON.stringify(name)}||b.textContent.trim()===${JSON.stringify(name)})&&!b.disabled&&b.checkVisibility())`
   )
 const click = (user, name) => {
   ready(user, name)
@@ -49,6 +62,12 @@ function join(user, mode) {
   click(user, `加入${mode === "video" ? "视频" : "语音"}会议`)
   click(user, "加入通话")
   ready(user, "切换麦克风")
+}
+function openManagement(user) {
+  run(user, "wait", "details > summary")
+  if (raw(user, "eval", "document.querySelector('details').open") !== "true")
+    run(user, "click", "details > summary")
+  wait(user, "document.querySelector('details')?.open === true")
 }
 const audio = (user) =>
   wait(
@@ -113,7 +132,7 @@ try {
       "--args",
       flags,
       "open",
-      `${base}/tests/browser/rtc.html?user=${user}`
+      `${base}/tests/browser/rtc.html?user=${user}&client=${client}`
     )
     ready(user, "来电设置")
   }
@@ -135,6 +154,7 @@ try {
     start("alice", "meeting", "audio")
     ready("alice", "切换麦克风")
     join("bob", "audio")
+    openManagement("alice")
     versionedAction("bob", "举手", "alice", "已举手")
     hostAction("请求开麦", "bob", "主持人请求你开启麦克风")
     click("bob", "暂不开启")
@@ -154,6 +174,7 @@ try {
   start("alice", "meeting", "video")
   ready("alice", "切换摄像头")
   join("bob", "video")
+  openManagement("alice")
   for (const user of Object.keys(sessions)) click(user, "切换摄像头")
   for (const user of Object.keys(sessions)) {
     wait(

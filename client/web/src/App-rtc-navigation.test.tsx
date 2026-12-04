@@ -1,4 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it, vi } from "vitest"
 import { Link, MemoryRouter, Outlet } from "react-router"
@@ -7,8 +13,13 @@ import { RTCButtons } from "./features/rtc/rtc-provider"
 import type { RTCSession } from "../../shared/rtc"
 
 const media = vi.hoisted(() => ({ connect: vi.fn(), disconnect: vi.fn() }))
-vi.mock("@/features/rtc/browser-media", () => ({
+vi.mock("@/features/rtc/browser-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./features/rtc/browser-media")>()),
   BrowserRTCMedia: class {
+    videoQuality = "360p"
+    videoQualityError = ""
+    isChangingVideoQuality = () => false
+    setVideoQuality = async () => {}
     room = null
     subscribe = () => () => {}
     getSnapshot = () => 0
@@ -18,6 +29,7 @@ vi.mock("@/features/rtc/browser-media", () => ({
     microphone = async () => {}
     camera = async () => {}
     screen = async () => {}
+    screenAudioAllowed = async () => {}
     needsAudioGesture = () => false
     setVisibleVideos = () => {}
   },
@@ -129,13 +141,29 @@ vi.mock("@/pages/projects/project-members-page", () => ({
 vi.mock("@/pages/projects/project-tasks-page", () => ({
   ProjectTasksPage: () => null,
 }))
+let popupFrame: HTMLIFrameElement | undefined
 afterEach(() => {
   cleanup()
+  popupFrame?.remove()
+  popupFrame = undefined
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.clearAllMocks()
 })
 
 it("keeps a connected RTC runtime across chat, document list, document content and tasks", async () => {
+  // Give the real RTCWindowHost an independent document with a usable Window.
+  popupFrame = document.createElement("iframe")
+  document.body.append(popupFrame)
+  const popup = popupFrame.contentWindow!
+  Object.defineProperty(popup, "closed", { value: false, configurable: true })
+  vi.spyOn(popup, "focus").mockImplementation(() => {})
+  const closePopup = vi.spyOn(popup, "close").mockImplementation(() => {
+    Object.defineProperty(popup, "closed", { value: true, configurable: true })
+  })
+  const openPopup = vi.spyOn(window, "open").mockReturnValue(popup)
+  const popupUI = within(popup.document.body)
+  const popupUser = userEvent.setup({ document: popup.document })
   let session: RTCSession = {
     id: "meeting",
     conversation_id: "group",
@@ -219,8 +247,14 @@ it("keeps a connected RTC runtime across chat, document list, document content a
     </MemoryRouter>
   )
   await user.click(await screen.findByRole("button", { name: "加入视频会议" }))
-  await user.click(await screen.findByRole("button", { name: "加入通话" }))
+  await popupUser.click(
+    await popupUI.findByRole("button", { name: "加入通话" })
+  )
   await waitFor(() => expect(media.connect).toHaveBeenCalledTimes(1))
+  expect(screen.queryByRole("dialog", { name: "通话" })).not.toBeInTheDocument()
+  expect(popupUI.getByRole("combobox", { name: "摄像头清晰度" })).toHaveValue(
+    "360p"
+  )
   const before = media.disconnect.mock.calls.length
   for (const [link, heading] of [
     ["文档", "文档主页"],
@@ -233,11 +267,14 @@ it("keeps a connected RTC runtime across chat, document list, document content a
     expect(media.disconnect).toHaveBeenCalledTimes(before)
     expect(media.connect).toHaveBeenCalledTimes(1)
     expect(
-      screen.getByRole("button", { name: "切换麦克风" })
+      popupUI.getByRole("button", { name: "切换麦克风" })
     ).toBeInTheDocument()
+    expect(openPopup).toHaveBeenCalledTimes(1)
+    expect(closePopup).not.toHaveBeenCalled()
   }
   cleanup()
   expect(media.disconnect.mock.calls.length).toBeGreaterThan(before)
+  expect(closePopup).toHaveBeenCalledTimes(1)
 })
 
 it("does not create a second browser RTC runtime inside a native document view", async () => {

@@ -14,9 +14,15 @@ func (s *Service) snapshotViews(tx *gorm.DB, a Actor, sessions []store.RTCSessio
 	if len(sessions) == 0 {
 		return views, nil
 	}
+	targeted, err := s.targetedViewData(tx, a, sessions)
+	if err != nil {
+		return nil, err
+	}
 	conversationIDs := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		conversationIDs = append(conversationIDs, session.ConversationID)
+		if !session.Targeted {
+			conversationIDs = append(conversationIDs, session.ConversationID)
+		}
 	}
 	var access []struct {
 		ConversationID string
@@ -35,9 +41,17 @@ func (s *Service) snapshotViews(tx *gorm.DB, a Actor, sessions []store.RTCSessio
 	ids := make([]string, 0, len(sessions))
 	conversationIDs = conversationIDs[:0]
 	for _, session := range sessions {
-		if _, ok := roles[session.ConversationID]; ok {
+		_, ok := roles[session.ConversationID]
+		if session.Targeted || session.HasTargets {
+			_, ok = targeted[session.ID]
+		}
+		if ok {
 			ids = append(ids, session.ID)
-			conversationIDs = append(conversationIDs, session.ConversationID)
+			if !session.Targeted {
+				if _, member := roles[session.ConversationID]; member {
+					conversationIDs = append(conversationIDs, session.ConversationID)
+				}
+			}
 		}
 	}
 	if len(ids) == 0 {
@@ -64,16 +78,17 @@ func (s *Service) snapshotViews(tx *gorm.DB, a Actor, sessions []store.RTCSessio
 		ConversationID string
 		UserID         string
 		Name           string
+		Avatar         string
 	}
 	if err := tx.Model(&store.ConversationMember{}).
-		Select("conversation_members.conversation_id, users.id AS user_id, CASE WHEN users.nickname <> '' THEN users.nickname ELSE users.name END AS name").
+		Select("conversation_members.conversation_id, users.id AS user_id, CASE WHEN users.nickname <> '' THEN users.nickname ELSE users.name END AS name, users.avatar").
 		Joins("JOIN users ON users.id = conversation_members.member_id").
 		Where("conversation_members.conversation_id IN ? AND conversation_members.member_type = 'user' AND conversation_members.left_at IS NULL", conversationIDs).Find(&members).Error; err != nil {
 		return nil, err
 	}
 	membersByConversation := map[string][]Member{}
 	for _, member := range members {
-		membersByConversation[member.ConversationID] = append(membersByConversation[member.ConversationID], Member{UserID: member.UserID, Name: member.Name})
+		membersByConversation[member.ConversationID] = append(membersByConversation[member.ConversationID], Member{UserID: member.UserID, Name: member.Name, Avatar: member.Avatar})
 	}
 	var participants []store.RTCParticipant
 	if err := tx.Where("session_id IN ?", ids).Find(&participants).Error; err != nil {
@@ -102,13 +117,48 @@ func (s *Service) snapshotViews(tx *gorm.DB, a Actor, sessions []store.RTCSessio
 	now := time.Now().UTC()
 	for _, session := range sessions {
 		role, accessible := roles[session.ConversationID]
+		if session.Targeted || session.HasTargets {
+			_, accessible = targeted[session.ID]
+			if role == "" {
+				role = "member"
+			}
+		}
 		roomID, hasRoom := roomIDs[session.ID]
 		if !accessible || !hasRoom {
 			continue
 		}
-		view := Snapshot{RTCSession: session, RoomID: roomID, DeviceRingEnabled: preferences.DeviceRingEnabled,
+		view := Snapshot{RTCSession: session, ConversationID: session.ConversationID, RoomID: roomID, DeviceRingEnabled: preferences.DeviceRingEnabled,
 			Members: []Member{}, Participants: []store.RTCParticipant{}, Connections: []ConnectionView{}, Invitations: []store.RTCInvitation{}, AllowedActions: []string{}, ServerTime: now}
-		view.Members = append(view.Members, membersByConversation[session.ConversationID]...)
+		if session.Targeted || session.HasTargets {
+			data := targeted[session.ID]
+			view.ConversationIDs = data.conversations
+			if !session.Targeted {
+				if _, ok := roles[session.ConversationID]; ok {
+					view.ConversationIDs = append(view.ConversationIDs, session.ConversationID)
+				}
+			}
+			if len(data.conversations) > 0 {
+				view.ConversationID = data.conversations[0]
+			}
+			view.Members = append(view.Members, data.members...)
+			if !session.Targeted {
+				if _, member := roles[session.ConversationID]; member {
+					view.Members = append(view.Members, membersByConversation[session.ConversationID]...)
+				}
+			}
+			seen := map[string]bool{}
+			unique := []Member{}
+			for _, m := range view.Members {
+				if !seen[m.UserID] {
+					seen[m.UserID] = true
+					unique = append(unique, m)
+				}
+			}
+			view.Members = unique
+		} else {
+			view.ConversationIDs = []string{session.ConversationID}
+			view.Members = append(view.Members, membersByConversation[session.ConversationID]...)
+		}
 		view.Participants = append(view.Participants, participantsBySession[session.ID]...)
 		view.Invitations = append(view.Invitations, invitationsBySession[session.ID]...)
 		if leaseResult.RowsAffected != 0 {
@@ -133,7 +183,7 @@ func (s *Service) snapshotViews(tx *gorm.DB, a Actor, sessions []store.RTCSessio
 		}
 		// Direct calls also depend on the other user's membership, account and
 		// friendship/block policy. Keep the authoritative shared policy check.
-		if eligible && session.Kind == "call" && session.Status != "ended" && session.Status != "preparing" {
+		if eligible && (session.Kind == "call" || session.Targeted || session.HasTargets) && session.Status != "ended" && session.Status != "preparing" {
 			eligible = s.eligible(tx, session, a.UserID) == nil
 		}
 		if session.Status == "preparing" && (session.CreatedBy == a.UserID || (session.Kind == "meeting" && manager)) {

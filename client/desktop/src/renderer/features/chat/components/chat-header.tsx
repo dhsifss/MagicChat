@@ -1,4 +1,4 @@
-import { RTCButtons, RTCSettingsButton } from "@/features/rtc/rtc-provider"
+import { RTCButtons } from "@/features/rtc/rtc-provider"
 import {
   DotIcon,
   FolderAttachmentIcon,
@@ -125,8 +125,9 @@ export function ChatHeader({
           </p>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1">
- <RTCButtons conversationId={conversation.id} type={conversation.type} />
- <RTCSettingsButton />
+          {conversation.type === "direct" && (
+            <RTCButtons conversationId={conversation.id} type={conversation.type} />
+          )}
           {conversation.type !== "topic" && (
             <HeaderActionButton
               label="话题列表"

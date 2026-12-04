@@ -16,6 +16,7 @@ import (
 
 	"app/internal/application/conversationaccess"
 	"app/internal/application/directmessagepolicy"
+	"app/internal/application/rtcaccess"
 	"app/internal/config"
 	"app/internal/store"
 	"github.com/google/uuid"
@@ -110,7 +111,43 @@ func (s *Service) member(tx *gorm.DB, conversation, user string) (store.Conversa
 	return access.Conversation, member, nil
 }
 func (s *Service) eligible(tx *gorm.DB, session store.RTCSession, user string) error {
-	if _, _, e := s.member(tx, session.ConversationID, user); e != nil {
+	if session.Targeted || session.HasTargets {
+		allowed, err := rtcaccess.CanAccess(tx, session.ID, user)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return fail("forbidden", 403)
+		}
+		if user != session.CreatedBy {
+			var groups int64
+			if err := tx.Table("rtc_targets t").Joins("JOIN conversations c ON c.id=t.conversation_id AND c.status='active' AND c.kind='group'").
+				Joins("JOIN conversation_members m ON m.conversation_id=c.id AND m.member_type='user' AND m.member_id=? AND m.left_at IS NULL", user).
+				Joins("JOIN conversation_members h ON h.conversation_id=c.id AND h.member_type='user' AND h.member_id=COALESCE(t.inviter_id,?) AND h.left_at IS NULL", session.CreatedBy).
+				Joins("JOIN users granting_user ON granting_user.id=h.member_id AND granting_user.status='active'").
+				Where("t.session_id=? AND t.type='group'", session.ID).Count(&groups).Error; err != nil {
+				return err
+			}
+			if !session.Targeted {
+				if _, _, err := s.member(tx, session.ConversationID, user); err == nil {
+					groups++
+				}
+			}
+			if groups == 0 {
+				var grant store.RTCTarget
+				if err := tx.Where("session_id=? AND type='user' AND id=?", session.ID, user).First(&grant).Error; err != nil {
+					return err
+				}
+				inviter := grant.InviterID
+				if inviter == "" {
+					inviter = session.CreatedBy
+				}
+				if err := s.direct.Require(tx, inviter, user); err != nil {
+					return fail("forbidden", 403)
+				}
+			}
+		}
+	} else if _, _, e := s.member(tx, session.ConversationID, user); e != nil {
 		return e
 	}
 	var p store.RTCParticipant
@@ -165,12 +202,23 @@ func (s *Service) loginValid(tx *gorm.DB, c store.RTCConnection) error {
 	return nil
 }
 func (s *Service) manager(tx *gorm.DB, session store.RTCSession, user string) bool {
-	_, m, e := s.member(tx, session.ConversationID, user)
-	if e != nil {
-		return false
-	}
-	if m.Role == "owner" || m.Role == "admin" {
-		return true
+	if session.Targeted || session.HasTargets {
+		if s.eligible(tx, session, user) != nil {
+			return false
+		}
+		if !session.Targeted {
+			if _, m, e := s.member(tx, session.ConversationID, user); e == nil && (m.Role == "owner" || m.Role == "admin") {
+				return true
+			}
+		}
+	} else {
+		_, m, e := s.member(tx, session.ConversationID, user)
+		if e != nil {
+			return false
+		}
+		if m.Role == "owner" || m.Role == "admin" {
+			return true
+		}
 	}
 	var p store.RTCParticipant
 	return tx.First(&p, "session_id = ? AND user_id = ? AND removed = ?", session.ID, user, false).Error == nil && (p.Role == "host" || p.Role == "cohost")
@@ -190,7 +238,11 @@ func emit(tx *gorm.DB, session *store.RTCSession, event string) error {
 	if e := recordMessage(tx, *session); e != nil {
 		return e
 	}
-	if e := tx.Save(session).Error; e != nil {
+	save := tx
+	if session.Targeted {
+		save = save.Omit("ConversationID")
+	}
+	if e := save.Save(session).Error; e != nil {
 		return e
 	}
 	return tx.Create(&store.RTCOutbox{ID: uuid.NewString(), SessionID: session.ID, Event: event, Version: session.Version, CreatedAt: now, CompletedAt: &now}).Error
@@ -207,7 +259,7 @@ func (s *Service) snapshot(tx *gorm.DB, a Actor, id string) (Snapshot, error) {
 	if len(views) == 0 {
 		// Disambiguate missing media state from access loss only on failure;
 		// successful snapshots already checked access in the batch query.
-		if _, _, err := s.member(tx, session.ConversationID, a.UserID); err != nil {
+		if err := s.eligible(tx, session, a.UserID); err != nil {
 			return Snapshot{}, err
 		}
 		return Snapshot{}, gorm.ErrRecordNotFound
@@ -231,11 +283,11 @@ func (s *Service) Active(ctx context.Context, a Actor, conversation string, offs
 	result := []Snapshot{}
 	var sessions []store.RTCSession
 	q := s.db.WithContext(ctx).Model(&store.RTCSession{}).
-		Joins("JOIN conversations c ON c.id = rtc_sessions.conversation_id AND c.status = ? AND c.kind IN ?", store.ConversationStatusActive, []string{"direct", "group"}).
-		Joins("JOIN conversation_members cm ON cm.conversation_id = rtc_sessions.conversation_id AND cm.member_type = 'user' AND cm.member_id = ? AND cm.left_at IS NULL", a.UserID).
+		Joins("JOIN users viewer ON viewer.id = ?", a.UserID).
+		Where(rtcaccess.Predicate("rtc_sessions", "viewer.id")).
 		Where("rtc_sessions.status <> 'ended' OR rtc_sessions.id IN (SELECT session_id FROM rtc_user_leases WHERE user_id = ?)", a.UserID)
 	if conversation != "" {
-		q = q.Where("rtc_sessions.conversation_id = ?", conversation)
+		q = q.Where("rtc_sessions.conversation_id = ? OR EXISTS (SELECT 1 FROM rtc_targets t WHERE t.session_id=rtc_sessions.id AND t.conversation_id=?)", conversation, conversation)
 	}
 	if e := q.Order("rtc_sessions.created_at DESC").Offset(offset).Limit(100).Find(&sessions).Error; e != nil {
 		return nil, e
@@ -527,6 +579,9 @@ func (s *Service) reserve(tx *gorm.DB, user, session string) error {
 }
 func (s *Service) create(tx *gorm.DB, a Actor, cmd Command) (store.RTCSession, error) {
 	var v store.RTCSession
+	if len(cmd.Targets) > 0 {
+		return s.createTargeted(tx, a, cmd)
+	}
 	conversation, _, e := s.member(tx, cmd.ConversationID, a.UserID)
 	if e != nil {
 		return v, e
@@ -537,9 +592,6 @@ func (s *Service) create(tx *gorm.DB, a Actor, cmd Command) (store.RTCSession, e
 	kind := "meeting"
 	if conversation.Kind == "direct" {
 		kind = "call"
-		if cmd.MediaMode != "audio" {
-			return v, fail("invalid_media_mode", 400)
-		}
 	}
 	var count int64
 	if kind == "meeting" {
@@ -605,7 +657,63 @@ func (s *Service) create(tx *gorm.DB, a Actor, cmd Command) (store.RTCSession, e
 			return v, e
 		}
 	}
+	if len(cmd.UserIDs) > 0 {
+		limit := 49
+		if cmd.MediaMode == "video" {
+			limit = 15
+		}
+		if kind != "meeting" || len(cmd.UserIDs) > limit {
+			return v, fail("invalid_request", 400)
+		}
+		for offset := 0; offset < len(cmd.UserIDs); offset += 16 {
+			end := min(offset+16, len(cmd.UserIDs))
+			if _, e := s.limitRequest(tx, a, "invite", v.ID, fmt.Sprintf("initial-invites:%s:%d", v.ID, offset), v.ID, v.ID, Command{UserIDs: cmd.UserIDs[offset:end]}); e != nil {
+				return v, e
+			}
+			if e := s.inviteUsers(tx, a, &v, cmd.UserIDs[offset:end]); e != nil {
+				return v, e
+			}
+		}
+	}
 	return v, emit(tx, &v, "rtc.session.updated")
+}
+func (s *Service) inviteUsers(tx *gorm.DB, a Actor, v *store.RTCSession, ids []string) error {
+	now := time.Now().UTC()
+	targets, err := s.invitationTargets(tx, a, v.ID, ids)
+	if err != nil {
+		return err
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	if e := s.controlAvailable(tx); e != nil {
+		return e
+	}
+	if e := s.invitationAvailable(tx, len(targets)); e != nil {
+		return e
+	}
+	for _, id := range targets {
+		if id == a.UserID {
+			continue
+		}
+		if e := s.eligible(tx, *v, id); e != nil {
+			return e
+		}
+		if e := s.canRing(tx, a.UserID, id); e != nil {
+			return e
+		}
+		var lease store.RTCUserLease
+		if e := tx.First(&lease, "user_id = ?", id).Error; e == nil && lease.SessionID != v.ID {
+			return fail("busy", 409)
+		}
+		if e := tx.Model(&store.RTCInvitation{}).Where("session_id = ? AND user_id = ? AND status = 'pending' AND expires_at <= ?", v.ID, id, now).Updates(map[string]any{"status": "expired", "resolved_at": now}).Error; e != nil {
+			return e
+		}
+		if e := tx.Create(&store.RTCInvitation{ID: uuid.NewString(), SessionID: v.ID, InviterID: a.UserID, UserID: id, Status: "pending", ExpiresAt: now.Add(30 * time.Second)}).Error; e != nil {
+			return e
+		}
+	}
+	return nil
 }
 func (s *Service) canRing(tx *gorm.DB, caller, recipient string) error {
 	p, e := s.preference(tx, recipient)
@@ -761,39 +869,12 @@ func (s *Service) change(tx *gorm.DB, a Actor, v *store.RTCSession, op, target s
 		if v.Kind != "meeting" || !s.manager(tx, *v, a.UserID) {
 			return fail("forbidden", 403)
 		}
-		targets, err := s.invitationTargets(tx, a, v.ID, cmd.UserIDs)
-		if err != nil {
+		if len(cmd.Targets) > 0 {
+			if err := s.inviteTargets(tx, a, v, cmd); err != nil {
+				return err
+			}
+		} else if err := s.inviteUsers(tx, a, v, cmd.UserIDs); err != nil {
 			return err
-		}
-		if len(targets) == 0 {
-			return nil
-		}
-		if e := s.controlAvailable(tx); e != nil {
-			return e
-		}
-		if e := s.invitationAvailable(tx, len(targets)); e != nil {
-			return e
-		}
-		for _, id := range targets {
-			if id == a.UserID {
-				continue
-			}
-			if e := s.eligible(tx, *v, id); e != nil {
-				return e
-			}
-			if e := s.canRing(tx, a.UserID, id); e != nil {
-				return e
-			}
-			var lease store.RTCUserLease
-			if e := tx.First(&lease, "user_id = ?", id).Error; e == nil && lease.SessionID != v.ID {
-				return fail("busy", 409)
-			}
-			if e := tx.Model(&store.RTCInvitation{}).Where("session_id = ? AND user_id = ? AND status = 'pending' AND expires_at <= ?", v.ID, id, now).Updates(map[string]any{"status": "expired", "resolved_at": now}).Error; e != nil {
-				return e
-			}
-			if e := tx.Create(&store.RTCInvitation{ID: uuid.NewString(), SessionID: v.ID, InviterID: a.UserID, UserID: id, Status: "pending", ExpiresAt: now.Add(30 * time.Second)}).Error; e != nil {
-				return e
-			}
 		}
 	case "settings":
 		if cmd.ExpectedVersion == 0 {

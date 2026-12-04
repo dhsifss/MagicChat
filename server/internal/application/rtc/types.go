@@ -83,24 +83,25 @@ type RoomProvider interface {
 }
 type Actor struct{ UserID, LoginSessionID, DeviceID, RingDeviceID string }
 type Command struct {
-	ConversationID      string   `json:"conversation_id,omitempty"`
-	MediaMode           string   `json:"media_mode,omitempty"`
-	ExpectedVersion     int64    `json:"expected_version,omitempty"`
-	RoomID              string   `json:"room_id,omitempty"`
-	Generation          int64    `json:"generation,omitempty"`
-	Intent              string   `json:"intent,omitempty"`
-	UserIDs             []string `json:"user_ids,omitempty"`
-	Locked              *bool    `json:"locked,omitempty"`
-	Role                *string  `json:"role,omitempty"`
-	Removed             *bool    `json:"removed,omitempty"`
-	MicrophoneBlocked   *bool    `json:"microphone_blocked,omitempty"`
-	AudioBlocked        *bool    `json:"audio_blocked,omitempty"`
-	HandRaised          *bool    `json:"hand_raised,omitempty"`
-	ReceiveCalls        *string  `json:"receive_calls,omitempty"`
-	DoNotDisturb        *bool    `json:"do_not_disturb,omitempty"`
-	DeviceRingEnabled   *bool    `json:"device_ring_enabled,omitempty"`
-	MicrophoneRequestID string   `json:"microphone_request_id,omitempty"`
-	Accepted            *bool    `json:"accepted,omitempty"`
+	Targets             []store.RTCTarget `json:"targets,omitempty"`
+	ConversationID      string            `json:"conversation_id,omitempty"`
+	MediaMode           string            `json:"media_mode,omitempty"`
+	ExpectedVersion     int64             `json:"expected_version,omitempty"`
+	RoomID              string            `json:"room_id,omitempty"`
+	Generation          int64             `json:"generation,omitempty"`
+	Intent              string            `json:"intent,omitempty"`
+	UserIDs             []string          `json:"user_ids,omitempty"`
+	Locked              *bool             `json:"locked,omitempty"`
+	Role                *string           `json:"role,omitempty"`
+	Removed             *bool             `json:"removed,omitempty"`
+	MicrophoneBlocked   *bool             `json:"microphone_blocked,omitempty"`
+	AudioBlocked        *bool             `json:"audio_blocked,omitempty"`
+	HandRaised          *bool             `json:"hand_raised,omitempty"`
+	ReceiveCalls        *string           `json:"receive_calls,omitempty"`
+	DoNotDisturb        *bool             `json:"do_not_disturb,omitempty"`
+	DeviceRingEnabled   *bool             `json:"device_ring_enabled,omitempty"`
+	MicrophoneRequestID string            `json:"microphone_request_id,omitempty"`
+	Accepted            *bool             `json:"accepted,omitempty"`
 }
 type ConnectionView struct {
 	store.RTCConnection
@@ -132,11 +133,16 @@ func Phase(c store.RTCConnection) (string, *time.Time) {
 }
 
 type Member struct {
+	Avatar string `json:"avatar"`
 	UserID string `json:"user_id"`
 	Name   string `json:"name"`
 }
 
 type Snapshot struct {
+	// The viewer's navigation destination is separate from RTCSession's
+	// canonical conversation, which remains authoritative for permission checks.
+	ConversationID    string   `json:"conversation_id"`
+	ConversationIDs   []string `json:"conversation_ids"`
 	DeviceRingEnabled bool     `json:"device_ring_enabled"`
 	Members           []Member `json:"members"`
 	store.RTCSession

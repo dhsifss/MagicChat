@@ -1,9 +1,52 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import type { RTCMeetingPageQuery } from "../../../../shared/rtc-meeting-pages"
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu"
+import {
+  fireEvent,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it, vi } from "vitest"
-import { RTCButtons, RTCProvider } from "./rtc-provider"
+import {
+  RTCButtons,
+  RTCProvider,
+  RTCMeetingMenuItems,
+  type RTCMeetingTargets,
+} from "./rtc-provider"
 import type { RTCSession, RTCTransport } from "../../../../shared/rtc"
 import type { Participant, Room } from "livekit-client"
+
+function pageFor(
+  query: RTCMeetingPageQuery,
+  users: { id: string; name: string }[]
+) {
+  const items = (
+    query.kind === "group"
+      ? [
+          { id: "group", name: "当前群聊" },
+          { id: "other-group", name: "其他群聊" },
+        ]
+      : users.filter((u) => u.id !== "me")
+  )
+    .filter((item) =>
+      item.name.toLocaleLowerCase().includes(query.keyword.toLocaleLowerCase())
+    )
+    .map((item) => ({ ...item, type: query.kind }))
+  return {
+    items: items.slice(query.offset, query.offset + query.limit),
+    next_offset:
+      items.length > query.offset + query.limit
+        ? query.offset + query.limit
+        : null,
+  }
+}
 
 const media = vi.hoisted(() => ({
   camera: vi.fn(),
@@ -12,8 +55,23 @@ const media = vi.hoisted(() => ({
   visible: vi.fn(),
   room: null as Room | null,
 }))
-vi.mock("./browser-media", () => ({
+vi.mock("../../../../shared/rtc-window", () => ({
+  RTCWindowHost: class {
+    root = document.body
+    onClose = () => {}
+    subscribe = () => () => {}
+    getSnapshot = () => 0
+    open = () => true
+    close = () => {}
+    setTitle = () => {}
+  },
+}))
+vi.mock("./browser-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser-media")>()),
   BrowserRTCMedia: class {
+    videoQuality = "360p"
+    isChangingVideoQuality = () => false
+    setVideoQuality = async () => {}
     room = media.room
     subscribe = () => () => {}
     getSnapshot = () => 0
@@ -113,7 +171,7 @@ function session(patch: Partial<RTCSession> = {}): RTCSession {
     ...patch,
   }
 }
-function mount(initial: RTCSession) {
+function mount(initial: RTCSession, meetingTargets?: RTCMeetingTargets) {
   let latest = initial
   const writes: {
     path: string
@@ -136,6 +194,16 @@ function mount(initial: RTCSession) {
         next_offset: 1,
       } as T
     if (method && method !== "GET") writes.push({ path, method, body, key })
+    if (path === "/rtc/sessions" && method === "POST") {
+      latest = {
+        ...latest,
+        status: "active",
+        conversation_id: body?.conversation_id as string,
+        media_mode: body?.media_mode as RTCSession["media_mode"],
+        allowed_actions: ["join", "leave", "end"],
+      }
+      return latest as T
+    }
     if (path.endsWith("/join")) {
       const connection = {
         id: "c",
@@ -191,7 +259,22 @@ function mount(initial: RTCSession) {
     return latest as T
   }
   render(
-    <RTCProvider request={request} userId="me">
+    <RTCProvider request={request} userId="me" meetingTargets={meetingTargets}>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button>更多操作</button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <RTCMeetingMenuItems
+            selectedId={initial.conversation_id}
+            conversations={[
+              { id: "other-group", name: "其他群聊", type: "group" },
+              { id: initial.conversation_id, name: "当前群聊", type: "group" },
+              { id: "direct-chat", name: "私聊", type: "direct" },
+            ]}
+          />
+        </DropdownMenuContent>
+      </DropdownMenu>
       <RTCButtons
         conversationId={initial.conversation_id}
         type={initial.kind === "call" ? "direct" : "group"}
@@ -200,6 +283,46 @@ function mount(initial: RTCSession) {
   )
   return writes
 }
+
+it.each(["audio", "video"] as const)(
+  "%s attendees see their audio restriction without management access",
+  async (mode) => {
+    for (const restriction of ["microphone", "audio", "both"] as const) {
+      const user = userEvent.setup()
+      const initial = session({
+        media_mode: mode,
+        created_by: "bob",
+        allowed_actions: ["join", "leave"],
+      })
+      initial.participants = initial.participants.map((p) => ({
+        ...p,
+        role: p.user_id === "me" ? "member" : "host",
+        microphone_blocked: p.user_id === "me" && restriction !== "audio",
+        audio_blocked: p.user_id === "me" && restriction !== "microphone",
+      }))
+      mount(initial)
+      await user.click(
+        await screen.findByRole("button", {
+          name: mode === "audio" ? "加入语音会议" : "加入视频会议",
+        })
+      )
+      await user.click(screen.getByRole("button", { name: "加入通话" }))
+      expect(
+        await screen.findByRole("button", { name: "切换麦克风" })
+      ).toBeDisabled()
+      const feedback = screen.getByRole("status", { name: "音频权限" })
+      expect(feedback).toBeVisible()
+      expect(feedback).toHaveTextContent(
+        restriction === "microphone" ? "麦克风受限" : "禁止音频"
+      )
+      expect(screen.queryByText("成员管理")).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole("button", { name: "移除" })
+      ).not.toBeInTheDocument()
+      cleanup()
+    }
+  }
+)
 
 it("meeting controls start media after joining and submit host actions with a current version", async () => {
   const user = userEvent.setup()
@@ -231,6 +354,7 @@ it("meeting controls start media after joining and submit host actions with a cu
       "true"
     )
   )
+  await user.click(screen.getByText("成员管理"))
   await user.click(screen.getByRole("button", { name: "锁定会议" }))
   await waitFor(() => expect(screen.getByText(/已锁定/)).toBeInTheDocument())
   await user.click(screen.getByRole("button", { name: "仅关闭麦克风" }))
@@ -246,14 +370,6 @@ it("meeting controls start media after joining and submit host actions with a cu
   await user.click(screen.getByRole("button", { name: "联席主持人" }))
   await waitFor(() =>
     expect(screen.getByText(/Bob · 联席主持人/)).toBeInTheDocument()
-  )
-  await user.selectOptions(
-    screen.getByRole("combobox", { name: "选择邀请成员" }),
-    "bob"
-  )
-  await user.click(screen.getByRole("button", { name: /^邀请$/ }))
-  await waitFor(() =>
-    expect(writes.some((w) => w.path.endsWith("/invitations"))).toBe(true)
   )
   await user.click(screen.getByRole("button", { name: "移除" }))
   await waitFor(() =>
@@ -376,4 +492,417 @@ it("rejecting an incoming voice call never joins media", async () => {
   )
   expect(writes.some((w) => w.path.endsWith("/join"))).toBe(false)
   expect(media.camera).not.toHaveBeenCalled()
+})
+
+async function openMeetingPicker(
+  user: ReturnType<typeof userEvent.setup>,
+  label: string
+) {
+  await user.click(await screen.findByRole("button", { name: "更多操作" }))
+  await user.click(await screen.findByRole("menuitem", { name: "发起会议" }))
+  await user.keyboard("{ArrowRight}")
+  await user.keyboard(label === "语音会议" ? "{Home}{Enter}" : "{End}{Enter}")
+  return screen.findByRole("dialog", { name: `发起${label}` })
+}
+
+async function chooseTarget(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string
+) {
+  await user.click(screen.getByRole("combobox", { name: "搜索群聊或用户" }))
+  await user.click(await screen.findByRole("option", { name }))
+}
+
+it.each([
+  ["语音会议", "audio"],
+  ["视频会议", "video"],
+] as const)(
+  "selects a group from the searchable dropdown for %s",
+  async (label, mode) => {
+    const user = userEvent.setup()
+    const writes = mount(session({ status: "ended", allowed_actions: [] }))
+    await openMeetingPicker(user, label)
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument()
+    expect(writes).toEqual([])
+    await chooseTarget(user, "其他群聊 群聊")
+    expect(
+      screen.getByRole("option", { name: "其他群聊 群聊" })
+    ).toHaveAttribute("aria-selected", "true")
+    await user.click(screen.getByRole("button", { name: "发起会议" }))
+    await waitFor(() =>
+      expect(
+        writes.some(
+          (write) =>
+            write.path === "/rtc/sessions" &&
+            write.body?.conversation_id === "other-group" &&
+            write.body?.media_mode === mode
+        )
+      ).toBe(true)
+    )
+  }
+)
+
+it("selects a user for a one-to-one call", async () => {
+  const user = userEvent.setup()
+  const targets = {
+    loadPage: vi.fn(async (query: RTCMeetingPageQuery) =>
+      pageFor(query, [
+        { id: "me", name: "自己" },
+        { id: "bob", name: "Bob" },
+      ])
+    ),
+    openUser: vi.fn(async () => ({ id: "bob-direct" })),
+  }
+  const writes = mount(
+    session({ status: "ended", allowed_actions: [] }),
+    targets
+  )
+  await openMeetingPicker(user, "视频会议")
+  await user.click(screen.getByRole("combobox", { name: "搜索群聊或用户" }))
+  await user.click(screen.getByRole("tab", { name: "用户" }))
+  await chooseTarget(user, "Bob 用户")
+  expect(
+    screen.queryByRole("option", { name: "自己 用户" })
+  ).not.toBeInTheDocument()
+  expect(targets.openUser).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("button", { name: "发起会议" }))
+  await waitFor(() =>
+    expect(
+      writes.some(
+        (write) =>
+          write.path === "/rtc/sessions" &&
+          write.body?.conversation_id === "bob-direct" &&
+          write.body?.media_mode === "video"
+      )
+    ).toBe(true)
+  )
+  expect(targets.openUser).toHaveBeenCalledWith("bob")
+})
+
+it("sends one shared meeting to the selected group and user destinations", async () => {
+  const user = userEvent.setup()
+  const targets = {
+    loadPage: vi.fn(async (query: RTCMeetingPageQuery) =>
+      pageFor(query, [
+        { id: "bob", name: "Bob" },
+        { id: "dave", name: "Dave" },
+      ])
+    ),
+    openUser: vi.fn(async (id: string) => ({ id: `direct-${id}` })),
+  }
+  const writes = mount(
+    session({ status: "ended", allowed_actions: [] }),
+    targets
+  )
+  await openMeetingPicker(user, "语音会议")
+  await chooseTarget(user, "当前群聊 群聊")
+  await chooseTarget(user, "其他群聊 群聊")
+  await user.click(screen.getByRole("combobox", { name: "搜索群聊或用户" }))
+  await user.click(screen.getByRole("tab", { name: "用户" }))
+  await chooseTarget(user, "Bob 用户")
+  await user.type(screen.getByRole("combobox"), "Dave")
+  expect(
+    screen.queryByRole("option", { name: "当前群聊 群聊" })
+  ).not.toBeInTheDocument()
+  await user.click(await screen.findByRole("option", { name: "Dave 用户" }))
+  expect(
+    screen.getByRole("button", { name: "移除当前群聊" })
+  ).toBeInTheDocument()
+  expect(screen.getByRole("button", { name: "移除Bob" })).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "发起会议" }))
+  await waitFor(() =>
+    expect(writes.find((w) => w.path === "/rtc/sessions")?.body).toMatchObject({
+      media_mode: "audio",
+      targets: [
+        { type: "group", id: "group", conversation_id: "group" },
+        { type: "group", id: "other-group", conversation_id: "other-group" },
+        { type: "user", id: "bob", conversation_id: "direct-bob" },
+        { type: "user", id: "dave", conversation_id: "direct-dave" },
+      ],
+    })
+  )
+  expect(targets.openUser.mock.calls).toEqual([["bob"], ["dave"]])
+})
+
+it("invites groups and users through the same classified multi-select picker", async () => {
+  const user = userEvent.setup()
+  const targets = {
+    loadPage: vi.fn(async (query: RTCMeetingPageQuery) =>
+      pageFor(query, [{ id: "dave", name: "Dave" }])
+    ),
+    openUser: vi.fn(async (id: string) => ({ id: `direct-${id}` })),
+  }
+  const writes = mount(session(), targets)
+  await user.click(await screen.findByRole("button", { name: "加入视频会议" }))
+  await user.click(screen.getByRole("button", { name: "邀请参会" }))
+  await screen.findByRole("dialog", { name: "邀请参会" })
+  await chooseTarget(user, "其他群聊 群聊")
+  await user.click(screen.getByRole("tab", { name: "用户" }))
+  await user.click(await screen.findByRole("option", { name: "Dave 用户" }))
+  expect(
+    within(screen.getByRole("region", { name: "已选群聊" })).getByText(
+      "其他群聊"
+    )
+  ).toBeInTheDocument()
+  expect(
+    within(screen.getByRole("region", { name: "已选用户" })).getByText("Dave")
+  ).toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "发送邀请" }))
+  await waitFor(() =>
+    expect(writes.find((w) => w.path.endsWith("/invitations"))?.body).toEqual({
+      targets: [
+        { type: "group", id: "other-group", conversation_id: "other-group" },
+        { type: "user", id: "dave", conversation_id: "direct-dave" },
+      ],
+    })
+  )
+  expect(writes.some((w) => w.path === "/rtc/sessions")).toBe(false)
+})
+
+it("shows names and profile images in audio meetings", async () => {
+  const user = userEvent.setup()
+  mount(
+    session({
+      media_mode: "audio",
+      members: [
+        { user_id: "me", name: "Alice", avatar: "/alice.png" },
+        { user_id: "bob", name: "Bob", avatar: "/bob.png" },
+      ],
+    })
+  )
+  await user.click(await screen.findByRole("button", { name: "加入语音会议" }))
+  const roster = screen.getByRole("region", { name: "参会成员" })
+  expect(
+    within(roster).getByRole("article", { name: "Alice" })
+  ).toBeInTheDocument()
+  expect(
+    within(roster).getByRole("article", { name: "Bob" })
+  ).toBeInTheDocument()
+  expect(
+    within(roster).getByRole("img", { name: "Bob的头像" }).querySelector("img")
+  ).toHaveAttribute("src", "/bob.png")
+})
+
+it("switches between a video track and the participant's profile when the camera is muted", async () => {
+  const publication = {
+    source: "camera",
+    isMuted: true,
+    track: { attach: vi.fn(), detach: vi.fn() },
+  }
+  const peer = {
+    identity: "peer",
+    name: "Bob",
+    isSpeaking: false,
+    videoTrackPublications: new Map([["camera", publication]]),
+    getTrackPublication: () => publication,
+  } as unknown as Participant
+  media.room = {
+    localParticipant: peer,
+    remoteParticipants: new Map(),
+  } as unknown as Room
+  const user = userEvent.setup()
+  mount(
+    session({
+      members: [{ user_id: "bob", name: "Bob", avatar: "/bob.png" }],
+      connections: [
+        {
+          id: "c",
+          identity: "peer",
+          user_id: "bob",
+          generation: 1,
+          status: "connected",
+          connection_phase: "connected",
+          phase_deadline: null,
+          recovery_deadline: null,
+        },
+      ],
+    })
+  )
+  await user.click(await screen.findByRole("button", { name: "加入视频会议" }))
+  expect(screen.getByRole("img", { name: "Bob的头像" })).toBeInTheDocument()
+  publication.isMuted = false
+  await user.click(screen.getByRole("button", { name: "发言人视图" }))
+  await waitFor(() => expect(publication.track.attach).toHaveBeenCalled())
+  expect(
+    screen.queryByRole("img", { name: "Bob的头像" })
+  ).not.toBeInTheDocument()
+  publication.isMuted = true
+  await user.click(screen.getByRole("button", { name: "宫格视图" }))
+  expect(screen.getByRole("img", { name: "Bob的头像" })).toBeInTheDocument()
+  expect(publication.track.detach).toHaveBeenCalled()
+})
+
+it("supports removing a selected target and canceling without creating a meeting", async () => {
+  const user = userEvent.setup()
+  const writes = mount(session({ status: "ended", allowed_actions: [] }))
+  await openMeetingPicker(user, "语音会议")
+  await chooseTarget(user, "当前群聊 群聊")
+  await user.click(screen.getByRole("button", { name: "移除当前群聊" }))
+  expect(screen.getByRole("button", { name: "发起会议" })).toBeDisabled()
+  await user.click(screen.getByRole("button", { name: "取消" }))
+  expect(
+    screen.queryByRole("dialog", { name: "发起语音会议" })
+  ).not.toBeInTheDocument()
+  expect(writes).toEqual([])
+})
+
+it("joins an existing group meeting after confirming its target", async () => {
+  const user = userEvent.setup()
+  const writes = mount(session())
+  await openMeetingPicker(user, "视频会议")
+  await chooseTarget(user, "当前群聊 群聊")
+  await user.click(screen.getByRole("button", { name: "加入会议" }))
+  expect(
+    await screen.findByRole("dialog", { name: "通话" })
+  ).toBeInTheDocument()
+  expect(writes.some((write) => write.path === "/rtc/sessions")).toBe(false)
+})
+
+it("joins a shared meeting from another selected group destination", async () => {
+  const user = userEvent.setup()
+  const writes = mount(
+    session({
+      conversation_id: "primary-group",
+      conversation_ids: ["primary-group", "other-group"],
+      targeted: true,
+    })
+  )
+  await openMeetingPicker(user, "视频会议")
+  await chooseTarget(user, "其他群聊 群聊")
+  await user.click(screen.getByRole("button", { name: "加入会议" }))
+  expect(
+    await screen.findByRole("dialog", { name: "通话" })
+  ).toBeInTheDocument()
+  expect(writes.some((write) => write.path === "/rtc/sessions")).toBe(false)
+})
+
+it("keeps selection open if a user's conversation cannot be opened", async () => {
+  const user = userEvent.setup()
+  const targets = {
+    loadPage: async (query: RTCMeetingPageQuery) =>
+      pageFor(query, [{ id: "bob", name: "Bob" }]),
+    openUser: vi.fn(async () => {
+      throw new Error("无法联系该用户")
+    }),
+  }
+  const writes = mount(
+    session({ status: "ended", allowed_actions: [] }),
+    targets
+  )
+  await openMeetingPicker(user, "语音会议")
+  await user.click(screen.getByRole("combobox", { name: "搜索群聊或用户" }))
+  await user.click(screen.getByRole("tab", { name: "用户" }))
+  await chooseTarget(user, "Bob 用户")
+  await user.click(screen.getByRole("button", { name: "发起会议" }))
+  await within(screen.getByRole("dialog", { name: "发起语音会议" })).findByText(
+    "无法联系该用户"
+  )
+  expect(
+    screen.getByRole("dialog", { name: "发起语音会议" })
+  ).toBeInTheDocument()
+  expect(writes).toEqual([])
+})
+
+it("requires a matching type for an existing group meeting", async () => {
+  const user = userEvent.setup()
+  mount(session())
+  await openMeetingPicker(user, "语音会议")
+  await chooseTarget(user, "当前群聊 群聊")
+  expect(screen.getByRole("button", { name: "加入会议" })).toBeDisabled()
+  expect(screen.getByText(/该群已有视频会议/)).toBeInTheDocument()
+})
+
+it("one-to-one audio calls show the peer and hangup without meeting management", async () => {
+  const user = userEvent.setup()
+  const writes = mount(
+    session({
+      kind: "call",
+      media_mode: "audio",
+      status: "active",
+      allowed_actions: ["join", "leave", "end", "manage"],
+    })
+  )
+  await user.click(await screen.findByRole("button", { name: "语音通话" }))
+  await screen.findByRole("button", { name: "切换麦克风" })
+  expect(screen.getByRole("heading", { name: "Bob" })).toBeInTheDocument()
+  expect(
+    screen.queryByRole("button", { name: "锁定会议" })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "举手" })).not.toBeInTheDocument()
+  expect(screen.queryByText(/主持人/)).not.toBeInTheDocument()
+  await user.click(screen.getByRole("button", { name: "挂断" }))
+  await waitFor(() =>
+    expect(writes.some((w) => w.path.endsWith("/end"))).toBe(true)
+  )
+})
+
+it("fetches groups and users separately and automatically requests the next page near the bottom", async () => {
+  const user = userEvent.setup()
+  const targets = {
+    loadPage: vi.fn(async (query: RTCMeetingPageQuery) => ({
+      items: Array.from({ length: 20 }, (_, i) => ({
+        id: `${query.kind}-${query.offset + i}`,
+        name: `${query.kind} ${query.offset + i}`,
+        type: query.kind,
+      })),
+      next_offset: query.offset === 0 ? 20 : null,
+    })),
+    openUser: async () => ({ id: "direct" }),
+  }
+  mount(session({ status: "ended", allowed_actions: [] }), targets)
+  await openMeetingPicker(user, "语音会议")
+  expect(targets.loadPage).not.toHaveBeenCalled()
+  await user.click(screen.getByRole("combobox"))
+  await screen.findByRole("option", { name: "group 0 群聊" })
+  expect(targets.loadPage).toHaveBeenCalledTimes(1)
+  expect(screen.getAllByRole("option")).toHaveLength(20)
+  await user.click(screen.getByRole("option", { name: "group 0 群聊" }))
+  const list = screen.getByRole("listbox", { name: "群聊列表" })
+  Object.defineProperties(list, {
+    scrollHeight: { value: 800, configurable: true },
+    clientHeight: { value: 224, configurable: true },
+    scrollTop: { value: 530, writable: true, configurable: true },
+  })
+  fireEvent.scroll(list)
+  await screen.findByRole("option", { name: "group 20 群聊" })
+  expect(targets.loadPage).toHaveBeenLastCalledWith({
+    kind: "group",
+    keyword: "",
+    offset: 20,
+    limit: 20,
+  })
+  await user.click(screen.getByRole("tab", { name: "用户" }))
+  await screen.findByRole("option", { name: "user 0 用户" })
+  expect(
+    screen.queryByRole("option", { name: "group 0 群聊" })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "移除group 0" })
+  ).toBeInTheDocument()
+  expect(screen.getByRole("listbox", { name: "用户列表" })).toBeInTheDocument()
+  expect(targets.loadPage).toHaveBeenLastCalledWith({
+    kind: "user",
+    keyword: "",
+    offset: 0,
+    limit: 20,
+  })
+  await user.click(screen.getByRole("option", { name: "user 0 用户" }))
+  expect(screen.getByRole("button", { name: "移除user 0" })).toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "移除group 0" })
+  ).toBeInTheDocument()
+  const groups = screen.getByRole("region", { name: "已选群聊" })
+  const users = screen.getByRole("region", { name: "已选用户" })
+  expect(
+    within(groups).getByRole("button", { name: "移除group 0" })
+  ).toBeInTheDocument()
+  expect(
+    within(groups).queryByRole("button", { name: "移除user 0" })
+  ).not.toBeInTheDocument()
+  expect(
+    within(users).getByRole("button", { name: "移除user 0" })
+  ).toBeInTheDocument()
+  expect(
+    within(users).queryByRole("button", { name: "移除group 0" })
+  ).not.toBeInTheDocument()
 })

@@ -24,6 +24,11 @@ const CallButtons =
     ? (await import("../../../desktop/src/renderer/features/rtc/rtc-provider"))
         .RTCButtons
     : RTCButtons
+const CallSettingsButton =
+  params.get("client") === "desktop"
+    ? (await import("../../../desktop/src/renderer/features/rtc/rtc-provider"))
+        .RTCSettingsButton
+    : RTCSettingsButton
 const data = await fetch(
   `/__rtc-test/bootstrap?user=${params.get("user") ?? "alice"}`
 ).then((r) => r.json())
@@ -78,6 +83,6 @@ createRoot(document.getElementById("root")!).render(
       <h2>群聊</h2>
       <CallButtons conversationId={data.groupId} type="group" />
     </section>
-    <RTCSettingsButton />
+    <CallSettingsButton />
   </CallProvider>
 )

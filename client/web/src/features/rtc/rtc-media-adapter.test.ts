@@ -21,7 +21,10 @@ const sdk = vi.hoisted(() => ({
 }))
 function mockLiveKit() {
   return {
-    Track: { Kind: { Audio: "audio" }, Source: { ScreenShare: "screen" } },
+    Track: {
+      Kind: { Audio: "audio" },
+      Source: { Camera: "camera", ScreenShare: "screen" },
+    },
     RoomEvent: {
       TrackPublished: "published",
       TrackSubscribed: "subscribed",
@@ -40,6 +43,10 @@ function mockLiveKit() {
       localParticipant = {
         isScreenShareEnabled: false,
         getTrackPublication: () => undefined,
+        setCameraEnabled: vi.fn(async (enabled: boolean, options: unknown) => {
+          void enabled
+          void options
+        }),
         setScreenShareEnabled: vi.fn(async (enabled: boolean) => {
           this.localParticipant.isScreenShareEnabled = enabled
           this.emit(enabled ? "local-published" : "local-unpublished")
@@ -117,6 +124,79 @@ afterEach(() => {
   sdk.plans = []
   document.body.innerHTML = ""
 })
+
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s keeps a visible popup video active when its opener is hidden",
+  async (_platform, Adapter) => {
+    const actual =
+      await vi.importActual<typeof import("livekit-client")>("livekit-client")
+    class PopupVideoTrack extends actual.RemoteVideoTrack {
+      listenToOpener() {
+        this.addAppVisibilityListener()
+      }
+      stopListeningToOpener() {
+        this.removeAppVisibilityListener()
+      }
+    }
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const option = sdk.rooms[0].options.adaptiveStream
+    const settings = option === true ? {} : option || undefined
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible")
+    vi.useFakeTimers()
+    const track = new PopupVideoTrack(
+      { id: "popup-camera", enabled: true } as MediaStreamTrack,
+      "TR_popup",
+      {} as RTCRtpReceiver,
+      settings
+    )
+    const popup = document.implementation.createHTMLDocument("meeting")
+    const elementInfo = {
+      element: popup.createElement("video"),
+      width: () => 640,
+      height: () => 360,
+      visible: true,
+      pictureInPicture: false,
+      visibilityChangedAt: 0,
+      observe: vi.fn(),
+      stopObserving: vi.fn(),
+      handleVisibilityChanged: undefined as (() => void) | undefined,
+    }
+    const changed = vi.fn()
+    track.on(actual.TrackEvent.VisibilityChanged, changed)
+    try {
+      expect(track.isAdaptiveStream).toBe(true)
+      track.listenToOpener()
+      track.observeElementInfo(elementInfo)
+      expect(changed).toHaveBeenLastCalledWith(true, track)
+      changed.mockClear()
+      visibility.mockReturnValue("hidden")
+      document.dispatchEvent(new Event("visibilitychange"))
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(changed).not.toHaveBeenCalledWith(false, track)
+      // Per-element visibility still pauses a hidden popup tile.
+      elementInfo.visible = false
+      elementInfo.handleVisibilityChanged?.()
+      expect(changed).toHaveBeenLastCalledWith(false, track)
+      elementInfo.visible = true
+      elementInfo.handleVisibilityChanged?.()
+      expect(changed).toHaveBeenLastCalledWith(true, track)
+    } finally {
+      track.stopObservingElementInfo(elementInfo)
+      track.stopListeningToOpener()
+      track.removeAllListeners()
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      visibility.mockRestore()
+      await media.disconnect()
+    }
+  }
+)
 
 it("maps initial 503 to a retry and cleans the failed Room without a final-disconnect callback", async () => {
   const media = new BrowserRTCMedia()
@@ -216,6 +296,71 @@ for (const [platform, Media] of [
   ["web", BrowserRTCMedia],
   ["desktop", DesktopRTCMedia],
 ] as const) {
+  it(`${platform}: quality choices update live capture, survive reconnect, and do not enable a muted camera`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const track = {
+      isMuted: false,
+      restartTrack: vi.fn(async () => {}),
+      stop: vi.fn(),
+    }
+    vi.spyOn(room.localParticipant, "getTrackPublication").mockReturnValue({
+      videoTrack: track,
+    } as never)
+    await media.setVideoQuality("720p")
+    expect(track.restartTrack).toHaveBeenLastCalledWith({
+      resolution: { width: 1280, height: 720, frameRate: 30 },
+    })
+    expect(media.videoQuality).toBe("720p")
+    track.isMuted = true
+    await media.setVideoQuality("1080p")
+    expect(track.restartTrack).toHaveBeenCalledTimes(1)
+    expect(room.localParticipant.setCameraEnabled).not.toHaveBeenCalled()
+    await media.camera(true)
+    expect(track.restartTrack).toHaveBeenLastCalledWith({
+      resolution: { width: 1920, height: 1080, frameRate: 30 },
+    })
+    await media.connect(result(), vi.fn())
+    expect(sdk.rooms[1].options.videoCaptureDefaults?.resolution).toEqual({
+      width: 1920,
+      height: 1080,
+      frameRate: 30,
+    })
+    await media.disconnect()
+  })
+  it(`${platform}: quality failure keeps the last choice and cleanup stops a late capture`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const track = {
+      isMuted: false,
+      restartTrack: vi.fn(async () => {}),
+      stop: vi.fn(),
+    }
+    vi.spyOn(room.localParticipant, "getTrackPublication").mockReturnValue({
+      videoTrack: track,
+    } as never)
+    track.restartTrack.mockRejectedValueOnce(new Error("device unavailable"))
+    await media.setVideoQuality("1080p")
+    expect(media.videoQuality).toBe("360p")
+    expect(media.videoQualityError).toContain("无法切换")
+    let finish!: () => void
+    track.restartTrack.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve
+        })
+    )
+    const pending = media.setVideoQuality("720p")
+    expect(media.isChangingVideoQuality()).toBe(true)
+    await media.disconnect()
+    finish()
+    await pending
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(media.videoQuality).toBe("360p")
+    expect(media.isChangingVideoQuality()).toBe(false)
+  })
   it(`${platform}: local screen lifecycle updates the controller and next click opens capture`, async () => {
     const media = new Media()
     const selected = {

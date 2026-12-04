@@ -25,7 +25,42 @@ func recordMessage(tx *gorm.DB, v store.RTCSession) error {
 	if purpose == "" {
 		return nil
 	}
-	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte("magicchat:rtc:"+v.ID+":"+purpose)).String()
+	if !v.Targeted {
+		if err := recordMessageAt(tx, v, purpose, v.ConversationID); err != nil {
+			return err
+		}
+		if !v.HasTargets {
+			return nil
+		}
+	}
+	var targets []store.RTCTarget
+	if err := tx.Where("session_id=?", v.ID).Order("conversation_id").Find(&targets).Error; err != nil {
+		return err
+	}
+	for _, target := range targets {
+		if target.InviterID == "" {
+			target.InviterID = v.CreatedBy
+		}
+		var count int64
+		if err := tx.Model(&store.Conversation{}).Where("id=? AND status='active'", target.ConversationID).
+			Where("EXISTS (SELECT 1 FROM conversation_members cm WHERE cm.conversation_id=conversations.id AND cm.member_type='user' AND cm.member_id=? AND cm.left_at IS NULL)", target.InviterID).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			continue
+		}
+		if err := recordMessageAt(tx, v, purpose, target.ConversationID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func recordMessageAt(tx *gorm.DB, v store.RTCSession, purpose, conversationID string) error {
+	key := "magicchat:rtc:" + v.ID + ":" + purpose
+	if v.Targeted || conversationID != v.ConversationID {
+		key += ":" + conversationID
+	}
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(key)).String()
 	var n int64
 	if e := tx.Model(&store.Message{}).Where("id = ?", id).Count(&n).Error; e != nil {
 		return e
@@ -34,7 +69,7 @@ func recordMessage(tx *gorm.DB, v store.RTCSession) error {
 		return nil
 	}
 	var conversation store.Conversation
-	if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&conversation, "id = ?", v.ConversationID).Error; e != nil {
+	if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&conversation, "id = ?", conversationID).Error; e != nil {
 		return e
 	}
 	var creator store.User
@@ -51,6 +86,9 @@ func recordMessage(tx *gorm.DB, v store.RTCSession) error {
 	kind := "语音会议"
 	if v.Kind == "call" {
 		kind = "语音通话"
+		if v.MediaMode == "video" {
+			kind = "视频通话"
+		}
 	} else if v.MediaMode == "video" {
 		kind = "视频会议"
 	}

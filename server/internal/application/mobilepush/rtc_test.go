@@ -54,7 +54,7 @@ func rtcPushFixture(t *testing.T) (*Service, store.RTCNotification, *fakeGateway
 	}
 
 	if db.Dialector.Name() != "postgres" {
-		if err := db.AutoMigrate(&store.RTCSession{}, &store.RTCInvitation{}, &store.RTCParticipant{}, &store.RTCUserLease{}, &store.RTCPreference{}, &store.RTCDevicePreference{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}); err != nil {
+		if err := db.AutoMigrate(&store.RTCTarget{}, &store.RTCSession{}, &store.RTCInvitation{}, &store.RTCParticipant{}, &store.RTCUserLease{}, &store.RTCPreference{}, &store.RTCDevicePreference{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,6 +102,40 @@ func TestRTCNotificationDispatchImmediateAndIdempotent(t *testing.T) {
 	}
 	if _, err = s.ResolveRoute(t.Context(), uuid.NewString(), notification.RouteToken); ErrorCodeOf(err) != "route_not_found" {
 		t.Fatal("cross-account route authorized", err)
+	}
+}
+
+func TestSharedMeetingPushResolvesTheSelectedUsersOwnConversation(t *testing.T) {
+	s, n, gateway := rtcPushFixture(t)
+	var session store.RTCSession
+	if err := s.db.First(&session, "id=?", n.SessionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	conversationID := session.ConversationID
+	if err := s.db.Model(&session).Updates(map[string]any{"targeted": true, "kind": "meeting", "status": "open", "conversation_id": nil}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Create(&store.RTCTarget{SessionID: session.ID, Type: "user", ID: n.UserID, ConversationID: conversationID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DispatchRTCBatch(t.Context(), 10); err != nil {
+		t.Fatal(err)
+	}
+	if len(gateway.calls) != 1 {
+		t.Fatalf("deliveries=%d", len(gateway.calls))
+	}
+	route, err := s.ResolveRoute(t.Context(), n.UserID, gateway.calls[0].Notification.RouteToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if route.ConversationID != conversationID || route.RTCSessionID != session.ID {
+		t.Fatalf("route=%+v", route)
+	}
+	if err = s.db.Model(&store.ConversationMember{}).Where("conversation_id=? AND member_id=?", conversationID, n.UserID).Update("left_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ResolveRoute(t.Context(), n.UserID, gateway.calls[0].Notification.RouteToken); ErrorCodeOf(err) != "route_not_found" {
+		t.Fatalf("removed member route error=%v", err)
 	}
 }
 

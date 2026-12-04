@@ -234,8 +234,8 @@ export function LoginPage({
           }
           onNotificationHandled={() => setNotificationTarget(null)}
         />
-        </DesktopRTC>
         {traySettingsDialog}
+        </DesktopRTC>
         {quitConfirmDialog}
       </>
     )

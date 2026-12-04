@@ -5,6 +5,8 @@ import "time"
 // RTC records deliberately have no cascading associations: unfinished cleanup must
 // survive account and conversation changes.
 type RTCSession struct {
+	HasTargets     bool       `gorm:"not null;default:false" json:"-"`
+	Targeted       bool       `gorm:"not null;default:false" json:"targeted"`
 	ID             string     `gorm:"type:uuid;primaryKey" json:"id"`
 	ConversationID string     `gorm:"type:uuid;index" json:"conversation_id"`
 	Kind           string     `json:"kind"`
@@ -18,6 +20,15 @@ type RTCSession struct {
 	EndedAt        *time.Time `json:"ended_at"`
 	Deadline       *time.Time `json:"deadline"`
 	EndReason      string     `json:"end_reason"`
+}
+
+// RTCTarget records an existing notification destination for a shared meeting.
+type RTCTarget struct {
+	InviterID      string `gorm:"type:uuid;default:null" json:"-"`
+	SessionID      string `gorm:"type:uuid;primaryKey" json:"-"`
+	Type           string `gorm:"primaryKey" json:"type"`
+	ID             string `gorm:"type:uuid;primaryKey" json:"id"`
+	ConversationID string `gorm:"type:uuid;index" json:"conversation_id"`
 }
 type RTCRoom struct {
 	LastReconciledAt   *time.Time `json:"-"`

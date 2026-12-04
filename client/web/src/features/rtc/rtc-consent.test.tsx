@@ -2,11 +2,30 @@ import { act, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { describe, expect, it, vi } from "vitest"
 import type { RTCSession, RTCTransport } from "../../../../shared/rtc"
-import { RTCButtons, RTCProvider, RTCSettingsButton } from "./rtc-provider"
+import {
+  RTCButtons,
+  RTCProvider,
+  RTCNotificationSettings,
+} from "./rtc-provider"
 
 const media = vi.hoisted(() => ({ microphone: vi.fn(), disconnect: vi.fn() }))
-vi.mock("./browser-media", () => ({
+vi.mock("../../../../shared/rtc-window", () => ({
+  RTCWindowHost: class {
+    root = document.body
+    onClose = () => {}
+    subscribe = () => () => {}
+    getSnapshot = () => 0
+    open = () => true
+    close = () => {}
+    setTitle = () => {}
+  },
+}))
+vi.mock("./browser-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./browser-media")>()),
   BrowserRTCMedia: class {
+    videoQuality = "360p"
+    isChangingVideoQuality = () => false
+    setVideoQuality = async () => {}
     room = null
     subscribe = () => () => {}
     getSnapshot = () => 0
@@ -223,12 +242,11 @@ it("saving the device ring toggle dismisses the incoming alert without changing 
   }
   const mounted = render(
     <RTCProvider request={request} userId="me">
-      <RTCSettingsButton />
+      <RTCNotificationSettings />
     </RTCProvider>
   )
   try {
     await screen.findByText("语音来电")
-    await user.click(await screen.findByRole("button", { name: "来电设置" }))
     await user.click(
       await screen.findByRole("checkbox", { name: "在此设备提示来电" })
     )

@@ -9,7 +9,18 @@ import {
 import { Room, RoomEvent, Track, type RemoteTrack } from "livekit-client"
 import type { RTCJoinResult, RTCMediaPort } from "./rtc"
 
+export const RTC_VIDEO_QUALITIES = {
+  "360p": { width: 640, height: 360, frameRate: 30 },
+  "720p": { width: 1280, height: 720, frameRate: 30 },
+  "1080p": { width: 1920, height: 1080, frameRate: 30 },
+} as const
+export type RTCVideoQuality = keyof typeof RTC_VIDEO_QUALITIES
+
 export class BrowserRTCMedia implements RTCMediaPort {
+  videoQuality: RTCVideoQuality = "360p"
+  private changingVideoQuality = false
+  private cameraQuality: RTCVideoQuality | null = null
+  videoQualityError = ""
   private disconnecting: Promise<void> | undefined
   private connectionGeneration = 0
   private visibleVideos: string[] = []
@@ -56,14 +67,19 @@ export class BrowserRTCMedia implements RTCMediaPort {
     const room = new Room({
       publishDefaults: { videoCodec: "h264", backupCodec: false },
       reconnectPolicy: rtcSDKReconnectPolicy,
-      adaptiveStream: true,
+      // Media lives in the opener, while visible video can live in its popup.
+      // Keep element-based adaptation without pausing on opener visibility.
+      adaptiveStream: { pauseVideoInBackground: false },
       dynacast: true,
       stopLocalTrackOnUnpublish: true,
-      videoCaptureDefaults: { resolution: { width: 640, height: 360 } },
+      videoCaptureDefaults: {
+        resolution: RTC_VIDEO_QUALITIES[this.videoQuality],
+      },
     })
     this.screenPolicy = new RTCScreenAudio()
     this.subscriptionsReady = false
     this.room = room
+    this.cameraQuality = null
 
     this.root = document.createElement("div")
     this.root.dataset.rtcAudio = "true"
@@ -176,9 +192,59 @@ export class BrowserRTCMedia implements RTCMediaPort {
     this.changed()
   }
   async camera(enabled: boolean) {
-    if (!this.room) return
-    await this.room.localParticipant.setCameraEnabled(enabled)
+    const room = this.room
+    if (!room) return
+    const existing = room.localParticipant.getTrackPublication(
+      Track.Source.Camera,
+    )?.videoTrack
+    await room.localParticipant.setCameraEnabled(enabled, {
+      resolution: RTC_VIDEO_QUALITIES[this.videoQuality],
+    })
+    if (this.room !== room) {
+      existing?.stop()
+      return
+    }
+    // LiveKit reuses muted publications and ignores capture options on unmute.
+    if (enabled && existing && this.cameraQuality !== this.videoQuality)
+      await existing.restartTrack({
+        resolution: RTC_VIDEO_QUALITIES[this.videoQuality],
+      })
+    if (this.room !== room) {
+      existing?.stop()
+      return
+    }
+    if (enabled) this.cameraQuality = this.videoQuality
     this.changed()
+  }
+  isChangingVideoQuality() {
+    return this.changingVideoQuality
+  }
+  async setVideoQuality(quality: RTCVideoQuality) {
+    if (!(quality in RTC_VIDEO_QUALITIES) || this.changingVideoQuality) return
+    this.changingVideoQuality = true
+    this.videoQualityError = ""
+    this.changed()
+    const room = this.room
+    const track = room?.localParticipant.getTrackPublication(
+      Track.Source.Camera,
+    )?.videoTrack
+    try {
+      // Changing the preference with the camera off must never start capture.
+      if (track && !track.isMuted)
+        await track.restartTrack({ resolution: RTC_VIDEO_QUALITIES[quality] })
+      if (this.room === room) {
+        this.videoQuality = quality
+        if (track && !track.isMuted) this.cameraQuality = quality
+      }
+    } catch {
+      if (this.room === room)
+        this.videoQualityError = "无法切换摄像头清晰度，请重试"
+    } finally {
+      // Capture may finish after leave/account switch disconnected the old Room.
+      if (this.room !== room) track?.stop()
+      this.changingVideoQuality = false
+      this.changed()
+    }
   }
   private screenPort() {
     const room = this.room

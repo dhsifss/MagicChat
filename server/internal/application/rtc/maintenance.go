@@ -200,7 +200,7 @@ func (s *Service) Maintain(ctx context.Context, now time.Time) error {
 			if err := tx.Where("notification_id IN (SELECT id FROM rtc_notifications WHERE session_id = ?)", session.ID).Delete(&store.RTCNotificationDelivery{}).Error; err != nil {
 				return err
 			}
-			for _, model := range []any{&store.RTCNotification{}, &store.RTCOutbox{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCParticipant{}, &store.RTCRoom{}} {
+			for _, model := range []any{&store.RTCNotification{}, &store.RTCTarget{}, &store.RTCOutbox{}, &store.RTCConnection{}, &store.RTCInvitation{}, &store.RTCParticipant{}, &store.RTCRoom{}} {
 				if err := tx.Where("session_id = ?", session.ID).Delete(model).Error; err != nil {
 					return err
 				}

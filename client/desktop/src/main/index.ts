@@ -4,6 +4,7 @@ import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 import { DesktopRTCSystem } from "./rtc-system"
 import { bindRTCSystemLifecycle } from "./rtc-system-lifecycle"
 import { createRTCIncomingWindow } from "./rtc-incoming-window"
+import { configureRTCMeetingWindows } from "./rtc-meeting-window"
 import { RTC_SYSTEM_CHANNELS, type DesktopRTCSystemState } from "../shared/rtc-system"
 import { lstat, readFile, readdir, stat } from "node:fs/promises"
 import path from "node:path"
@@ -200,7 +201,7 @@ function createWindow() {
   }
   window.on("maximize", sendMaximizedState)
   window.on("unmaximize", sendMaximizedState)
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+  configureRTCMeetingWindows(window, path.join(__dirname, "../preload/rtcMeeting.cjs"))
   window.webContents.on("will-navigate", (event) => event.preventDefault())
 
   const developmentUrl = process.env.ELECTRON_RENDERER_URL

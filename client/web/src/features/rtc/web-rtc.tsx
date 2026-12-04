@@ -1,3 +1,7 @@
+import type {
+  RTCMeetingPageQuery,
+  RTCMeetingTargetPage,
+} from "../../../../shared/rtc-meeting-pages"
 import { useCallback, useEffect, useMemo, type ReactNode } from "react"
 import { useClientData } from "@/lib/client-data-context"
 import { useRealtime } from "@/lib/realtime-context"
@@ -43,6 +47,17 @@ export function WebRTC({ children }: { children: ReactNode }) {
     },
     [device, ringDevice]
   )
+  const openDirectConversation = data.openDirectConversation
+  const meetingTargets = useMemo(
+    () => ({
+      loadPage: (query: RTCMeetingPageQuery) =>
+        request<RTCMeetingTargetPage>(
+          `/rtc/targets?${new URLSearchParams({ kind: query.kind, keyword: query.keyword, offset: String(query.offset), limit: String(query.limit) })}`
+        ),
+      openUser: (id: string) => openDirectConversation(id),
+    }),
+    [openDirectConversation, request]
+  )
   useEffect(() => {
     const events = [
       "system.ready",
@@ -62,7 +77,11 @@ export function WebRTC({ children }: { children: ReactNode }) {
     return () => unsub.forEach((f) => f())
   }, [subscribeRealtimeEvent])
   return data.me?.id ? (
-    <RTCProvider request={request} userId={data.me.id}>
+    <RTCProvider
+      request={request}
+      userId={data.me.id}
+      meetingTargets={meetingTargets}
+    >
       {children}
     </RTCProvider>
   ) : (

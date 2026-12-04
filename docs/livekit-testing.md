@@ -137,15 +137,19 @@ go test ./internal/httpserver -run '^TestRTCBrowserFixture$' -count=1 -timeout=1
 RTC_TEST_TARGET='http://127.0.0.1:17490' pnpm exec vite --config tests/browser/vite.config.ts --port 17470 --strictPort
 # 终端 3，client/web 目录；需安装 agent-browser 及其 Chromium。
 node tests/browser/rtc-smoke.mjs
+# 使用同一真实媒体流程验证桌面 Provider；前一次流程结束后运行。
+RTC_BROWSER_CLIENT=desktop node tests/browser/rtc-smoke.mjs
 # 当前浏览器及系统具备屏幕捕获能力时，额外启用：
 RTC_BROWSER_SHARE=true node tests/browser/rtc-smoke.mjs
 # 结束测试夹具，停止 Vite 并删除本次临时目录。
 curl -X POST http://127.0.0.1:17490/__rtc-test/stop
 ```
 
-脚本创建两个独立浏览器会话，使用 Chromium 合成麦克风／摄像头，验证拒接、接听、实际远端音轨播放、挂断、语音会议、举手、开麦请求、锁会、音频限制、联席主持人、视频解码、布局切换和移除。管理动作遵守当前版本；其他客户端刚修改状态时先刷新快照，版本冲突后明确刷新重试。开启共享选项时还会调用真实 `getDisplayMedia`，需要系统允许捕获。合成设备不证明物理摄像头、扬声器、移动后台或桌面系统窗口可用。
+脚本创建两个独立浏览器会话，使用 Chromium 合成麦克风／摄像头，验证拒接、接听、实际远端音轨播放、挂断、语音会议、举手、开麦请求、锁会、普通成员的音频限制提示、联席主持人、视频解码、布局切换和移除。脚本先展开成员管理，并等待按钮可见且启用后操作。管理动作遵守当前版本；其他客户端刚修改状态时先刷新快照，版本冲突后明确刷新重试。开启共享选项时还会调用真实 `getDisplayMedia`，需要系统允许捕获。合成设备不证明物理摄像头、扬声器、移动后台或桌面系统窗口可用。
 
 Web 的 `rtc-actions.test.tsx` 通过 DOM 按钮覆盖视频／共享开关、会议管理、邀请、版本字段、结束和拒接，SDK 边界由 mock 控制；与上述真实浏览器回归互补。原生移动端和 Electron 的系统行为、弱网、平台权限、50 人语音／16 人视频及长时间负载仍按设计第 11 节在相应环境验收。
+
+独立会议窗口的展示夹具为 `client/web/tests/browser/rtc-window.html`，使用真实 Provider 和媒体适配器，无需业务服务或 SFU。使用上面的测试 Vite 配置启动后访问该页面，点击“加入视频会议”，检查新窗口的 360p／720p／1080p 选择、关闭和重新打开；添加 `?mode=audio` 检查语音会议，添加 `?client=desktop` 使用桌面 Provider。此夹具验证窗口与控件，实际采集和网络画质仍使用媒体联调入口验证。`rtc-window.test.ts` 覆盖弹窗拦截、主题同步和窗口清理，`rtc-media-adapter.test.ts` 覆盖摄像头参数切换、关闭摄像头时的偏好、失败和重连。端到端脚本自动在主窗口读取媒体状态、在独立会议窗口操作控件。启动测试 Vite 后可执行 `node tests/browser/rtc-window-smoke.mjs`，自动检查两种 Provider 的语音／视频独立窗口、清晰度选择和关闭后重开，以及一对一语音通话的精简界面与 Electron 380×480 窗口；使用隔离 Electron 夹具时，通过 `RTC_WINDOW_CDP=<调试端口>` 连接原生窗口执行同样场景。
 
 ## Electron 来电窗口与电源回归
 
@@ -320,3 +324,15 @@ xcodebuild -project Pods/Pods.xcodeproj -scheme MagicChatRTCSystem \
 移动推送和系统 UI 指标只针对通知与通话权限已授予、设备可联网且处于声明支持状态的真机；强制停止、禁止通知和系统限制单独记录可用性，不能纳入成功样本来证明后台唤起能力。系统取消在没有业务连接时按 30 秒振铃截止验收，不套用在线状态收敛时延。
 
 数据库、LiveKit 管理 API、准入服务或网络不可用时，单独执行故障场景并报告检测、隔离、降级及恢复耗时。故障注入时间、检测时间、连接恢复开始时间、连接代次及原绝对截止分别报告，不能通过晚建记录隐藏检测耗时；SDK 恢复升级完整重连时截止不增加，各成员恢复互不改变预算。健康时延目标不能作为网络分区下的媒体强制终止保证；权限撤销超过 5 秒即告警并冻结相关新激活，不得将告警阈值解释成已经停止媒体。
+
+群聊与用户混选由 `rtc-actions.test.tsx` 覆盖分类搜索下拉、多选移除、分栏展示、混选保留、滚动自动分页、单用户直呼和群聊／用户通知参数；`rtc-meeting-pages.test.ts` 验证并发滚动合并、旧搜索响应丢弃与失败重试；`rtc-meeting-targets.test.ts` 验证通知对象去重、用户人数上限与私聊入口解析失败。服务端 contact 的 `TestMeeting*` 验证候选与群成员的真实分页、通讯录范围和群权限，HTTP 的 `TestMeetingTargetRoutesPreservePagingAndRequireAccount` 验证分页参数透传、鉴权与禁止缓存。服务端 `TestMeetingCreateInitialInvitationsAreAtomicAndIdempotent` 和 `TestMeetingCreateRejectsUnauthorizedInitialInviteWithoutPartialSession` 验证同一场会议的初始邀请幂等、邀请配额和权限失败回滚。
+
+会议对象选择的大量数据夹具为 `client/web/tests/browser/rtc-picker.html`。使用测试 Vite 配置启动后，执行 `RTC_BROWSER_URL=http://127.0.0.1:17472 pnpm exec node tests/browser/rtc-picker-smoke.mjs`，验证两种 Provider 首批 20 条、滚动自动加载下一页、群聊和用户各选 45 项后分栏滚动及弹窗尺寸不变。此夹具不创建会话或发起邀请。
+
+共享会议由服务端 `TestTargetedMeeting*` 覆盖多个已有对话共用同一会议、各目标消息幂等、明确选择用户的邀请去重、跨群加入与退群撤权、群管理员权限隔离、忙线／免打扰单独跳过，以及伪造通知目标的事务回滚。
+
+`TestTargetedAudioMeetingSupportsMaximumInitialInvitationBatch` 验证默认限额下 33／49 人初始邀请、重试计费幂等和自定义较低限额的原子回滚。`TestExpandedMeetingReconcileHasBoundedQueries` 对群授权和私聊授权分别验证 2／50 人扩展会议、共享会议的巡检读取不超过 24 次；`TestExpandedMeetingBatchRechecksDirectGuestAuthority` 验证拉黑、好友移除、授权人失效、退群、登录过期和成员移除实时撤权，以及策略查询失败时保留有效连接。
+
+`TestMeetingSurvivesCreatorDisablementWithIndependentSuccessorGrants` 验证扩展会议和共享会议在原创建者停用前后交接主持权，保留接任者的群／用户授权、会议入口和媒体连接，并撤销失效授权。`TestInitialInvitationDeadlineStartsAtRoomReadiness` 模拟房间准备耗时，验证通话、群会议和共享会议的初始邀请在就绪后拥有完整 30 秒，通知使用相同截止，后续巡检及重试不续期。
+
+`rtc-roster-smoke.mjs` 使用会议窗口夹具验证两种 Provider 的语音成员名称和头像、关闭摄像头的视频占位、窗口内分类多选邀请、滚动分页和尺寸稳定；运行 `RTC_BROWSER_URL=http://127.0.0.1:17472 pnpm exec node tests/browser/rtc-roster-smoke.mjs`。通过 `RTC_WINDOW_CDP` 可连接隔离 Electron 夹具，额外断言语音会议 560×600、视频会议 960×720。`TestInviteDestinations*` 验证群会议和共享会议的追加通知入口、联席主持人从自己有权限的群聊／私聊邀请、消息与邀请幂等、头像字段和撤权。

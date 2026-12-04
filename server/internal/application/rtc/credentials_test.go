@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"app/internal/application/directmessagepolicy"
 	"app/internal/store"
 	"bytes"
 	"context"
@@ -8,9 +9,94 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestExpandedSnapshotSeparatesPresentationFromCanonicalConversation(t *testing.T) {
+	for _, targeted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "group", true: "shared"}[targeted], func(t *testing.T) {
+			s, _, actors, origin := setup(t, "group")
+			guest := actors[3]
+			must(t, s.db.Where("conversation_id=? AND member_id=?", origin, guest.UserID).Delete(&store.ConversationMember{}).Error)
+			var v Snapshot
+			canonical := origin
+			if targeted {
+				created, err := s.Mutate(t.Context(), actors[0], "create", "", "", key(), Command{MediaMode: "audio", Targets: []store.RTCTarget{{Type: "group", ID: origin}}})
+				must(t, err)
+				v = created.(Snapshot)
+				canonical = ""
+			} else {
+				v = create(t, s, actors[0], origin, "audio")
+			}
+			reconcile(t, s, v.ID)
+			direct := targetConversation(t, s, "direct", actors[0], guest)
+			_, err := s.Mutate(t.Context(), actors[0], "invite", v.ID, "", key(), Command{Targets: []store.RTCTarget{{Type: "user", ID: guest.UserID, ConversationID: direct}}})
+			must(t, err)
+			view, err := s.Snapshot(t.Context(), guest, v.ID)
+			must(t, err)
+			if view.RTCSession.ConversationID != canonical {
+				t.Errorf("canonical conversation overwritten: %s", view.RTCSession.ConversationID)
+			}
+			if view.ConversationID != direct {
+				t.Fatalf("viewer destination=%s", view.ConversationID)
+			}
+			encoded, err := json.Marshal(view)
+			must(t, err)
+			var payload struct {
+				ConversationID string `json:"conversation_id"`
+			}
+			must(t, json.Unmarshal(encoded, &payload))
+			if payload.ConversationID != direct || strings.Contains(string(encoded), origin) {
+				t.Fatal("snapshot serialization leaked its canonical conversation")
+			}
+		})
+	}
+}
+
+func TestRevokedExternalGuestCannotReplayJoinCredentials(t *testing.T) {
+	s, _, actors, origin := setup(t, "group")
+	s.direct = directmessagepolicy.New(nil)
+	guest := actors[3]
+	must(t, s.db.Where("conversation_id=? AND member_id=?", origin, guest.UserID).Delete(&store.ConversationMember{}).Error)
+	v := create(t, s, actors[0], origin, "audio")
+	reconcile(t, s, v.ID)
+	direct := targetConversation(t, s, "direct", actors[0], guest)
+	_, err := s.Mutate(t.Context(), actors[0], "invite", v.ID, "", key(), Command{Targets: []store.RTCTarget{{Type: "user", ID: guest.UserID, ConversationID: direct}}})
+	must(t, err)
+	joinKey := key()
+	joined, err := s.Mutate(t.Context(), guest, "join", v.ID, "", joinKey, Command{})
+	must(t, err)
+	initial := joined.(JoinResult)
+	if initial.CredentialStatus != "issued" || initial.Token == "" {
+		t.Fatal("initial authorized join did not issue credentials")
+	}
+	must(t, s.db.Create(&store.UserBlock{BlockerUserID: guest.UserID, BlockedUserID: actors[0].UserID}).Error)
+	view, err := s.Snapshot(t.Context(), guest, v.ID)
+	must(t, err)
+	if slices.Contains(view.AllowedActions, "join") {
+		t.Fatal("revoked guest still has join permission")
+	}
+	replayed, err := s.Mutate(t.Context(), guest, "join", v.ID, "", joinKey, Command{})
+	if status, _ := ErrorInfo(err); status != 403 {
+		t.Errorf("revoked credential replay error=%v", err)
+	}
+	if result, ok := replayed.(JoinResult); ok && (result.Token != "" || result.CredentialStatus == "issued") {
+		t.Error("revoked guest received saved credentials")
+	}
+	_, err = s.Mutate(t.Context(), guest, "join", v.ID, "", key(), Command{})
+	if status, _ := ErrorInfo(err); status != 403 {
+		t.Errorf("revoked fresh join error=%v", err)
+	}
+	must(t, s.db.Where("blocker_user_id=? AND blocked_user_id=?", guest.UserID, actors[0].UserID).Delete(&store.UserBlock{}).Error)
+	retried, err := s.Mutate(t.Context(), guest, "join", v.ID, "", joinKey, Command{})
+	must(t, err)
+	if result := retried.(JoinResult); result.Token != initial.Token || result.ConnectionID != initial.ConnectionID {
+		t.Fatal("restored permission replaced the saved connection")
+	}
+}
 
 func TestCredentialRotationPreservesTokensAndSupportsRollingRollback(t *testing.T) {
 	s, f, actors, cid := setup(t, "group")

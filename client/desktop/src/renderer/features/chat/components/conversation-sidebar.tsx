@@ -1,3 +1,4 @@
+import { RTCMeetingMenuItems } from "@/features/rtc/rtc-provider"
 import { memo, useMemo, useState, type Ref } from "react"
 import {
   ArrowMoveDownRightIcon,
@@ -155,6 +156,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
           onCreateApp={onCreateApp}
           onCreateProject={onCreateProject}
           onRefresh={onRefresh}
+          meetingMenuItems={
+            <RTCMeetingMenuItems conversations={conversations} selectedId={selectedId} />
+          }
         />
 
         <ScrollArea

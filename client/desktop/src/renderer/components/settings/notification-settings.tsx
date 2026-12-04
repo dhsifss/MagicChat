@@ -1,3 +1,4 @@
+import { RTCNotificationSettings } from "@/features/rtc/rtc-provider"
 import { useEffect, useState } from "react"
 import { useAnimatedToast } from "@/components/motion/animated-toast-provider"
 import { Switch } from "@/components/motion/switch"
@@ -93,6 +94,7 @@ export function NotificationSettings({ disabled }: { disabled: boolean }) {
           onCheckedChange={(checked) => void update({ ...settings, showMessagePreview: checked })}
         />
       </ItemGroup>
+      <RTCNotificationSettings />
     </section>
   )
 }

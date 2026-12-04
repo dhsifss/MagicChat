@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"app/internal/application/rtc"
+	"app/internal/application/rtcaccess"
 	"app/internal/realtime"
 	"app/internal/store"
 	"github.com/labstack/echo/v4"
@@ -161,16 +162,19 @@ func (s *Server) runRTCEvents(ctx context.Context) {
 					continue
 				}
 				var users []string
-				if s.db.WithContext(ctx).Model(&store.ConversationMember{}).Where("conversation_id = ? AND member_type = 'user' AND left_at IS NULL", session.ConversationID).Pluck("member_id", &users).Error != nil {
-					continue
-				}
 				if event.Event == "rtc.message.created" {
 					var message store.Message
 					if s.db.WithContext(ctx).First(&message, "id = ?", event.MessageID).Error == nil {
+						if s.db.WithContext(ctx).Model(&store.ConversationMember{}).Where("conversation_id=? AND member_type='user' AND left_at IS NULL", message.ConversationID).Pluck("member_id", &users).Error != nil {
+							continue
+						}
 						envelope := realtimeMessageCreatedEvent(messageResponse{ID: message.ID, ConversationID: message.ConversationID, Seq: message.Seq, Body: message.Body, Sender: messageSenderResponse{Type: "system"}, CreatedAt: message.CreatedAt, Reactions: []messageReactionResponse{}}, true)
 						envelope.ID = event.ID
 						s.realtime.SendToUsers(users, envelope)
 					}
+					continue
+				}
+				if s.db.WithContext(ctx).Table("users viewer").Joins("JOIN rtc_sessions s ON s.id=?", session.ID).Where(rtcaccess.Predicate("s", "viewer.id")).Pluck("viewer.id", &users).Error != nil {
 					continue
 				}
 				envelope := realtime.NewEvent(event.Event, map[string]any{"session_id": event.SessionID, "version": event.Version, "occurred_at": event.CreatedAt})

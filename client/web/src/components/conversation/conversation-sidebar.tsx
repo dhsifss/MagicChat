@@ -1,3 +1,4 @@
+import { RTCMeetingMenuItems } from "@/features/rtc/rtc-provider"
 import * as React from "react"
 import { BellOff, Bot, Pin, Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -329,9 +330,14 @@ export function ConversationSidebar({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-32">
+                <RTCMeetingMenuItems
+                  conversations={conversations}
+                  selectedId={activeConversationId}
+                />
                 <DropdownMenuItem onSelect={onCreateGroup}>
                   发起群聊
                 </DropdownMenuItem>
+
                 {onManageFriends && (
                   <DropdownMenuItem onSelect={onManageFriends}>
                     添加好友
