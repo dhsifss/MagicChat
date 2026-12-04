@@ -1,6 +1,6 @@
 # LiveKit 测试与性能基线
 
-设计规则见 [通话与会议设计](livekit-design.md)，部署和密钥要求见 [部署说明](livekit.md)。这里只保存可复现入口、测量边界和代表性基线。
+设计规则见 [通话与会议设计](livekit-design.md)，部署和密钥要求见 [部署说明](livekit.md)。本文提供可复现入口、测量边界和带环境说明的代表性基线。每次运行结果、日志及修复对照保存在对应 PR 或 CI 产物中。
 
 ## 验证范围
 
@@ -87,7 +87,7 @@ go test -race ./internal/httpserver -run '^TestRTCLiveKitParticipantSoak$' -coun
 
 ### 本地 60 分钟代表性结果
 
-2026-11-30（UTC）在 Apple M1 Pro（10 核、16 GiB）、macOS 27.2.1 上执行，Go 1.27.4、PostgreSQL 17.12（UTF-8）、LiveKit 1.13.11、Go SDK 2.20.1、Pion WebRTC 4.2.26。代码为 `35e9d49462d2b80c6fc4a927eaeb588e5ca3a15b` 基础上的 RTC 工作区，含单查询会议资格复核修复；`server` 下文件按 `rg --files server` 排序后逐个连接“路径 + NUL + 内容 + NUL”的 SHA-256 为 `4c82b1d3b52daf302587a6573167d7caccd26648450e04bcd35f1cf64b965ca6`。
+2026-11-30（UTC）在 Apple M1 Pro（10 核、16 GiB）、macOS 27.2.1 上执行，Go 1.27.4、PostgreSQL 17.12（UTF-8）、LiveKit 1.13.11、Go SDK 2.20.1、Pion WebRTC 4.2.26。测量代码基于 `35e9d49462d2b80c6fc4a927eaeb588e5ca3a15b`，以以下源码摘要标识；`server` 下文件按 `rg --files server` 排序后逐个连接“路径 + NUL + 内容 + NUL”的 SHA-256 为 `4c82b1d3b52daf302587a6573167d7caccd26648450e04bcd35f1cf64b965ca6`。
 
 两个带 `-race` 的测试进程、PostgreSQL 和单节点 SFU 同机运行，语音／视频组并行、schema 独立，使用本机接口地址直连。音频为每 20 毫秒发布一次的 3 字节合成 Opus 样本；视频为 160×120 VP8 静态关键帧，每 100 毫秒发布一次，每端接收四路视频及全部其他成员音频。表内收包数仅统计全部媒体就绪后的持续阶段。
 
@@ -101,7 +101,7 @@ go test -race ./internal/httpserver -run '^TestRTCLiveKitParticipantSoak$' -coun
 | 连接池累计等待次数／时长 | 12,879 次／473.734 秒 | 0／0 |
 | 结束请求至账号占用清理 | 1.110 秒 | 2.953 秒 |
 
-两组通过，无竞态报告；额外成员被拒绝，持续检查未发现超过 5 秒的媒体停滞或隐藏视频收包，结束后 SFU 参会数归零。语音组连接池累计等待时间是并发请求等待之和，仍存在池饱和，不能据此声称达到生产时延目标。
+该基线下额外成员被拒绝，持续检查未发现超过 5 秒的媒体停滞或隐藏视频收包，结束后 SFU 参会数归零。语音组连接池累计等待时间是并发请求等待之和，仍存在池饱和，不能据此声称达到生产时延目标。
 
 整个运行窗口另以 5 秒间隔采样 SFU Prometheus：RSS 峰值 931.7 MiB、相邻 CPU 累计时间差对应的峰值约 1.89 个核心。窗口中还执行了四项双端媒体／信令回归，因此瞬时最高为 68 人、4 个房间；这些资源值包含入会、额外回归及清理，不能作为仅两组稳态的资源预算。测试进程含竞态检测与全部客户端，其 RSS 采样峰值分别约 4,348 MiB 和 1,308 MiB，也不能当作独立业务服务内存。
 
@@ -111,12 +111,7 @@ go test -race ./internal/httpserver -run '^TestRTCLiveKitParticipantSoak$' -coun
 
 会议资格检查批量读取，并跳过权限已确认的稳定连接激活。`reconcile_load_test.go` 在 SQLite 和 PostgreSQL 上检查一轮稳定巡检的读取次数与连接写入，防止成员数量增长时重复检查全会或更新无变化的连接。已移除、退群、账号禁用和登录过期仍撤销媒体身份；待确认权限、新权限版本、远端策略漂移、禁止发布来源及资格查询失败均有独立回归。
 
-2026-11-30（UTC）沿用上述硬件和软件版本测量。代码为同一基础提交上的优化工作区，`server` 文件按上一节相同方法计算的 SHA-256 为 `ab538153586fb55ce7d8e0491adb8e2a1fd138b1970a2e950ea02f0fc163b0ba`。以下为优化前后同一稳定会议场景的计数；读取统计 GORM Query 回调，不包含事务边界及 advisory lock SQL。连接写入仅统计 `rtc_connections` 和 `rtc_user_leases` 的更新，房间调度及成功对账时间仍正常更新。
-
-| 稳定会议人数 | 优化前读取 | 优化后读取 | 优化前连接写入 | 优化后连接写入 |
-| --- | --- | --- | --- | --- |
-| 2 | 67 | 14 | 4 | 0 |
-| 50 | 13,315 | 14 | 100 | 0 |
+当前回归要求：2 人和 50 人稳定会议的一轮巡检均不超过 24 次读取，不更新 `rtc_connections` 或 `rtc_user_leases`，不重复下发媒体策略，业务版本保持不变。读取次数统计 GORM Query 回调，不包含事务边界及 advisory lock SQL；房间调度及成功对账时间仍正常更新。
 
 ```sh
 cd server

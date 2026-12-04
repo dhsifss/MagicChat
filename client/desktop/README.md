@@ -40,17 +40,16 @@ pnpm dev:web
 
 ## 当前内容
 
-- 应用每次启动先显示服务器选择页，不自动连接上次服务器；选择并连接成功后进入官方 shadcn `login-03` 登录页。
-- 邮箱验证码（8 位）/密码登录，根据服务端能力显示可用方式；默认优先验证码，登录方式使用官方 shadcn Tabs。
+- 提供服务器选择、邮箱验证码（8 位）/密码登录及服务端声明的第三方登录入口，根据服务端能力显示可用方式。
 - 登录页左上方提供“切换服务器”按钮，可退回服务器选择页；两个入口页底部显示“当前系统由即应 Chat驱动”，官网链接通过受限 IPC 在系统浏览器打开；服务端控制验证码重发倒计时，支持 Retry-After、连接失败重试和 Enter 提交。
 - 原生 Bearer 认证（1 小时访问凭据、90 天闲置/365 天绝对期限的轮换刷新凭据）、系统安全存储、重启恢复登录与跨服务器隔离；仅第三方 OAuth 跳转临时使用 Cookie。
-- 登录成功后展示真实账号和工作空间信息；聊天工作空间尚未实现。
+- 登录后提供聊天、联系人、项目与任务、独立文档工作区，以及语音通话和音视频会议；会话与消息缓存在按服务器和用户隔离的本地 SQLite 数据库中。
 - 基于官方 shadcn `sidebar-13` block 的设置对话框集中提供浅色/深色主题、服务器配置与关于信息；服务器页支持新增、查看、编辑、删除和可用性检测；全界面统一使用 Hugeicons 免费图标集。
 - 减少动态效果支持、键盘焦点、小窗口滚动。
 - 全界面使用内置 MiSans Regular/Medium/Bold 原始 WOFF2，不依赖系统字体或外部字体 CDN；代码块继续使用 JetBrains Mono。MiSans 来源和文件哈希见 `THIRD_PARTY_NOTICES.md`，发布前需核对字体分发授权。
 - 默认窗口 1280 × 900，最小窗口 760 × 560（逻辑像素）；使用操作系统原生标题栏及最小化/最大化/关闭按钮，不在 Renderer 自绘窗口框架。原生标题使用“即应”，由操作系统字体绘制，内置 MiSans 只作用于页面内容。
 
-**尚未实现聊天、消息数据库、多账号列表或第三方登录。** Electron 使用独立的 `jiying-desktop-next` 用户数据目录，不读取旧客户端数据。
+Electron 使用独立的 `jiying-desktop-next` 用户数据目录，不读取旧客户端数据。文档工作区说明见 [客户端文档工作区](../../docs/document-clients.md)，会议验证见 [LiveKit 测试说明](../../docs/livekit-testing.md)。
 
 ## 认证与数据边界
 
@@ -63,7 +62,7 @@ pnpm dev:web
 - 退出时先以刷新凭据撤销服务端设备会话，再清除本地凭据；若远端撤销未确认，不把离线清理冒充完整退出。
 - 浏览器模式仅显示登录样式，禁用真实登录、发送验证码与服务器切换，不会模拟认证成功。
 
-使用接口：`GET /api/client/info`、`GET /api/client/me`、`POST /api/client/auth/login`、`POST /api/client/auth/email-code/request`、`POST /api/client/auth/email-code/login`、`POST /api/client/auth/logout`。
+基础认证接口包括 `GET /api/client/info`、`GET /api/client/me`、`POST /api/client/auth/login`、`POST /api/client/auth/email-code/request`、`POST /api/client/auth/email-code/login` 和 `POST /api/client/auth/logout`；第三方登录按服务端声明的提供方启动授权流程。
 
 ## 技术栈
 
@@ -76,10 +75,10 @@ Electron + React + TypeScript + electron-vite + Tailwind CSS。
 Vite / React 插件版本以 electron-vite 的 peerDependencies 为准，锁文件固定依赖。
 
 ```text
-src/main/          桌面启动、窗口、IPC 校验和认证控制器
-src/preload/       仅暴露限定的认证操作
-src/shared/        Bridge 契约、认证类型和输入校验
-src/renderer/      独立 React 页面、组件和主题
+src/main/          桌面窗口、认证、账号数据库与同步、媒体及系统集成
+src/preload/       暴露经过限定的认证、业务数据及系统操作
+src/shared/        Bridge 契约、业务类型和输入校验
+src/renderer/      React 页面、聊天、项目、文档、会议和主题
 src/renderer/components/login-form.tsx  官方 login-03 block 与业务字段
 src/renderer/components/settings-dialog.tsx  官方 sidebar-13 block 适配的设置对话框
 src/renderer/components/server-settings.tsx  服务器配置 CRUD 与可用性状态

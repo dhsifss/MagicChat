@@ -1,60 +1,68 @@
-# MagicDoc 本地验证记录
+# MagicDoc 接入验证指南
 
-本记录对应首版接入代码及后续本地验收补齐，操作说明见 [部署与迁移](magicdoc.md)，验收要求见 [设计文档](magicdoc-integration-design.md)。本轮按用户确认的范围完成本地及隔离环境验收：使用真实 PostgreSQL、MinIO、独立 DocumentServer、Hocuspocus 和仅在 Go 测试二进制存在的持久宿主。未切换生产项目或迁移生产文档。
+本文用于验证当前独立 MagicDoc 接入。配置和迁移步骤见 [接入说明](magicdoc.md)，客户端行为见 [客户端文档工作区](document-clients.md)。
 
-## 自动检查
+## 验证准备
 
-| 检查 | 结果与覆盖范围 |
+- 使用独立测试账号、项目和文档；迁移前备份数据库、私有文件与旧编辑器持久数据。
+- 按接入说明配置 `MAGICDOC_URL` 和 `MAGICDOC_PUBLIC_URL`。Office 请求必须经过服务端与客户端共同可达的固定来源网关；HTTPS 客户端使用 HTTPS 文档入口。
+- 原生客户端安装包含当前 WebView 补丁和注入脚本的构建；测试设备能访问 MagicChat、文档网关和会议服务。使用测试证书时，各设备须信任对应 CA。
+
+## 自动化检查
+
+以下命令从仓库根目录执行，各 Node 项目须先安装锁定依赖：
+
+```sh
+scripts/verify-deploy-config.sh
+(cd server && go test ./...)
+(cd client/web && pnpm typecheck && pnpm lint && pnpm test && pnpm build)
+(cd client/desktop && pnpm typecheck && pnpm test && pnpm build)
+(cd client/mobile && pnpm typecheck && pnpm test)
+(cd document-server && pnpm typecheck && pnpm test && pnpm build)
+```
+
+桌面原生视图集成检查需要能够运行 Electron 的图形环境：
+
+```sh
+(cd client/desktop && pnpm test:documents:electron)
+```
+
+PostgreSQL 专项测试需要 `POSTGRES_TEST_DSN`；未配置时会跳过，普通测试通过不能代替数据库验收。使用隔离测试数据库配置该变量后执行：
+
+```sh
+(cd server && go test -count=1 ./internal/store ./internal/application/document)
+(cd server && go test -race -count=1 ./internal/application/document)
+```
+
+这些测试覆盖数据库迁移、源数据保留、首次绑定并发及导入幂等。不要将测试 DSN 指向业务数据库。
+
+独立服务连通性检查：
+
+```sh
+python3 scripts/magicdoc-qa.py --url http://10.10.4.141:18084
+```
+
+该脚本只检查健康接口、工作台、文件列表和编辑器脚本可访问，不验证编辑、持久保存或多人协作。
+
+## 人工验收
+
+| 场景 | 操作与预期 |
 | --- | --- |
-| Go `go test ./...` | 全部通过；接入新增的创建、配置、权限、回调、存储失败、幂等、最终保存及迁移测试包含在内 |
-| Go 保存恢复回归 | 模拟编辑器重启期间命令错误，重建 Go 服务对象后重试原请求，保持 request ID、房间和 save_seq |
-| Go 迁移取消回归 | 恢复控制响应失败后重复取消，验证同一任务代次及正文 epoch 只推进一次 |
-| PostgreSQL migration 59 | 从旧版本回填、目录引擎约束、同文档活动房间唯一性、已有 Office 正文时拒绝破坏性降级 |
-| Hocuspocus / 转换器 | 28 项通过，包含四个实际 PostgreSQL 测试；类型检查与构建通过 |
-| Web | 134 个测试文件、828 项测试通过，其中 5 项嵌入交互回归；TypeScript 与 ESLint 通过 |
-| MagicDoc 镜像 | 服务端桥接、宿主页和五类编辑器一起构建成功；工具栏依赖检查和 4 项保存／缓存恢复测试通过 |
-| Compose / diff | `docker compose --profile magicdoc config --quiet`、`git diff --check` 通过 |
+| 目录与打开 | 从主导航进入文档主页；从卡片打开指定文档。覆盖新建、导入、重命名、移动和下载；支持的格式均能打开。PDF 和图表通过导入创建，空白创建应明确拒绝。 |
+| 持久保存与导出 | 输入中文、emoji 和格式内容，等待 MagicDoc 确认保存后重开；下载并回读文件核对内容。新文档首次打开前也能下载初始正文或原始上传文件。 |
+| 多人编辑 | 两个独立账号在不同设备打开同一 Markdown 或 Office 文档，双向编辑并重开核对。原生富文本验证保存与过期版本冲突提示。 |
+| 卡片与权限边界 | 向群聊、私聊及话题发送和转发卡片，接收方打开同一远端文档。卡片发送、撤回和删除不改变文档授权。非项目成员不能修改项目目录、初始化上传或读取迁移源与原文件。 |
+| 导航与会议 | 编辑中使用侧栏、浏览器前进后退、原生返回、重连和退出，确认离开保护及取消后的状态。会议中切换文档和聊天，确认通话持续、会议控件可用、聊天阅读位置保留。 |
+| 桌面视图 | 检查浅色/深色主题、窗口缩放、内容缩放、弹窗与会议浮层。模拟入口不可用，再恢复服务并重连，确认错误可见且能重新打开。 |
+| 移动端导出 | 在 iOS 和 Android 真机上导出 Markdown、原生富文本 Word 和支持的 Office 文件；核对长中文文件名、扩展名、MIME/UTI、系统文件面板及文件内容。覆盖空 Markdown、账号切换、退出和失败时的缓存清理。 |
+| 请求隔离 | 在浏览器及原生内嵌环境中确认外部编辑器不能携带 MagicChat 凭据修改应用数据；下载凭据仅发送至当前会话服务器，文档服务请求不携带 MagicChat Cookie 或 Bearer Token。 |
+| 迁移与恢复 | 在备份副本上迁移已有文档，核对 ID、链接、正文、图片及源数据保留；摘要冲突时拒绝提交。模拟远端上传成功而本地提交失败，重试应复用已有远端文件；文件查询失败应中止，不重复上传初始正文。 |
 
-新增 Web 测试覆盖 origin/source 校验、旧房间事件隔离、保存期间继续输入、恢复中离开保护、卸载取消及标题条件更新。转换测试直接解包 DOCX，检查中文和 emoji、标题、颜色、链接、编号起点、任务勾选、表格合并、代码空白/换行/制表符及图片原字节；未知节点、mark、属性和缺失图片会阻止转换。
+每次发布按目标平台实际验收。自动化测试、浏览器模拟消息和 Electron 检查不能代替 iOS/Android 真机文件面板或实际远端多人编辑验证。测试结果、环境版本、跳过项和必要证据记录在对应 PR 或 CI 产物中。
 
-PostgreSQL 协作测试确认：`quiescing` 拒绝新编辑但允许排空已接受变更；冻结后及切换到 Office 后，旧实例不能覆盖已持久化 Yjs。HTTP 控制测试确认过期 fence 无法冻结或恢复新任务。
+## 当前能力限制
 
-## 真实浏览器场景
-
-MagicDoc 产品源码及本机派生镜像版本为 `f923b2fea74731dfc92a1f722c363da4a052cc6e`，配套 DocumentServer 9.3.8 / build 37。双浏览器使用不同账号 Cookie，通过真实 Go API 创建文档、签发配置和私有对象读写；Office 正文和编辑事件使用真实 DocumentServer。持久验收栈通过 [`scripts/magicdoc-qa.py`](../scripts/magicdoc-qa.py) 重跑。
-
-| 场景 | 已观察结果 |
-| --- | --- |
-| 双人编辑 | Alice 输入中文正文，Bob 在同一 key 下追加文字，协作可见 |
-| 保存与文件 | Bob 的 Cmd+S 进入宿主保存流程；下载确切 revision 并解包，正文包含两人的输入 |
-| 贡献者 | 保存后的文档保留创建者并记录 Bob；身份来自 DocumentServer 持久编辑事件 |
-| 最终关闭与重开 | 最后一人离开后完成最终保存，房间封存；重开 generation 从 1 增至 2，正文与已下载 DOCX 一致 |
-| 业务撤权 | 禁用 Bob 后业务请求返回 401，正常页面结束编辑 |
-| 绕过页面退出 | 独立嵌入测试页不轮询业务状态，并忽略 SDK 断线通知；服务端仍执行 socket disconnect，原会话重连与编辑消息重放再次被断开 |
-| 编辑器重启 | 保存正文后重启 DocumentServer；临时标记从持久变更日志恢复，原请求最终持久化；继续输入并再次保存，下载新 revision 核对重启前后正文 |
-| PDF 下载 | 从内置菜单触发 SDK 导出，转换与 PDF 文件下载均返回 200 |
-| 私有存储故障与 Go 全进程重启 | MinIO 写入被阻断时保持旧 revision；结束 Go 测试进程后重新启动，原 request ID / save_seq 继续执行并完成持久化 |
-| 正式迁移命令 | `migrate` 检查后执行 `--apply`，保留原 ID 和 Yjs 字节；打开转换后的文档继续编辑，下载 DOCX 保留中文和 emoji |
-| 回调地址过期 | 代理拒绝原签名地址，记录 3 次过期读取；房间级服务凭证续期后提交新文件，重复产物隔离，DOCX 包含新增文字 |
-| 业务数据库短暂不可用 | 暂停隔离 PostgreSQL 8 秒后恢复，已接收编辑最终保存；连接失效后页面提供重新连接操作 |
-| 联合冷备份恢复 | 两轮停止写入、备份、替换业务 schema / 私有对象 / 编辑器数据及三个命名卷，再按备份镜像启动；两份文档的 ID、标题、创建时间、贡献者和确切 revision 字节 SHA-256 均一致，迁移源 hash 仍与冻结 Yjs 一致 |
-| 窄屏基础编辑 | Chromium 在 390 × 844 和 320 × 740 视口打开 Office 文档；320 像素下输入英文、中文和 emoji，宿主保存完成后下载确切 revision，解包核对正文，再刷新确认内容保留；标题、保存及更多操作均位于视口内 |
-| Markdown 兼容 | 在 320 × 740 视口编辑标题标记、粗体标记及中文/emoji，切换预览再刷新，源码保留；API 确认正文引擎仍为 `yjs`，页面没有 Office iframe |
-
-重启检查发现保存任务在命令错误后不会自动重试，且上游临时保存标记丢失会阻止再次生成文件；两处均已修复并添加回归测试。恢复任务复用原保存身份，重建标记后仍要求新的文件回调确认。编辑器完整启动可能超过客户端 90 秒等待窗口，此时原任务继续恢复，客户端可重新查询或再次保存。
-
-窄屏检查使用独立新建样本，未改写联合恢复清单中的文档正文。Office 当前保留桌面画布与横向滚动，格式工具栏在窄屏内不能完整展开；上述结果覆盖基础输入和宿主操作，触屏键盘、完整格式操作及原生客户端仍需专项验收。补充记录及画布截图保留在 `tmp/magicdoc-validation/`。
-
-## 目标环境验收
-
-本地联合恢复、存储失败、进程重启、数据库暂停和产物签名过期已按上表验证。上线前仍按设计第 11 节验证生产域名、Cookie/CSP、目标对象存储、真实存量样本、故障输出保留期及实际部署容量。完整移动端和桌面原生入口属于设计中的后续交付范围；本轮没有把浏览器结果表述为原生入口验收。
-
-当前迁移控制针对 Compose 中单个 Hocuspocus 实例，现已用 PostgreSQL advisory lock 强制唯一所有权，并验证连接丢失后旧实例拒绝写入、替代实例可接管。多实例实时广播仍需独立实现，不能仅增加副本。单份转换成功不等于已完成全部存量文档的排版与资源验收。
-
-默认项目开关关闭；以上本地记录不触发项目启用或存量切换。
-
-## 源码交付状态
-
-MagicChat 工作区包含接入改动及 MagicDoc 子模块的新 HEAD。子模块当前分支为 `feat/magicchat-integration`；向 `chaitin/MagicDoc` 推送时，当前 GitHub 凭据收到 403 权限拒绝，SSH 亦未取得授权，因此这些子模块提交目前仅在本地。补充验收后再次推送仍返回 403，远端也尚无该分支。MagicChat 接入提交暂留本地，待子模块 HEAD 可从远端获取后再推送。
-
-本机另保留 `tmp/magicdoc-validation/magicdoc-integration-current.bundle`，包含从原产品基线到新 HEAD 的提交，并已通过 `git bundle verify`；该文件依赖已有基线提交，不进入业务仓库提交。联合恢复校验清单位于 `tmp/magicdoc-qa-backup-2/manifest.json`，所需参考版本随备份保存。
+- 当前测试 MagicDoc 尚未提供正式账号与文件 ACL。文档授权由文档服务负责；独立入口和内嵌入口的统一身份与权限验收，需待其接口落地后完成，设计见 [OIDC 集成方案](oidc-document-collaboration-design.md)。
+- 原生富文本使用乐观版本冲突保护，尚无实时合并；Markdown 和 Office 的多人协作需分别验收。
+- 外层客户端无法准确读取远端保存状态，离开保护要求用户先确认已保存或同步。
+- Markdown 当前远端接口限制为 2 MiB；MagicChat 导入及远端响应限制由 `MAGICDOC_MAX_DOCUMENT_BYTES` 控制；移动端生成文件的分块导出上限为 50 MiB。分别验证对应边界。
