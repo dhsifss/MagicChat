@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"app/internal/application/rtc"
 	"app/internal/config"
 	"app/internal/store"
 	"github.com/google/uuid"
@@ -122,7 +123,7 @@ func newRTCMediaFixture(t *testing.T, apiKey, apiSecret string, previous map[str
 	if e != nil {
 		t.Fatal(e)
 	}
-	cfg := config.Config{Server: config.ServerConfig{PublicHostname: "localhost", ClientHTTPSPort: 443, AdminHTTPSPort: 1443}, Admin: config.AdminConfig{Password: "test"}, Apps: config.AppsConfig{AIAssistantSecret: "test-ai-assistant-secret"}, RTC: config.RTCConfig{Enabled: true, CapacityVerified: true, MaxRooms: 10, MaxSeats: 50, MaxAdmissions: 10, MaxInvitations: 10, MaxNotificationDeliveries: 10, LiveKitURL: "ws://" + listener.Addr().String() + "/api/client/rtc/livekit", InternalURL: upstream, APIKey: apiKey, APISecret: apiSecret, PreviousAPIKeys: previous, CredentialKey: make([]byte, 32)}}
+	cfg := config.Config{Server: config.ServerConfig{PublicHostname: "localhost", ClientHTTPSPort: 443, AdminHTTPSPort: 1443}, Admin: config.AdminConfig{Password: "test"}, Apps: config.AppsConfig{AIAssistantSecret: "test-ai-assistant-secret"}, RTC: config.RTCConfig{Enabled: true, CapacityVerified: true, MaxRooms: 10, MaxSeats: rtc.MaxMeetingParticipants, MaxAdmissions: 10, MaxInvitations: 10, MaxNotificationDeliveries: 10, LiveKitURL: "ws://" + listener.Addr().String() + "/api/client/rtc/livekit", InternalURL: upstream, APIKey: apiKey, APISecret: apiSecret, PreviousAPIKeys: previous, CredentialKey: make([]byte, 32)}}
 	if os.Getenv("LIVEKIT_MOBILE_FIXTURE_PATH") != "" {
 		cfg.RTC.LiveKitURL = "wss://" + listener.Addr().String() + "/api/client/rtc/livekit"
 	}

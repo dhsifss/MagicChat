@@ -2,6 +2,8 @@
 
 设计规则见 [通话与会议设计](livekit-design.md)，部署和密钥要求见 [部署说明](livekit.md)。本文提供可复现入口、测量边界和带环境说明的代表性基线。每次运行结果、日志及修复对照保存在对应 PR 或 CI 产物中。
 
+不同分辨率、参会人数下的真实客户端与服务端采集矩阵、指标口径及对比方法，见 [音视频会议压测方案](rtc-load-test-plan.md)。该方案标注了待实现的采集与编排能力，现有合成媒体基线不代替这些实测。
+
 ## 验证范围
 
 按变更涉及的边界选择回归；下表是验证要求，实际执行结果在交付时说明。
@@ -67,7 +69,7 @@ go test -race ./internal/httpserver -run '^TestRTCLiveKitSignalRecoveryIntegrati
 
 ## 人数上限与持续媒体回归
 
-`TestRTCLiveKitParticipantSoak` 分别建立 50 人语音会议和 16 人视频会议，经真实业务接口和信令网关入会。各端接收其他成员音频；视频每端订阅四路，每秒检查隐藏视频没有收包，并验证额外成员被业务人数限制拒绝。持续阶段检查连接和媒体停滞，失败时指出媒体来源、接收者、发布者和距最后收包的时间。结束后等待账号占用清理。默认持续 60 秒，可通过 `LIVEKIT_TEST_SOAK_DURATION` 设置为 `5s` 至 `24h`，仅在显式启用时执行。
+`TestRTCLiveKitParticipantSoak` 串行建立 100 人语音会议和 100 人视频会议，经真实业务接口和信令网关入会。各端接收其他成员音频；视频每端订阅四路，每秒检查隐藏视频没有收包，并验证额外成员的入会请求被业务人数限制拒绝，在线人数不超过 100。持续阶段检查连接和媒体停滞，失败时指出媒体来源、接收者、发布者和距最后收包的时间。结束后等待账号占用清理。默认持续 60 秒，可通过 `LIVEKIT_TEST_SOAK_DURATION` 设置为 `5s` 至 `24h`，仅在显式启用时执行。百人版本的执行结果需单独记录，不能沿用下方历史基线。
 
 `TestRTCSoakMediaHealth` 单独覆盖断流时间边界、缺失音轨、循环分页和隐藏视频泄漏的判断，无需配置 SFU 或 PostgreSQL：`go test -race ./internal/httpserver -run '^TestRTCSoakMediaHealth$' -count=1`（`server` 目录）。
 
@@ -79,7 +81,7 @@ LIVEKIT_TEST_URL='http://127.0.0.1:7880' LIVEKIT_TEST_SOAK=true LIVEKIT_TEST_SOA
 go test -race ./internal/httpserver -run '^TestRTCLiveKitParticipantSoak$' -count=1 -timeout=150m -v
 ```
 
-也可在两个终端中分别选择 `-run '^TestRTCLiveKitParticipantSoak/audio$'` 和 `-run '^TestRTCLiveKitParticipantSoak/video$'`，各设 `-timeout=75m`，同时连接同一个隔离 SFU。两个进程各自创建独立数据库 schema，合计建立两个房间、66 个参会连接；每组从全部媒体就绪后独立计时。此方式测量两个独立业务测试实例共用 SFU 的稳定性，部署级配额仍分别作用于各自 schema。
+也可分别选择 `-run '^TestRTCLiveKitParticipantSoak/audio$'` 和 `-run '^TestRTCLiveKitParticipantSoak/video$'`，各设 `-timeout=75m` 串行执行，每组从全部媒体就绪后独立计时。单个测试部署同时在线最多 100 人；测试使用隔离数据库 schema，其资源配额不能代表其他部署的验收结果。
 
 此测试使用同进程 Go 客户端及合成编码媒体，输出人数、持续时间、累计及持续阶段收包数、结束请求至账号占用清理的耗时，每分钟输出进度。媒体全部就绪后，在持续阶段每秒采样测试进程的 Go 堆内存、保留堆内存、goroutine 数和业务数据库连接池占用，清理结束时再采样一次，输出采样峰值及连接池累计等待次数、等待时长的差值；失败时也输出已取得的资源摘要。峰值为采样值，不能捕捉一秒内的所有瞬时变化。
 
@@ -111,7 +113,7 @@ go test -race ./internal/httpserver -run '^TestRTCLiveKitParticipantSoak$' -coun
 
 会议资格检查批量读取，并跳过权限已确认的稳定连接激活。`reconcile_load_test.go` 在 SQLite 和 PostgreSQL 上检查一轮稳定巡检的读取次数与连接写入，防止成员数量增长时重复检查全会或更新无变化的连接。已移除、退群、账号禁用和登录过期仍撤销媒体身份；待确认权限、新权限版本、远端策略漂移、禁止发布来源及资格查询失败均有独立回归。
 
-当前回归要求：2 人和 50 人稳定会议的一轮巡检均不超过 24 次读取，不更新 `rtc_connections` 或 `rtc_user_leases`，不重复下发媒体策略，业务版本保持不变。读取次数统计 GORM Query 回调，不包含事务边界及 advisory lock SQL；房间调度及成功对账时间仍正常更新。
+当前回归要求：2 人和 100 人稳定会议的一轮巡检均不超过 24 次读取，不更新 `rtc_connections` 或 `rtc_user_leases`，不重复下发媒体策略，业务版本保持不变。读取次数统计 GORM Query 回调，不包含事务边界及 advisory lock SQL；房间调度及成功对账时间仍正常更新。
 
 ```sh
 cd server
@@ -147,7 +149,7 @@ curl -X POST http://127.0.0.1:17490/__rtc-test/stop
 
 脚本创建两个独立浏览器会话，使用 Chromium 合成麦克风／摄像头，验证拒接、接听、实际远端音轨播放、挂断、语音会议、举手、开麦请求、锁会、普通成员的音频限制提示、联席主持人、视频解码、布局切换和移除。脚本先展开成员管理，并等待按钮可见且启用后操作。管理动作遵守当前版本；其他客户端刚修改状态时先刷新快照，版本冲突后明确刷新重试。开启共享选项时还会调用真实 `getDisplayMedia`，需要系统允许捕获。合成设备不证明物理摄像头、扬声器、移动后台或桌面系统窗口可用。
 
-Web 的 `rtc-actions.test.tsx` 通过 DOM 按钮覆盖视频／共享开关、会议管理、邀请、版本字段、结束和拒接，SDK 边界由 mock 控制；与上述真实浏览器回归互补。原生移动端和 Electron 的系统行为、弱网、平台权限、50 人语音／16 人视频及长时间负载仍按设计第 11 节在相应环境验收。
+Web 的 `rtc-actions.test.tsx` 通过 DOM 按钮覆盖视频／共享开关、会议管理、邀请、版本字段、结束和拒接，SDK 边界由 mock 控制；与上述真实浏览器回归互补。原生移动端和 Electron 的系统行为、弱网、平台权限、100 人语音／视频及长时间负载仍按设计第 11 节在相应环境验收。
 
 独立会议窗口的展示夹具为 `client/web/tests/browser/rtc-window.html`，使用真实 Provider 和媒体适配器，无需业务服务或 SFU。使用上面的测试 Vite 配置启动后访问该页面，点击“加入视频会议”，检查新窗口的 360p／720p／1080p 选择、关闭和重新打开；添加 `?mode=audio` 检查语音会议，添加 `?client=desktop` 使用桌面 Provider。此夹具验证窗口与控件，实际采集和网络画质仍使用媒体联调入口验证。`rtc-window.test.ts` 覆盖弹窗拦截、主题同步和窗口清理，`rtc-media-adapter.test.ts` 覆盖摄像头参数切换、关闭摄像头时的偏好、失败和重连。端到端脚本自动在主窗口读取媒体状态、在独立会议窗口操作控件。启动测试 Vite 后可执行 `node tests/browser/rtc-window-smoke.mjs`，自动检查两种 Provider 的语音／视频独立窗口、清晰度选择和关闭后重开，以及一对一语音通话的精简界面与 Electron 380×480 窗口；使用隔离 Electron 夹具时，通过 `RTC_WINDOW_CDP=<调试端口>` 连接原生窗口执行同样场景。
 
@@ -331,7 +333,7 @@ xcodebuild -project Pods/Pods.xcodeproj -scheme MagicChatRTCSystem \
 
 共享会议由服务端 `TestTargetedMeeting*` 覆盖多个已有对话共用同一会议、各目标消息幂等、明确选择用户的邀请去重、跨群加入与退群撤权、群管理员权限隔离、忙线／免打扰单独跳过，以及伪造通知目标的事务回滚。
 
-`TestTargetedAudioMeetingSupportsMaximumInitialInvitationBatch` 验证默认限额下 33／49 人初始邀请、重试计费幂等和自定义较低限额的原子回滚。`TestExpandedMeetingReconcileHasBoundedQueries` 对群授权和私聊授权分别验证 2／50 人扩展会议、共享会议的巡检读取不超过 24 次；`TestExpandedMeetingBatchRechecksDirectGuestAuthority` 验证拉黑、好友移除、授权人失效、退群、登录过期和成员移除实时撤权，以及策略查询失败时保留有效连接。
+`TestTargetedMeetingSupportsMaximumInitialInvitationBatch` 验证语音／视频默认限额下 99 人初始邀请、100 名用户超额拒绝、重试计费幂等和自定义较低限额的原子回滚；`TestMeetingUserInvitationCapacity` 覆盖群内 `user_ids` 初始与追加邀请的对应边界。`TestConcurrentLastMeetingSeat` 验证百人最后席位并发竞争、满员后已有连接凭据获取及 SFU 建房上限，`TestDirectCallRoomLimit` 验证一对一房间容量。`TestExpandedMeetingReconcileHasBoundedQueries` 对群授权和私聊授权分别验证 2／100 人扩展会议、共享会议的巡检读取不超过 24 次；`TestExpandedMeetingBatchRechecksDirectGuestAuthority` 验证拉黑、好友移除、授权人失效、退群、登录过期和成员移除实时撤权，以及策略查询失败时保留有效连接。
 
 `TestMeetingSurvivesCreatorDisablementWithIndependentSuccessorGrants` 验证扩展会议和共享会议在原创建者停用前后交接主持权，保留接任者的群／用户授权、会议入口和媒体连接，并撤销失效授权。`TestInitialInvitationDeadlineStartsAtRoomReadiness` 模拟房间准备耗时，验证通话、群会议和共享会议的初始邀请在就绪后拥有完整 30 秒，通知使用相同截止，后续巡检及重试不续期。
 

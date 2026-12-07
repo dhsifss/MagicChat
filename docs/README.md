@@ -23,6 +23,7 @@
 - [MagicDoc 接入验证指南](magicdoc-validation.md)
 - [LiveKit 部署与运维](livekit.md)
 - [LiveKit 测试与性能基线](livekit-testing.md)
+- [音视频会议分辨率与人数压测方案](rtc-load-test-plan.md)
 - [手机推送运行监控](mobile-push-operations.md)
 - [JPush Android 真机 POC](jpush-poc.md)
 

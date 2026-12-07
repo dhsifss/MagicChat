@@ -12,6 +12,9 @@ export type RTCMeetingTargets = {
   openUser: (id: string) => Promise<{ id: string }>
 }
 
+const RTC_MEETING_PARTICIPANT_LIMIT = 100
+const RTC_MEETING_TARGET_LIMIT = 100
+
 /** Preserve original destinations and resolve only explicitly selected users. */
 export async function resolveRTCMeetingTargets(
   selected: RTCMeetingTarget[],
@@ -26,13 +29,13 @@ export async function resolveRTCMeetingTargets(
         .map((item) => [`${item.type}:${item.id}`, item]),
     ).values(),
   ]
-  const limit = mode === "video" ? 16 : 50
+  const limit = RTC_MEETING_PARTICIPANT_LIMIT
   if (unique.filter((item) => item.type === "user").length + 1 > limit)
     throw new Error(
       `本次${mode === "video" ? "视频" : "语音"}会议最多支持 ${limit} 人，所选用户超过人数上限`,
     )
-  if (!unique.length || unique.length > 50)
-    throw new Error("请选择 1 至 50 个会议通知对象")
+  if (!unique.length || unique.length > RTC_MEETING_TARGET_LIMIT)
+    throw new Error(`请选择 1 至 ${RTC_MEETING_TARGET_LIMIT} 个会议通知对象`)
   const destinations: import("./rtc").RTCMeetingDestination[] = []
   for (const item of unique) {
     destinations.push({

@@ -26,7 +26,7 @@
 | `RTC_ADMISSION_MAX_QUEUE_DELAY_MS` | 新建、指定邀请及新席位入会允许的最长对账排队时间，默认 `1000` 毫秒 |
 | `RTC_ADMISSION_MAX_RECONCILE_AGE_MS` | 受管就绪房间最近成功对账的最长年龄，默认 `6000` 毫秒；超出后暂停新增受理 |
 | `RTC_CREATE_PER_MINUTE` / `RTC_CREATE_BURST` | 每账号滚动 60 秒／10 秒创建操作上限，默认 `30` / `6` |
-| `RTC_INVITE_PER_MINUTE` / `RTC_INVITE_BURST` | 每账号滚动 60 秒／10 秒新增会议邀请目标上限，默认 `120` / `64`，可容纳一批最多 49 名用户的语音会议邀请 |
+| `RTC_INVITE_PER_MINUTE` / `RTC_INVITE_BURST` | 每账号滚动 60 秒／10 秒新增会议邀请目标上限，默认 `120` / `100`，可容纳一批最多 99 名用户的语音／视频会议邀请；已有显式配置继续生效 |
 | `RTC_JOIN_PER_MINUTE` / `RTC_JOIN_BURST` | 每账号滚动 60 秒／10 秒新入会、完整重连及接管操作上限，默认 `60` / `12` |
 | `LIVEKIT_URL` | 公网业务准入网关，例如 `wss://chat.example.com/api/client/rtc/livekit` |
 | `LIVEKIT_INTERNAL_URL` | SFU 的内部 HTTP 管理／信令地址，如 `http://livekit:7880` |
@@ -74,6 +74,8 @@ PostgreSQL 连接池还须满足 `最大连接数 ≥ 2 × RTC_RECONCILE_WORKERS
 开发用基础 Compose 的 `--keys` 只配置一项。生产轮换使用下述密钥文件模板，文件内容为 API Key 到 Secret 的 YAML 映射，所有 SFU 与业务验签集合须协调更新。密钥和 TURN 证书更新后按 drain 流程重新创建 SFU 进程及文件挂载，不依赖热加载。
 
 ## 网络与部署
+
+新建语音／视频会议人数上限均为 100，包含主持人；一对一通话为 2 人。部署席位与其他资源配额仍须依据目标节点实测设置，人数上限本身不代表已验收容量。升级前已创建的 SFU 房间保留原人数配置，百人验收使用新建会议。一次邀请 99 名用户需确保账号剩余分钟／突发预算及部署邀请、通知投递配额充足。
 
 仓库提供可选 `rtc` profile 和 [LiveKit 配置](../deploy/livekit/livekit.yaml)。配置以上变量后运行：
 

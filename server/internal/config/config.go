@@ -123,7 +123,7 @@ func (c *RTCConfig) DefaultRequestLimits() error {
 		fallback int
 	}{
 		{&c.CreatePerMinute, 30}, {&c.CreateBurst, 6},
-		{&c.InvitePerMinute, 120}, {&c.InviteBurst, 64},
+		{&c.InvitePerMinute, 120}, {&c.InviteBurst, 100},
 		{&c.JoinPerMinute, 60}, {&c.JoinBurst, 12},
 	} {
 		if *field.target == 0 {
@@ -154,7 +154,7 @@ func loadRTCConfig() (RTCConfig, error) {
 		fallback int32
 	}{
 		{"RTC_CREATE_PER_MINUTE", &c.CreatePerMinute, 30}, {"RTC_CREATE_BURST", &c.CreateBurst, 6},
-		{"RTC_INVITE_PER_MINUTE", &c.InvitePerMinute, 120}, {"RTC_INVITE_BURST", &c.InviteBurst, 64},
+		{"RTC_INVITE_PER_MINUTE", &c.InvitePerMinute, 120}, {"RTC_INVITE_BURST", &c.InviteBurst, 100},
 		{"RTC_JOIN_PER_MINUTE", &c.JoinPerMinute, 60}, {"RTC_JOIN_BURST", &c.JoinBurst, 12},
 	} {
 		value, e := positiveInt32FromEnv(field.name, field.fallback)

@@ -141,7 +141,7 @@ func (s *Service) limitRequest(tx *gorm.DB, a Actor, op, id, scope, key, digest 
 
 // Pending invitations keep their UUID and absolute deadline when selected again.
 func (s *Service) invitationTargets(tx *gorm.DB, a Actor, session string, ids []string) ([]string, error) {
-	if len(ids) == 0 || len(ids) > 16 {
+	if len(ids) == 0 || len(ids) > MaxMeetingParticipants-1 {
 		return nil, fail("invalid_request", 400)
 	}
 	seen := map[string]bool{}

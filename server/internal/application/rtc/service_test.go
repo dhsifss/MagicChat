@@ -21,16 +21,21 @@ import (
 type fakeRooms struct {
 	mu               sync.Mutex
 	rooms            map[string]RemoteRoom
+	limits           map[string]int
 	tokens           map[string][2]string
 	creates, updates int
 	removeErr        error
 	updateErr        error
 }
 
-func (f *fakeRooms) Create(_ context.Context, name string, _ int) (string, error) {
+func (f *fakeRooms) Create(_ context.Context, name string, limit int) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.creates++
+	if f.limits == nil {
+		f.limits = map[string]int{}
+	}
+	f.limits[name] = limit
 	if r, ok := f.rooms[name]; ok {
 		return r.SID, nil
 	}
@@ -623,13 +628,29 @@ func TestRejoinPreservesRecoveryBudgetAndOldGeneration(t *testing.T) {
 		t.Fatal(e)
 	}
 }
-func TestConcurrentLastVideoSeat(t *testing.T) {
-	s, _, actors, cid := setup(t, "group")
+func TestConcurrentLastMeetingSeat(t *testing.T) {
+	for _, mode := range []string{"audio", "video"} {
+		t.Run(mode, func(t *testing.T) {
+			testConcurrentLastMeetingSeat(t, mode)
+		})
+	}
+}
+
+func testConcurrentLastMeetingSeat(t *testing.T, mode string) {
+	s, f, actors, cid := setup(t, "group")
 	ctx := context.Background()
-	v := create(t, s, actors[0], cid, "video")
+	v := create(t, s, actors[0], cid, mode)
 	reconcile(t, s, v.ID)
-	// Reserve fourteen other seats; two users compete for the sixteenth.
-	for i := 0; i < 14; i++ {
+	var room store.RTCRoom
+	must(t, s.db.First(&room, "session_id = ?", v.ID).Error)
+	f.mu.Lock()
+	roomLimit := f.limits[room.Name]
+	f.mu.Unlock()
+	if roomLimit != 100 {
+		t.Fatalf("SFU room limit=%d, want 100", roomLimit)
+	}
+	// The host and 98 reservations leave one seat for two competing users.
+	for i := 0; i < 98; i++ {
 		must(t, s.db.Create(&store.RTCUserLease{UserID: uuid.NewString(), SessionID: v.ID, Status: "reserved"}).Error)
 	}
 	join(t, s, actors[0], v.ID)
@@ -658,6 +679,13 @@ func TestConcurrentLastVideoSeat(t *testing.T) {
 	if success != 1 || rejected != 1 {
 		t.Fatalf("success=%d rejected=%d", success, rejected)
 	}
+	var seats int64
+	must(t, s.db.Model(&store.RTCUserLease{}).Where("session_id = ?", v.ID).Count(&seats).Error)
+	if seats != 100 {
+		t.Fatalf("reserved seats=%d, want 100", seats)
+	}
+	// Retrieving the host's existing connection must still work at capacity.
+	join(t, s, actors[0], v.ID)
 }
 func TestCallResultMessagesAreExactlyOnce(t *testing.T) {
 	s, _, a, cid := setup(t, "direct")

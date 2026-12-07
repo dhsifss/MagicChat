@@ -420,13 +420,7 @@ func (s *Service) reconcile(ctx context.Context, id string) (resultErr error) {
 			if e = s.db.WithContext(ctx).Model(&store.RTCRoom{}).Where("id = ?", id).Updates(map[string]any{"operation": "create", "operation_started_at": time.Now().UTC()}).Error; e != nil {
 				return e
 			}
-			limit := 50
-			if session.MediaMode == "video" {
-				limit = 16
-			}
-			if session.Kind == "call" {
-				limit = 2
-			}
+			limit := participantLimit(session.Kind)
 			rpcCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
 			remote.SID, e = s.rooms.Create(rpcCtx, room.Name, limit)
 			cancel()

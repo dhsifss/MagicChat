@@ -15,7 +15,7 @@ import (
 func TestExpandedMeetingReconcileHasBoundedQueries(t *testing.T) {
 	for _, standalone := range []bool{false, true} {
 		for _, kind := range []string{"group", "user"} {
-			for _, total := range []int{2, 50} {
+			for _, total := range []int{2, 100} {
 				t.Run(fmt.Sprintf("shared=%t/%s/%d", standalone, kind, total), func(t *testing.T) {
 					s, f, actors, v, room := stableMeeting(t, total)
 					settings := &rtcDirectorySettings{mode: store.ContactDirectoryModeFriends}
@@ -231,7 +231,7 @@ func TestMeetingEligibilityQueryFailureDoesNotRetireMembers(t *testing.T) {
 }
 
 func TestStableMeetingReconcileHasBoundedQueries(t *testing.T) {
-	for _, total := range []int{2, 50} {
+	for _, total := range []int{2, 100} {
 		t.Run(fmt.Sprint(total), func(t *testing.T) {
 			s, f, _, v, room := stableMeeting(t, total)
 			queries, connectionWrites := 0, 0

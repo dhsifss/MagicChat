@@ -658,26 +658,19 @@ func (s *Service) create(tx *gorm.DB, a Actor, cmd Command) (store.RTCSession, e
 		}
 	}
 	if len(cmd.UserIDs) > 0 {
-		limit := 49
-		if cmd.MediaMode == "video" {
-			limit = 15
-		}
-		if kind != "meeting" || len(cmd.UserIDs) > limit {
+		if kind != "meeting" || len(cmd.UserIDs) > MaxMeetingParticipants-1 {
 			return v, fail("invalid_request", 400)
 		}
-		for offset := 0; offset < len(cmd.UserIDs); offset += 16 {
-			end := min(offset+16, len(cmd.UserIDs))
-			if _, e := s.limitRequest(tx, a, "invite", v.ID, fmt.Sprintf("initial-invites:%s:%d", v.ID, offset), v.ID, v.ID, Command{UserIDs: cmd.UserIDs[offset:end]}); e != nil {
-				return v, e
-			}
-			if e := s.inviteUsers(tx, a, &v, cmd.UserIDs[offset:end]); e != nil {
-				return v, e
-			}
+		if _, e := s.limitRequest(tx, a, "invite", v.ID, "initial-invites:"+v.ID, v.ID, v.ID, Command{UserIDs: cmd.UserIDs}); e != nil {
+			return v, e
+		}
+		if e := s.inviteUsers(tx, a, &v, cmd.UserIDs, true); e != nil {
+			return v, e
 		}
 	}
 	return v, emit(tx, &v, "rtc.session.updated")
 }
-func (s *Service) inviteUsers(tx *gorm.DB, a Actor, v *store.RTCSession, ids []string) error {
+func (s *Service) inviteUsers(tx *gorm.DB, a Actor, v *store.RTCSession, ids []string, initial bool) error {
 	now := time.Now().UTC()
 	targets, err := s.invitationTargets(tx, a, v.ID, ids)
 	if err != nil {
@@ -686,8 +679,13 @@ func (s *Service) inviteUsers(tx *gorm.DB, a Actor, v *store.RTCSession, ids []s
 	if len(targets) == 0 {
 		return nil
 	}
-	if e := s.controlAvailable(tx); e != nil {
-		return e
+	// Creation already checked control-plane admission in this transaction.
+	// Its newly staged room cannot be reconciled until commit, so a large
+	// initial batch must not count that room as overdue while it is built.
+	if !initial {
+		if e := s.controlAvailable(tx); e != nil {
+			return e
+		}
 	}
 	if e := s.invitationAvailable(tx, len(targets)); e != nil {
 		return e
@@ -873,7 +871,7 @@ func (s *Service) change(tx *gorm.DB, a Actor, v *store.RTCSession, op, target s
 			if err := s.inviteTargets(tx, a, v, cmd); err != nil {
 				return err
 			}
-		} else if err := s.inviteUsers(tx, a, v, cmd.UserIDs); err != nil {
+		} else if err := s.inviteUsers(tx, a, v, cmd.UserIDs, false); err != nil {
 			return err
 		}
 	case "settings":
@@ -1057,13 +1055,7 @@ func (s *Service) join(tx *gorm.DB, a Actor, v *store.RTCSession, cmd Command, t
 			return c, e
 		}
 	}
-	limit := 50
-	if v.MediaMode == "video" {
-		limit = 16
-	}
-	if v.Kind == "call" {
-		limit = 2
-	}
+	limit := participantLimit(v.Kind)
 	var n int64
 	if e = tx.Model(&store.RTCUserLease{}).Where("session_id = ? AND user_id <> ?", v.ID, a.UserID).Count(&n).Error; e != nil {
 		return c, e

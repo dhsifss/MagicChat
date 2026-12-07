@@ -11,7 +11,7 @@ import (
 )
 
 func (s *Service) validateTargets(tx *gorm.DB, a Actor, cmd Command) ([]store.RTCTarget, error) {
-	if len(cmd.Targets) == 0 || len(cmd.Targets) > 50 || cmd.ConversationID != "" || len(cmd.UserIDs) > 0 {
+	if len(cmd.Targets) == 0 || len(cmd.Targets) > maxMeetingTargets || cmd.ConversationID != "" || len(cmd.UserIDs) > 0 {
 		return nil, fail("invalid_request", 400)
 	}
 	seen := map[string]bool{}
@@ -71,11 +71,7 @@ func (s *Service) validateTargets(tx *gorm.DB, a Actor, cmd Command) ([]store.RT
 		target.InviterID = a.UserID
 		result = append(result, target)
 	}
-	limit := 49
-	if cmd.MediaMode == "video" {
-		limit = 15
-	}
-	if users > limit {
+	if users > MaxMeetingParticipants-1 {
 		return nil, fail("capacity_reached", 409)
 	}
 	return result, nil
@@ -149,7 +145,7 @@ func (s *Service) notifyTargetUsers(tx *gorm.DB, a Actor, session *store.RTCSess
 				return err
 			}
 		}
-		if err = s.inviteUsers(tx, a, session, []string{target.ID}); err != nil {
+		if err = s.inviteUsers(tx, a, session, []string{target.ID}, charge); err != nil {
 			return err
 		}
 	}

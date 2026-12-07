@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"app/internal/application/rtc"
 	"app/internal/store"
 	"github.com/google/uuid"
 	lk "github.com/livekit/protocol/livekit"
@@ -82,7 +83,7 @@ func rtcSoakMediaHealth(mode string, audio, video [][]rtcSourceCounter, now time
 	return nil
 }
 
-// This intentionally requires opt-in: it starts 50 real clients. Encoded media
+// This intentionally requires opt-in: it starts 100 real clients. Encoded media
 // is synthetic; it measures packet transport, not client decoding or device heat.
 func TestRTCLiveKitParticipantSoak(t *testing.T) {
 	if os.Getenv("LIVEKIT_TEST_SOAK") != "true" {
@@ -102,7 +103,7 @@ func TestRTCLiveKitParticipantSoak(t *testing.T) {
 	for _, tc := range []struct {
 		mode    string
 		members int
-	}{{"audio", 50}, {"video", 16}} {
+	}{{"audio", rtc.MaxMeetingParticipants}, {"video", rtc.MaxMeetingParticipants}} {
 		t.Run(tc.mode, func(t *testing.T) { runRTCParticipantSoak(t, tc.mode, tc.members, duration) })
 	}
 }

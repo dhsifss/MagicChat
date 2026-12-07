@@ -7,6 +7,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// MaxMeetingParticipants includes the host in both audio and video meetings.
+// Deployment resource quotas still apply independently of this room limit.
+const MaxMeetingParticipants = 100
+
+const maxMeetingTargets = 100
+
+func participantLimit(kind string) int {
+	if kind == "call" {
+		return 2
+	}
+	return MaxMeetingParticipants
+}
+
 // These checks run under the shared business advisory lock, in the same
 // transaction which allocates resources. Unconfirmed cleanup keeps its quota.
 func (s *Service) resourceAvailable(tx *gorm.DB, resource string, limit int, model any, condition string) error {

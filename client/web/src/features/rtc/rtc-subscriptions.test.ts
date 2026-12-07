@@ -33,7 +33,7 @@ function participant(identity: string) {
 it.each([4, 9])(
   "visible video count is capped at %i streams while off-page audio remains audible",
   (limit) => {
-    const participants = Array.from({ length: 16 }, (_, i) =>
+    const participants = Array.from({ length: 99 }, (_, i) =>
       participant(`p${i}`),
     )
     applyRTCSubscriptions(

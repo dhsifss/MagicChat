@@ -11,50 +11,59 @@ import (
 	"time"
 )
 
-func TestTargetedAudioMeetingSupportsMaximumInitialInvitationBatch(t *testing.T) {
-	for _, tc := range []struct{ total, burst int }{{total: 33}, {total: 49}, {total: 33, burst: 32}} {
-		t.Run(fmt.Sprintf("users=%d/custom_burst=%d", tc.total, tc.burst), func(t *testing.T) {
-			s, _, actors, _ := setup(t, "group")
-			if tc.burst > 0 {
-				s.cfg.InviteBurst = tc.burst
-			}
-			total := tc.total
-			cmd := Command{MediaMode: "audio"}
-			for i := 0; i < total; i++ {
-				guest := Actor{UserID: uuid.NewString()}
-				must(t, s.db.Create(&store.User{ID: guest.UserID, Email: guest.UserID + "@test.invalid", Name: "Guest", Status: "active"}).Error)
-				cmd.Targets = append(cmd.Targets, store.RTCTarget{Type: "user", ID: guest.UserID, ConversationID: targetConversation(t, s, "direct", actors[0], guest)})
-			}
-			requestKey := key()
-			created, err := s.Mutate(t.Context(), actors[0], "create", "", "", requestKey, cmd)
-			if tc.burst > 0 {
-				if _, code := ErrorInfo(err); code != "rate_limited" {
-					t.Fatalf("custom burst limit ignored: %v", err)
+func TestTargetedMeetingSupportsMaximumInitialInvitationBatch(t *testing.T) {
+	for _, mode := range []string{"audio", "video"} {
+		for _, tc := range []struct{ total, burst int }{{total: 99}, {total: 100}, {total: 99, burst: 64}, {total: 33, burst: 32}} {
+			t.Run(fmt.Sprintf("%s/users=%d/custom_burst=%d", mode, tc.total, tc.burst), func(t *testing.T) {
+				s, _, actors, group := setup(t, "group")
+				if tc.burst > 0 {
+					s.cfg.InviteBurst = tc.burst
 				}
-				for _, model := range []any{&store.RTCSession{}, &store.RTCInvitation{}, &store.RTCRoom{}, &store.RTCUserLease{}} {
-					var count int64
-					must(t, s.db.Model(model).Count(&count).Error)
-					if count != 0 {
-						t.Fatalf("limited batch left partial %T", model)
+				total := tc.total
+				cmd := Command{MediaMode: mode}
+				for i := 0; i < total; i++ {
+					guest := Actor{UserID: uuid.NewString()}
+					must(t, s.db.Create(&store.User{ID: guest.UserID, Email: guest.UserID + "@test.invalid", Name: "Guest", Status: "active"}).Error)
+					cmd.Targets = append(cmd.Targets, store.RTCTarget{Type: "user", ID: guest.UserID, ConversationID: targetConversation(t, s, "direct", actors[0], guest)})
+				}
+				if total == 99 {
+					cmd.Targets = append(cmd.Targets, store.RTCTarget{Type: "group", ID: group})
+				}
+				requestKey := key()
+				created, err := s.Mutate(t.Context(), actors[0], "create", "", "", requestKey, cmd)
+				if tc.burst > 0 || total == 100 {
+					want := "rate_limited"
+					if total == 100 {
+						want = "capacity_reached"
 					}
+					if _, code := ErrorInfo(err); code != want {
+						t.Fatalf("rejected batch: got %v, want %s", err, want)
+					}
+					for _, model := range []any{&store.RTCSession{}, &store.RTCTarget{}, &store.RTCInvitation{}, &store.RTCRoom{}, &store.RTCUserLease{}, &store.RTCNotification{}} {
+						var count int64
+						must(t, s.db.Model(model).Count(&count).Error)
+						if count != 0 {
+							t.Fatalf("limited batch left partial %T", model)
+						}
+					}
+					return
 				}
-				return
-			}
-			must(t, err)
-			view := created.(Snapshot)
-			retried, err := s.Mutate(t.Context(), actors[0], "create", "", "", requestKey, cmd)
-			must(t, err)
-			if retried.(Snapshot).ID != view.ID {
-				t.Fatal("creation retry duplicated the meeting")
-			}
-			var invitations, permits, cost int64
-			must(t, s.db.Model(&store.RTCInvitation{}).Where("session_id=? AND status='pending'", view.ID).Count(&invitations).Error)
-			must(t, s.db.Model(&store.RTCRequestPermit{}).Where("user_id=? AND category='invite'", actors[0].UserID).Count(&permits).Error)
-			must(t, s.db.Model(&store.RTCRequestPermit{}).Where("user_id=? AND category='invite'", actors[0].UserID).Select("COALESCE(SUM(cost),0)").Scan(&cost).Error)
-			if invitations != int64(total) || permits != int64(total) || cost != int64(total) {
-				t.Fatalf("invitations=%d permits=%d cost=%d, want %d", invitations, permits, cost, total)
-			}
-		})
+				must(t, err)
+				view := created.(Snapshot)
+				retried, err := s.Mutate(t.Context(), actors[0], "create", "", "", requestKey, cmd)
+				must(t, err)
+				if retried.(Snapshot).ID != view.ID {
+					t.Fatal("creation retry duplicated the meeting")
+				}
+				var invitations, permits, cost int64
+				must(t, s.db.Model(&store.RTCInvitation{}).Where("session_id=? AND status='pending'", view.ID).Count(&invitations).Error)
+				must(t, s.db.Model(&store.RTCRequestPermit{}).Where("user_id=? AND category='invite'", actors[0].UserID).Count(&permits).Error)
+				must(t, s.db.Model(&store.RTCRequestPermit{}).Where("user_id=? AND category='invite'", actors[0].UserID).Select("COALESCE(SUM(cost),0)").Scan(&cost).Error)
+				if invitations != int64(total) || permits != int64(total) || cost != int64(total) {
+					t.Fatalf("invitations=%d permits=%d cost=%d, want %d", invitations, permits, cost, total)
+				}
+			})
+		}
 	}
 }
 
