@@ -9,6 +9,7 @@ import DashboardPage from "@/pages/dashboard-page"
 import LoginPage from "@/pages/login-page"
 import MembersPage from "@/pages/members-page"
 import ReportsPage from "@/pages/reports-page"
+import OIDCPage from "@/pages/oidc-page"
 import SettingsPage from "@/pages/settings-page"
 
 export function App() {
@@ -39,6 +40,7 @@ export function App() {
         <Route element={<AppsPage />} path="apps" />
         <Route element={<ReportsPage />} path="reports" />
         <Route element={<SettingsPage />} path="settings" />
+        <Route element={<OIDCPage />} path="settings/oidc" />
       </Route>
       <Route
         element={

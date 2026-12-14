@@ -48,6 +48,21 @@ export default defineConfig({
     allowedHosts: ["maosite.cc"],
     port: 20070,
     proxy: {
+      "/oidc": {
+        target: clientApiProxyTarget,
+        changeOrigin: false,
+        secure: false,
+      },
+      "/.well-known/openid-configuration": {
+        target: clientApiProxyTarget,
+        changeOrigin: false,
+        secure: false,
+      },
+      "/integrations/v1": {
+        target: clientApiProxyTarget,
+        changeOrigin: false,
+        secure: false,
+      },
       "/api/client/document/collaboration": {
         changeOrigin: true,
         headers: { Origin: documentCollaborationProxyOrigin },

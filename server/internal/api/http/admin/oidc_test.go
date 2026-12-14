@@ -1,0 +1,153 @@
+package admin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"app/internal/application/adminauth"
+	"app/internal/application/oidcprovider"
+	"app/internal/config"
+	"app/internal/store"
+	"github.com/glebarez/sqlite"
+	"github.com/go-jose/go-jose/v3"
+	"github.com/google/uuid"
+	"github.com/labstack/echo/v4"
+	"gorm.io/gorm"
+)
+
+func oidcAdminRouter(t *testing.T, origin string) (*echo.Echo, *oidcprovider.Manager, *gorm.DB, *http.Cookie) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&store.AdminSession{}, &store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	manager := oidcprovider.NewManager(db, "https://chat.example")
+	auth := adminauth.NewService(adminauth.Dependencies{DB: db, Password: "oidc-test-password"})
+	api := NewAuthAPI(auth, auth)
+	router := echo.New()
+	api.RegisterPublicRoutes(router)
+	NewOIDCAPI(manager, origin).RegisterRoutes(router.Group("/api/admin", api.RequireSession))
+	login, err := auth.Login(context.Background(), adminauth.LoginCommand{Email: "admin", Password: "oidc-test-password"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return router, manager, db, &http.Cookie{Name: AdminSessionCookieName, Value: login.Session.Token}
+}
+func TestOIDCAdminAuthenticationValidationAndNoSecrets(t *testing.T) {
+	const origin = "https://chat.example:1443"
+	router, manager, _, cookie := oidcAdminRouter(t, origin)
+	call := func(method, path, body, origin string, authenticated bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "https://chat.example:1443/api/admin/oidc"+path, strings.NewReader(body))
+		if authenticated {
+			req.AddCookie(cookie)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call("GET", "", "", "", false); rec.Code != 401 {
+		t.Fatal("unauthenticated admin read")
+	}
+	if rec := call("PUT", "", `{"expected_version":1,"enabled":true}`, "https://evil.example", true); rec.Code != 403 {
+		t.Fatalf("cross-origin write %d", rec.Code)
+	}
+	if rec := call("PUT", "", `{"expected_version":1,"enabled":true}`, "", true); rec.Code != 403 {
+		t.Fatal("write without origin proof")
+	}
+	state, err := manager.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := call("PUT", "", fmt.Sprintf(`{"expected_version":%d,"enabled":true}`, state.Version), origin, true)
+	if rec.Code != 200 {
+		t.Fatalf("enable %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"d":`) || strings.Contains(rec.Body.String(), "token_secret") {
+		t.Fatal("private server material leaked")
+	}
+	state, _ = manager.Get(context.Background())
+	if !state.Enabled || len(state.SigningKeys.Keys) != 1 {
+		t.Fatal("enable did not initialize keys")
+	}
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", Name: "MagicDoc", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, JWKS: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "rp", Algorithm: "RS256", Use: "sig"}}}}
+	input := map[string]any{"expected_version": state.Version, "client": client}
+	body, _ := json.Marshal(input)
+	rec = call("POST", "/clients", string(body), origin, true)
+	if rec.Code != 201 {
+		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
+	}
+	rec = call("POST", "/clients", string(body), origin, true)
+	if rec.Code != 409 {
+		t.Fatalf("stale write %d %s", rec.Code, rec.Body.String())
+	}
+	state, _ = manager.Get(context.Background())
+	client.JWKS.Keys[0].Key = key
+	input["expected_version"] = state.Version
+	input["client"] = client
+	body, _ = json.Marshal(input)
+	rec = call("PUT", "/clients/docs", string(body), origin, true)
+	if rec.Code != 400 {
+		t.Fatalf("private client key %d %s", rec.Code, rec.Body.String())
+	}
+	rec = call("PUT", "", fmt.Sprintf(`{"expected_version":%d,"enabled":false,"signing_keys":[]}`, state.Version), origin, true)
+	if rec.Code != 400 {
+		t.Fatal("admin attempted signing key injection accepted")
+	}
+	rec = call("DELETE", "/clients/docs", fmt.Sprintf(`{"expected_version":%d}`, state.Version), origin, true)
+	if rec.Code != 200 {
+		t.Fatalf("delete %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestOIDCProductionOriginRemainsStrict(t *testing.T) {
+	api := NewOIDCAPI(nil, "https://chat.example:1443")
+	for _, tc := range []struct {
+		name, origin, referer, site string
+		trusted                     bool
+	}{
+		{name: "production", origin: "https://chat.example:1443", site: "same-origin", trusted: true},
+		{name: "production referer", referer: "https://chat.example:1443/settings/oidc", trusted: true},
+		{name: "unadapted local development", origin: "http://localhost:20060", site: "same-origin"},
+		{name: "unadapted local referer", referer: "http://localhost:20060/settings/oidc", site: "same-origin"},
+		{name: "cross site", origin: "https://evil.example", site: "cross-site"},
+		{name: "cross site with production header", origin: "https://chat.example:1443", site: "cross-site"},
+		{name: "same site different origin", origin: "https://chat.example", site: "same-site"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("PUT", "https://chat.example:1443/api/admin/oidc", nil)
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.referer != "" {
+				req.Header.Set("Referer", tc.referer)
+			}
+			if tc.site != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			c := echo.New().NewContext(req, httptest.NewRecorder())
+			if got := api.trustedWrite(c); got != tc.trusted {
+				t.Fatalf("trusted=%v want %v", got, tc.trusted)
+			}
+		})
+	}
+}

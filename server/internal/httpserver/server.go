@@ -9,6 +9,7 @@ import (
 
 	adminapi "app/internal/api/http/admin"
 	clientapi "app/internal/api/http/client"
+	oidcapi "app/internal/api/http/oidc"
 	"app/internal/appconnection"
 	"app/internal/application/account"
 	"app/internal/application/accountdeactivation"
@@ -28,6 +29,7 @@ import (
 	messageapp "app/internal/application/message"
 	messagecontentapp "app/internal/application/messagecontent"
 	mobilepushapp "app/internal/application/mobilepush"
+	"app/internal/application/oidcprovider"
 	projectapp "app/internal/application/project"
 	reportapp "app/internal/application/report"
 	"app/internal/application/rtc"
@@ -319,6 +321,11 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	router := echo.New()
 	router.HideBanner = true
 	router.HidePort = true
+	oidcManager := oidcprovider.NewManager(db, cfg.Server.ClientOrigin())
+	oidcapi.RegisterManaged(router, oidcManager, server.accounts)
+	if workerContext != nil {
+		go oidcManager.RunWorker(workerContext)
+	}
 
 	router.GET("/healthz", func(c echo.Context) error {
 		return success(c, http.StatusOK, map[string]any{"status": "ok"})
@@ -363,6 +370,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 
 	admin := router.Group("/api/admin", server.adminAuthAPI.RequireSession)
 	server.adminSettings.RegisterRoutes(admin)
+	adminapi.NewOIDCAPI(oidcManager, cfg.Server.AdminOrigin()).RegisterRoutes(admin)
 	server.adminPasswordLogin.RegisterRoutes(admin)
 	server.adminEmailLogin.RegisterRoutes(admin)
 	server.adminDashboard.RegisterRoutes(admin)

@@ -1,0 +1,315 @@
+// Package oidcprovider is MagicChat's OpenID Provider. External identity-provider
+// consumption remains in externalauth; document ACLs remain in MagicDoc.
+package oidcprovider
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"time"
+
+	"app/internal/config"
+	"app/internal/store"
+	"github.com/go-jose/go-jose/v3"
+	jwtv5 "github.com/golang-jwt/jwt/v5"
+	"github.com/ory/fosite"
+	"github.com/ory/fosite/compose"
+	"github.com/ory/fosite/handler/openid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const Audience = "magicchat-integrations"
+
+type Service struct {
+	Storage *Storage
+	OAuth   fosite.OAuth2Provider
+	Config  *config.OIDCConfig
+	secret  []byte
+}
+
+func newProvider(db *gorm.DB, cfg *config.OIDCConfig) (*Service, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	secret, _ := hex.DecodeString(cfg.TokenSecret)
+	s := &Service{Storage: &Storage{DB: db, Config: cfg}, Config: cfg, secret: secret}
+	fc := &fosite.Config{GlobalSecret: secret, IDTokenIssuer: cfg.Issuer, TokenURL: cfg.Issuer + "/oidc/token", AccessTokenLifespan: 5 * time.Minute, AuthorizeCodeLifespan: time.Minute, IDTokenLifespan: 5 * time.Minute, RefreshTokenLifespan: 24 * time.Hour, RefreshTokenScopes: []string{}, EnforcePKCE: true, ScopeStrategy: fosite.ExactScopeStrategy, SendDebugMessagesToClients: false}
+	signer := newSigningKeyRing(cfg)
+	s.OAuth = compose.Compose(fc, s.Storage, &compose.CommonStrategy{CoreStrategy: compose.NewOAuth2HMACStrategy(fc), OpenIDConnectTokenStrategy: &openid.DefaultStrategy{Signer: signer, Config: fc}, Signer: signer}, compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2ClientCredentialsGrantFactory, compose.OAuth2RefreshTokenGrantFactory, compose.OpenIDConnectExplicitFactory, compose.OpenIDConnectRefreshFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory, compose.OAuth2PKCEFactory)
+	return s, nil
+}
+func New(db *gorm.DB, cfg *config.OIDCConfig) (*Service, error) {
+	s, err := newProvider(db, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Storage.ReconcileApprovals(context.Background()); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+func (s *Service) SID(client, parent string) string {
+	m := hmac.New(sha256.New, s.secret)
+	reg, _ := s.Storage.Registration(client)
+	m.Write([]byte(fmt.Sprintf("sid\x00%s\x00%s\x00%d", client, parent, reg.Generation)))
+	return hex.EncodeToString(m.Sum(nil))
+}
+func securityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; form-action 'self'")
+}
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func fail(w http.ResponseWriter, status int, code string) {
+	writeJSON(w, status, map[string]string{"error": code})
+}
+func (s *Service) Discovery(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w)
+	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"private_key_jwt"}, "token_endpoint_auth_signing_alg_values_supported": []string{"RS256"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
+}
+func (s *Service) JWKS(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w)
+	keys := []jose.JSONWebKey{}
+	for _, k := range s.Config.SigningKeys {
+		keys = append(keys, k.Public())
+	}
+	writeJSON(w, 200, jose.JSONWebKeySet{Keys: keys})
+}
+
+// Atomic buffers the HTTP response until commit. The registered client row lock
+// serializes code use and refresh rotation across replicas, including replay revocation.
+func (s *Service) Atomic(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		securityHeaders(w)
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if e := r.ParseForm(); e != nil {
+			fail(w, 400, "invalid_request")
+			return
+		}
+		for _, v := range r.Form {
+			if len(v) != 1 {
+				fail(w, 400, "invalid_request")
+				return
+			}
+		}
+		id := r.Form.Get("client_id")
+		if id == "" {
+			id = "provider"
+		}
+		rec := httptest.NewRecorder()
+		err := s.Storage.db(r.Context()).Transaction(func(tx *gorm.DB) error {
+			// Unknown clients must not create unbounded lock rows.
+			if _, ok := s.Storage.Registration(id); !ok {
+				id = "provider"
+			}
+			if e := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&store.OIDCClientLock{ID: id}).Error; e != nil {
+				return e
+			}
+			var lock store.OIDCClientLock
+			if e := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&lock, "id = ?", id).Error; e != nil {
+				return e
+			}
+			ctx := context.WithValue(r.Context(), transactionKey{}, tx)
+			if r.URL.Path == "/oidc/token" || r.URL.Path == "/oidc/revoke" {
+				ctx = context.WithValue(ctx, clientKey{}, r.PostForm.Get("client_id"))
+			}
+			next(rec, r.WithContext(ctx))
+			return nil
+		})
+		if err != nil {
+			fail(w, 500, "server_error")
+			return
+		}
+		for k, v := range rec.Header() {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(rec.Code)
+		_, _ = w.Write(rec.Body.Bytes())
+	}
+}
+func (s *Service) validAssertion(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" || r.PostForm.Get("client_secret") != "" || r.PostForm.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
+		return false
+	}
+	cl, ok := s.Storage.Registration(r.PostForm.Get("client_id"))
+	if !ok {
+		return false
+	}
+	_, err := jwtv5.ParseWithClaims(r.PostForm.Get("client_assertion"), &assertionClaims{}, func(t *jwtv5.Token) (any, error) {
+		kid, _ := t.Header["kid"].(string)
+		for _, k := range cl.JWKS.Keys {
+			if k.KeyID == kid {
+				return k.Key, nil
+			}
+		}
+		return nil, fmt.Errorf("unknown kid")
+	}, jwtv5.WithValidMethods([]string{"RS256"}), jwtv5.WithAudience(s.Config.Issuer+"/oidc/token"), jwtv5.WithIssuer(cl.ID), jwtv5.WithSubject(cl.ID), jwtv5.WithExpirationRequired(), jwtv5.WithIssuedAt())
+	// Fosite additionally authenticates the assertion and atomically records jti.
+	return err == nil
+}
+
+// The lifetime limit and required issued-at apply in addition to signature and registered audience.
+type assertionClaims struct{ jwtv5.RegisteredClaims }
+
+func (c assertionClaims) Validate() error {
+	audience, err := c.GetAudience()
+	if err != nil || len(audience) != 1 {
+		return fmt.Errorf("exact token audience required")
+	}
+	i, e := c.GetIssuedAt()
+	if e != nil || i == nil {
+		return fmt.Errorf("iat required")
+	}
+	exp, e := c.GetExpirationTime()
+	if e != nil || exp == nil || exp.Sub(i.Time) > time.Minute || !exp.After(i.Time) || i.After(time.Now()) {
+		return fmt.Errorf("invalid assertion lifetime")
+	}
+	return nil
+}
+
+func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	if !s.validAssertion(r) {
+		fail(w, 401, "invalid_client")
+		return
+	}
+	// Authentication assertion replay records and intentional replay revocations
+	// from NewAccessRequest must commit even when the request is rejected. Stage
+	// its PKCE consumption instead of rolling back all request-phase mutations.
+	pendingPKCE := []string{}
+	ctx := context.WithValue(r.Context(), pendingPKCEKey{}, &pendingPKCE)
+	req, e := s.OAuth.NewAccessRequest(ctx, r, newSession())
+	if e != nil {
+		s.OAuth.WriteAccessError(ctx, w, req, e)
+		return
+	}
+	req.GetSession().(*Session).IDTokenHeaders().Add("kid", s.Config.SigningKeys[0].KeyID)
+	reg, _ := s.Storage.Registration(req.GetClient().GetID())
+	allowed := reg.Scopes
+	if req.GetGrantTypes().ExactOne("client_credentials") {
+		allowed = reg.ServiceScopes
+		req.GetSession().(*Session).Generation = reg.Generation
+		for _, scope := range req.GetRequestedScopes() {
+			if !contains(allowed, scope) {
+				s.OAuth.WriteAccessError(ctx, w, req, fosite.ErrInvalidScope)
+				return
+			}
+			req.GrantScope(scope)
+		}
+		req.GrantAudience(Audience)
+		req.GetSession().(*Session).IDTokenHeaders().Add("kid", s.Config.SigningKeys[0].KeyID)
+	}
+	for _, scope := range req.GetGrantedScopes() {
+		if !contains(allowed, scope) {
+			s.OAuth.WriteAccessError(ctx, w, req, fosite.ErrInvalidScope)
+			return
+		}
+	}
+	// Commit PKCE consumption together with code consumption and token creation.
+	// A response failure restores all three without undoing replay protection.
+	db := s.Storage.db(ctx)
+	if db.SavePoint("oidc_issue").Error != nil {
+		fail(w, 500, "server_error")
+		return
+	}
+	for _, signature := range pendingPKCE {
+		if err := s.Storage.remove(ctx, "pkce", signature); err != nil {
+			_ = db.RollbackTo("oidc_issue").Error
+			s.OAuth.WriteAccessError(ctx, w, req, fosite.ErrServerError.WithWrap(err))
+			return
+		}
+	}
+	resp, e := s.OAuth.NewAccessResponse(ctx, req)
+	if e != nil {
+		_ = db.RollbackTo("oidc_issue").Error
+		s.OAuth.WriteAccessError(ctx, w, req, e)
+		return
+	}
+	s.OAuth.WriteAccessResponse(ctx, w, req, resp)
+}
+func (s *Service) Revoke(w http.ResponseWriter, r *http.Request) {
+	if !s.validAssertion(r) {
+		fail(w, 401, "invalid_client")
+		return
+	}
+	e := s.OAuth.NewRevocationRequest(r.Context(), r)
+	s.OAuth.WriteRevocationResponse(r.Context(), w, e)
+}
+
+func (s *Service) Authenticate(ctx context.Context, token string, scope string, user bool) (fosite.AccessRequester, error) {
+	use, req, e := s.OAuth.IntrospectToken(ctx, token, fosite.AccessToken, newSession(), scope)
+	if e != nil || use != fosite.AccessToken || req == nil || !req.GetGrantedAudience().Has(Audience) {
+		return nil, fosite.ErrRequestUnauthorized
+	}
+	if user != (req.GetSession().GetSubject() != "") {
+		return nil, fosite.ErrRequestUnauthorized
+	}
+	return req, nil
+}
+func bearer(r *http.Request) string {
+	parts := strings.Split(r.Header.Get("Authorization"), " ")
+	if len(parts) == 2 && parts[0] == "Bearer" {
+		return parts[1]
+	}
+	return ""
+}
+func (s *Service) Userinfo(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w)
+	req, e := s.Authenticate(r.Context(), bearer(r), "openid", true)
+	if e != nil {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		fail(w, 401, "invalid_token")
+		return
+	}
+	var user store.User
+	if s.Storage.db(r.Context()).First(&user, "id = ?", req.GetSession().GetSubject()).Error != nil {
+		fail(w, 401, "invalid_token")
+		return
+	}
+	result := map[string]any{"sub": user.ID}
+	if req.GetGrantedScopes().Has("profile") {
+		result["name"] = user.Name
+		if picture, err := url.Parse(user.Avatar); err == nil && user.Avatar != "" {
+			result["picture"] = user.Avatar
+			if !picture.IsAbs() {
+				issuer, _ := url.Parse(s.Config.Issuer + "/")
+				result["picture"] = issuer.ResolveReference(picture).String()
+			}
+		}
+	}
+	if req.GetGrantedScopes().Has("email") {
+		result["email"] = user.Email
+	}
+	writeJSON(w, 200, result)
+}
+
+// Token calls use this buffer helper in tests as well as native bootstrap validation.
+func decodeJSON(r *http.Request, v any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(v); e != nil {
+		return e
+	}
+	if e := d.Decode(new(any)); e != io.EOF {
+		return fmt.Errorf("trailing JSON")
+	}
+	return nil
+}

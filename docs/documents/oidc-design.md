@@ -1,6 +1,6 @@
 # MagicChat OIDC 与独立文档服务集成设计
 
-状态：设计草案 v1，尚未实现。
+状态：设计草案 v1。MagicChat OIDC Provider 已实现，配置、接口与当前接入边界见 [Provider 实现说明](oidc-provider.md)；MagicDoc 及资源/授权集成仍按本文分阶段落地。
 
 MagicChat 提供身份、用户与群组关系，MagicDoc 独立管理资源、正文和文档授权。首期由标准 OIDC、受限集成 API、MagicDoc ACL、短有效性租约、独立通知和客户端登录引导组成。
 

@@ -26,13 +26,35 @@ export function LoginPage() {
     thirdPartyProviders,
   } = useAppInfo()
   const navigate = useNavigate()
+  const candidate = new URLSearchParams(window.location.search).get(
+    "oidc_return"
+  )
+  const oidcReturn =
+    candidate && /^\/oidc\/resume\?request=[A-Za-z0-9_-]{43}$/.test(candidate)
+      ? candidate
+      : null
+  const oidcAuthenticated =
+    new URLSearchParams(window.location.search).get("oidc_authenticated") ===
+    "1"
+  const requireOIDCLogin = oidcReturn !== null
+  useEffect(() => {
+    if (authenticated && oidcAuthenticated && oidcReturn)
+      window.location.assign(oidcReturn)
+  }, [authenticated, oidcAuthenticated, oidcReturn])
+  function finishLogin() {
+    if (oidcReturn) {
+      window.location.assign(oidcReturn)
+    } else {
+      navigate("/init", { replace: true })
+    }
+  }
   const hasThirdPartyProviders = thirdPartyProviders.length > 0
 
   useEffect(() => {
-    if (authenticated) {
+    if (authenticated && !requireOIDCLogin) {
       navigate("/init", { replace: true })
     }
-  }, [authenticated, navigate])
+  }, [authenticated, navigate, requireOIDCLogin])
 
   async function handleLogin(credentials: {
     account: string
@@ -40,7 +62,7 @@ export function LoginPage() {
   }) {
     await clientLogin(credentials)
     setAuthenticated(true)
-    navigate("/init", { replace: true })
+    finishLogin()
   }
 
   async function handleEmailCodeLogin(credentials: {
@@ -49,7 +71,7 @@ export function LoginPage() {
   }) {
     await clientEmailCodeLogin(credentials)
     setAuthenticated(true)
-    navigate("/init", { replace: true })
+    finishLogin()
   }
 
   async function handleRequestEmailCode(email: string) {
@@ -101,7 +123,7 @@ export function LoginPage() {
                       <a
                         href={`/api/client/auth/third-party/${encodeURIComponent(
                           provider.key
-                        )}/start?redirect=/init`}
+                        )}/start?redirect=${encodeURIComponent(oidcReturn ? `/login?oidc_return=${encodeURIComponent(oidcReturn)}&oidc_authenticated=1` : "/init")}`}
                       >
                         <LogInIcon data-icon="inline-start" />
                         使用 {provider.name} 登录

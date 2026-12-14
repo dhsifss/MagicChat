@@ -14,6 +14,7 @@ import {
   XIcon,
 } from "lucide-react"
 import { useEffect, useId, useState, type FormEvent } from "react"
+import { Link } from "react-router-dom"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -561,6 +562,19 @@ export default function SettingsPage() {
         </Card>
       </div>
       <EmailLoginSettingsCard />
+      <Card>
+        <CardHeader>
+          <CardTitle>OIDC 身份服务</CardTitle>
+        </CardHeader>
+        <CardContent className="flex items-center justify-between gap-4">
+          <p className="text-sm text-muted-foreground">
+            管理使用 MagicChat 账号登录的接入客户端。
+          </p>
+          <Button render={<Link to="/settings/oidc" />} variant="outline">
+            配置 OIDC
+          </Button>
+        </CardContent>
+      </Card>
     </div>
   )
 }
