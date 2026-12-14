@@ -1,0 +1,69 @@
+diff --git a/pkg/rtc/room.go b/pkg/rtc/room.go
+--- a/pkg/rtc/room.go
++++ b/pkg/rtc/room.go
+@@ -1579,9 +1579,22 @@
+ 
+ // for protocol 3, send only changed updates
+ func (r *Room) sendSpeakerChanges(speakers []*livekit.SpeakerInfo) {
++	// Active microphone subscriptions require discovery before subscribing.
++	// Only visible room members are eligible for room-wide speaker metadata.
++	var visible []*livekit.SpeakerInfo
++	for _, speaker := range speakers {
++		publisher := r.GetParticipantByID(livekit.ParticipantID(speaker.Sid))
++		if publisher != nil && !publisher.Hidden() {
++			visible = append(visible, speaker)
++		}
++	}
+ 	for _, p := range r.GetParticipants() {
+ 		if p.ProtocolVersion().SupportsSpeakerChanged() {
+-			_ = p.SendSpeakerUpdate(speakers, false)
++			if p.CanSubscribe() {
++				_ = p.SendSpeakerUpdate(visible, true)
++			} else {
++				_ = p.SendSpeakerUpdate(speakers, false)
++			}
+ 		}
+ 	}
+ }
+diff --git a/pkg/rtc/room_speaker_discovery_test.go b/pkg/rtc/room_speaker_discovery_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/rtc/room_speaker_discovery_test.go
+@@ -0,0 +1,37 @@
++package rtc
++
++import (
++ "testing"
++ "github.com/livekit/protocol/livekit"
++ "github.com/livekit/livekit-server/pkg/rtc/types/typesfakes"
++ "github.com/livekit/livekit-server/pkg/rtc/types"
++ "github.com/stretchr/testify/require"
++)
++
++func TestRoomSpeakerDiscoveryRespectsHiddenPublishersAndPermissions(t *testing.T) {
++ rm:=newRoomWithParticipants(t,testRoomOpts{num:3, protocol:types.CurrentProtocol})
++ participants:=rm.GetParticipants()
++ receiver:=participants[0].(*typesfakes.FakeLocalParticipant)
++ visible:=participants[1].(*typesfakes.FakeLocalParticipant)
++ hidden:=participants[2].(*typesfakes.FakeLocalParticipant)
++ hidden.HiddenReturns(true)
++ receiver.CanSubscribeReturns(true)
++ updates:=[]*livekit.SpeakerInfo{{Sid:string(visible.ID()),Level:1,Active:true},{Sid:string(hidden.ID()),Level:1,Active:true},{Sid:"PA_gone",Active:true}}
++ before:=receiver.SendSpeakerUpdateCallCount()
++ rm.sendSpeakerChanges(updates)
++ received,force:=receiver.SendSpeakerUpdateArgsForCall(before)
++ require.True(t,force)
++ require.Len(t,received,1)
++ require.Equal(t,string(visible.ID()),received[0].Sid)
++ receiver.CanSubscribeReturns(false)
++ before=receiver.SendSpeakerUpdateCallCount()
++ rm.sendSpeakerChanges(updates)
++ _,force=receiver.SendSpeakerUpdateArgsForCall(before)
++ require.False(t,force)
++ receiver.CanSubscribeReturns(true)
++ before=receiver.SendSpeakerUpdateCallCount()
++ rm.sendSpeakerChanges([]*livekit.SpeakerInfo{{Sid:string(visible.ID()),Active:false}})
++ received,force=receiver.SendSpeakerUpdateArgsForCall(before)
++ require.True(t,force)
++ require.False(t,received[0].Active)
++}

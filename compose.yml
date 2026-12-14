@@ -116,14 +116,17 @@ services:
 
   livekit:
     profiles: [rtc]
-    image: livekit/livekit-server:v1.13.11
+    image: magicchat/rtc-sfu:speaker-discovery
+    build:
+      context: .
+      dockerfile: deploy/livekit/Dockerfile
     restart: unless-stopped
     command: ["--config", "/etc/livekit.yaml", "--keys", "${LIVEKIT_API_KEY:-magicchat}: ${LIVEKIT_API_SECRET:-}"]
     volumes:
       - ./deploy/livekit/livekit.yaml:/etc/livekit.yaml:ro
     ports:
       - "7881:7881/tcp"
-      - "7882:7882/udp"
+      - "7882-7889:7882-7889/udp"
     expose:
       - "7880"
 

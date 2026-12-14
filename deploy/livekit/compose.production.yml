@@ -2,7 +2,10 @@
 # The business server reaches 7880 over a private network. TURN owns TCP 443.
 services:
   livekit:
-    image: livekit/livekit-server:v1.13.11
+    image: magicchat/rtc-sfu:speaker-discovery
+    build:
+      context: ../..
+      dockerfile: deploy/livekit/Dockerfile
     restart: unless-stopped
     stop_grace_period: 10m
     command: ["--config", "/etc/livekit.yaml"]
@@ -34,7 +37,7 @@ services:
     ports:
       - "${LIVEKIT_PRIVATE_IP:?Set a private bind IP reachable by MagicChat}:7880:7880/tcp"
       - "7881:7881/tcp"
-      - "7882:7882/udp"
+      - "7882-7889:7882-7889/udp"
       - "443:443/tcp"
       - "3478:3478/udp"
       - "30000-30100:30000-30100/udp"

@@ -1,0 +1,315 @@
+diff --git a/pkg/sfu/rtpstats/rtpstats_sender.go b/pkg/sfu/rtpstats/rtpstats_sender.go
+--- a/pkg/sfu/rtpstats/rtpstats_sender.go
++++ b/pkg/sfu/rtpstats/rtpstats_sender.go
+@@ -372,7 +372,7 @@
+ 	jitterFromRR    float64
+ 	maxJitterFromRR float64
+ 
+-	snInfos []snInfo
++	snInfos snInfoCache
+ 
+ 	layerLockPlis    uint32
+ 	lastLayerLockPli time.Time
+@@ -387,7 +387,7 @@
+ func NewRTPStatsSender(params RTPStatsParams, cacheSize int) *RTPStatsSender {
+ 	return &RTPStatsSender{
+ 		rtpStatsBase:         newRTPStatsBase(params),
+-		snInfos:              make([]snInfo, cacheSize),
++		snInfos:              newSnInfoCache(cacheSize),
+ 		nextSenderSnapshotID: cFirstSnapshotID,
+ 		senderSnapshots:      make([]senderSnapshot, 2),
+ 	}
+@@ -419,8 +419,7 @@
+ 	r.jitterFromRR = from.jitterFromRR
+ 	r.maxJitterFromRR = from.maxJitterFromRR
+ 
+-	r.snInfos = make([]snInfo, len(from.snInfos))
+-	copy(r.snInfos, from.snInfos)
++	r.snInfos = from.snInfos.clone()
+ 
+ 	r.layerLockPlis = from.layerLockPlis
+ 	r.lastLayerLockPli = from.lastLayerLockPli
+@@ -1316,12 +1315,12 @@
+ 
+ func (r *RTPStatsSender) getSnInfoOutOfOrderSlot(esn uint64, ehsn uint64) int {
+ 	offset := int64(ehsn - esn)
+-	if offset >= int64(len(r.snInfos)) || offset < 0 {
++	if offset >= int64(r.snInfos.size) || offset < 0 {
+ 		// too old OR too new (i. e. ahead of highest)
+ 		return -1
+ 	}
+ 
+-	return int(esn) % len(r.snInfos)
++	return int(esn) % r.snInfos.size
+ }
+ 
+ func (r *RTPStatsSender) setSnInfo(esn uint64, ehsn uint64, pktSize uint16, hdrSize uint8, payloadSize uint16, marker bool, isOutOfOrder bool) {
+@@ -1332,10 +1331,10 @@
+ 			return
+ 		}
+ 	} else {
+-		slot = int(esn) % len(r.snInfos)
+-	}
+-
+-	snInfo := &r.snInfos[slot]
++		slot = int(esn) % r.snInfos.size
++	}
++
++	snInfo := r.snInfos.writable(slot)
+ 	snInfo.pktSize = pktSize
+ 	snInfo.hdrSize = hdrSize
+ 	snInfo.flags = 0
+@@ -1355,13 +1354,13 @@
+ 		return
+ 	}
+ 
+-	if extEndExclusive-extStartInclusive > uint64(len(r.snInfos)) {
+-		clear(r.snInfos)
++	if extEndExclusive-extStartInclusive > uint64(r.snInfos.size) {
++		r.snInfos.clear()
+ 		return
+ 	}
+ 
+ 	for esn := extStartInclusive; esn != extEndExclusive; esn++ {
+-		r.snInfos[int(esn)%len(r.snInfos)] = snInfo{}
++		r.snInfos.clearSlot(int(esn) % r.snInfos.size)
+ 	}
+ }
+ 
+@@ -1371,7 +1370,7 @@
+ 		return false
+ 	}
+ 
+-	return r.snInfos[slot].pktSize == 0
++	return r.snInfos.get(slot).pktSize == 0
+ }
+ 
+ func (r *RTPStatsSender) getIntervalStats(
+@@ -1381,7 +1380,7 @@
+ ) (intervalStats intervalStats) {
+ 	upperBound := ehsn + 1
+ 	lowerBound := uint64(0)
+-	if n := uint64(len(r.snInfos)); n != 0 && ehsn >= n-1 {
++	if n := uint64(r.snInfos.size); n != 0 && ehsn >= n-1 {
+ 		lowerBound = ehsn - n + 1
+ 	}
+ 	extStartInclusiveClamped := max(min(extStartInclusive, upperBound), lowerBound)
+@@ -1390,7 +1389,7 @@
+ 	intervalStats.packetsNotFoundMetadata = (extEndExclusive - extStartInclusive) - (extEndExclusiveClamped - extStartInclusiveClamped)
+ 
+ 	for esn := extStartInclusiveClamped; esn != extEndExclusiveClamped; esn++ {
+-		snInfo := &r.snInfos[int(esn)%len(r.snInfos)]
++		snInfo := r.snInfos.get(int(esn) % r.snInfos.size)
+ 		switch {
+ 		case snInfo.pktSize == 0:
+ 			intervalStats.packetsLostFeed++
+diff --git a/pkg/sfu/rtpstats/sninfo_cache.go b/pkg/sfu/rtpstats/sninfo_cache.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/sfu/rtpstats/sninfo_cache.go
+@@ -0,0 +1,54 @@
++package rtpstats
++
++// Retain the full logical history while allocating storage only for written
++// pages. Missing pages read as zero, exactly like an unused dense ring slot.
++// The owning RTPStatsSender lock protects all accesses.
++const snInfoPageSize = 256
++
++type snInfoPage [snInfoPageSize]snInfo
++
++type snInfoCache struct {
++	size  int
++	pages []*snInfoPage
++}
++
++func newSnInfoCache(size int) snInfoCache {
++	return snInfoCache{size: size, pages: make([]*snInfoPage, (size+snInfoPageSize-1)/snInfoPageSize)}
++}
++
++func (c *snInfoCache) get(slot int) snInfo {
++	page := c.pages[slot/snInfoPageSize]
++	if page == nil {
++		return snInfo{}
++	}
++	return page[slot%snInfoPageSize]
++}
++
++func (c *snInfoCache) writable(slot int) *snInfo {
++	i := slot / snInfoPageSize
++	if c.pages[i] == nil {
++		c.pages[i] = new(snInfoPage)
++	}
++	return &c.pages[i][slot%snInfoPageSize]
++}
++
++func (c *snInfoCache) clearSlot(slot int) {
++	if page := c.pages[slot/snInfoPageSize]; page != nil {
++		page[slot%snInfoPageSize] = snInfo{}
++	}
++}
++
++func (c *snInfoCache) clear() {
++	clear(c.pages)
++}
++
++func (c *snInfoCache) clone() snInfoCache {
++	cloned := newSnInfoCache(c.size)
++	for i, page := range c.pages {
++		if page != nil {
++			cloned.pages[i] = new(snInfoPage)
++			*cloned.pages[i] = *page
++		}
++	}
++	return cloned
++}
+diff --git a/pkg/sfu/rtpstats/sninfo_cache_test.go b/pkg/sfu/rtpstats/sninfo_cache_test.go
+new file mode 100644
+--- /dev/null
++++ b/pkg/sfu/rtpstats/sninfo_cache_test.go
+@@ -0,0 +1,146 @@
++package rtpstats
++
++import (
++	"math/rand"
++	"reflect"
++	"testing"
++)
++
++func TestSparseMetadataMatchesDenseRing(t *testing.T) {
++	for _, size := range []int{1, 255, 256, 257, 1024, 8192} {
++		cache := newSnInfoCache(size)
++		dense := make([]snInfo, size)
++		rng := rand.New(rand.NewSource(int64(size)))
++		for i := 0; i < 20000; i++ {
++			slot := rng.Intn(size)
++			switch rng.Intn(100) {
++			case 0:
++				cache.clear()
++				clear(dense)
++			case 1, 2, 3, 4:
++				cache.clearSlot(slot)
++				dense[slot] = snInfo{}
++			default:
++				value := snInfo{pktSize: uint16(rng.Intn(1400)), hdrSize: uint8(rng.Intn(32)), flags: snInfoFlag(rng.Intn(8))}
++				*cache.writable(slot) = value
++				dense[slot] = value
++			}
++			probe := rng.Intn(size)
++			if cache.get(probe) != dense[probe] {
++				t.Fatalf("size=%d operation=%d slot=%d", size, i, probe)
++			}
++		}
++		clone := cache.clone()
++		for slot, value := range dense {
++			if cache.get(slot) != value || clone.get(slot) != value {
++				t.Fatalf("clone mismatch size=%d slot=%d", size, slot)
++			}
++		}
++		*clone.writable(0) = snInfo{pktSize: 65535}
++		if cache.get(0) != dense[0] {
++			t.Fatal("clone shares writable pages")
++		}
++	}
++}
++
++func TestSparseSenderPreservesMetadataAcrossWrapAndGaps(t *testing.T) {
++	const size = 257
++	r := NewRTPStatsSender(RTPStatsParams{}, size)
++	dense := make([]snInfo, size)
++	for seq := uint64(65500); seq < 68000; seq++ {
++		if seq%7 == 0 {
++			r.clearSnInfos(seq, seq+1)
++			dense[int(seq)%size] = snInfo{}
++		} else {
++			r.setSnInfo(seq, seq, 100, 12, 88, seq%3 == 0, false)
++			flags := snInfoFlag(0)
++			if seq%3 == 0 {
++				flags = snInfoFlagMarker
++			}
++			dense[int(seq)%size] = snInfo{pktSize: 100, hdrSize: 12, flags: flags}
++		}
++		if seq > 65500+size {
++			var expected intervalStats
++			for esn := seq - size + 1; esn <= seq; esn++ {
++				value := dense[int(esn)%size]
++				if value.pktSize == 0 {
++					expected.packetsLostFeed++
++				} else {
++					expected.packets++
++					expected.bytes += 100
++					expected.headerBytes += 12
++				}
++				if value.flags&snInfoFlagMarker != 0 {
++					expected.frames++
++				}
++			}
++			actual := r.getIntervalStats(seq-size+1, seq+1, seq)
++			if !reflect.DeepEqual(actual, expected) {
++				t.Fatalf("seq=%d actual=%+v expected=%+v", seq, actual, expected)
++			}
++		}
++	}
++	// Old history must be rejected by logical capacity even when pages are sparse.
++	if r.getSnInfoOutOfOrderSlot(1, 10000) != -1 {
++		t.Fatal("accepted expired metadata")
++	}
++	r.clearSnInfos(0, size+1)
++	for i := 0; i < size; i++ {
++		if r.snInfos.get(i) != (snInfo{}) {
++			t.Fatal("large jump retained old metadata")
++		}
++	}
++}
++
++func TestSparseReadsAndGapsDoNotAllocatePages(t *testing.T) {
++	r := NewRTPStatsSender(RTPStatsParams{}, 8192)
++	r.getIntervalStats(0, 10000, 10000)
++	r.clearSnInfos(4, 7000)
++	for _, page := range r.snInfos.pages {
++		if page != nil {
++			t.Fatal("read or clear allocated a missing page")
++		}
++	}
++}
++
++var metadataBenchmarkSink any
++
++func BenchmarkSenderMetadataStorage(b *testing.B) {
++	for _, written := range []int{0, 100, 1000, 8192} {
++		b.Run(fmtName(written), func(b *testing.B) {
++			b.Run("dense", func(b *testing.B) {
++				b.ReportAllocs()
++				for i := 0; i < b.N; i++ {
++					cache := make([]snInfo, 8192)
++					for j := 0; j < written; j++ {
++						cache[j].pktSize = 100
++					}
++					metadataBenchmarkSink = cache
++				}
++			})
++			b.Run("paged", func(b *testing.B) {
++				b.ReportAllocs()
++				for i := 0; i < b.N; i++ {
++					cache := newSnInfoCache(8192)
++					for j := 0; j < written; j++ {
++						cache.writable(j).pktSize = 100
++					}
++					metadataBenchmarkSink = cache
++				}
++			})
++		})
++	}
++}
++
++func fmtName(n int) string {
++	switch n {
++	case 0:
++		return "empty"
++	case 100:
++		return "100-packets"
++	case 1000:
++		return "1000-packets"
++	default:
++		return "full"
++	}
++}

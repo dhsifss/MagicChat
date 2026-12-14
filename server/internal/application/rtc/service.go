@@ -25,13 +25,15 @@ import (
 )
 
 type Service struct {
-	db      *gorm.DB
-	cfg     config.RTCConfig
-	rooms   RoomProvider
-	direct  *directmessagepolicy.Policy
-	keys    map[string]cipher.AEAD
-	testMu  sync.Mutex
-	control *controlMetrics
+	db              *gorm.DB
+	cfg             config.RTCConfig
+	rooms           RoomProvider
+	direct          *directmessagepolicy.Policy
+	keys            map[string]cipher.AEAD
+	testMu          sync.Mutex
+	control         *controlMetrics
+	admissionMu     sync.Mutex
+	admissionGroups map[string]*admissionWatchGroup
 }
 
 func New(db *gorm.DB, cfg config.RTCConfig, rooms RoomProvider, direct *directmessagepolicy.Policy) (*Service, error) {

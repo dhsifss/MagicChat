@@ -29,7 +29,7 @@ The private MagicChat server integration is implemented with a fixed production 
 
 ## Validation and limitations
 
-JPush OEM-channel delivery requires [real-device validation](../docs/jpush-poc.md) for each supported vendor. Provider delivery-receipt polling is not supported.
+JPush OEM-channel delivery requires [real-device validation](../docs/push/jpush.md) for each supported vendor. Provider delivery-receipt polling is not supported.
 
 ## Run locally
 

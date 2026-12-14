@@ -1,5 +1,6 @@
-import { applyRTCSubscriptions } from "../../shared/rtc-subscriptions.ts"
+import { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions } from "../../shared/rtc-subscriptions.ts"
 import assert from "node:assert/strict"
+import { RTCAudioPlayback } from "../../shared/rtc-audio-playback.ts"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
@@ -55,6 +56,9 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
       this.emit("AudioPlaybackStatusChanged")
     }
     localParticipant = {
+      setMicrophoneEnabled: async (enabled: boolean, capture: unknown, publish: unknown) => {
+        events.push(JSON.stringify({microphone: enabled, capture, publish}))
+      },
       setCameraEnabled: async (enabled: boolean) => {
         cameraCalls.push({ room: this, enabled })
         await cameraPlans.shift()?.()
@@ -90,8 +94,9 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
     crypto: { getRandomValues() {} },
     document: { body: { append(element: any) { audioElements.push(element) } } },
     require: (name: string) => {
+      if (name.endsWith("shared/rtc-audio-playback")) return { RTCAudioPlayback }
       if (name.endsWith("shared/rtc-subscriptions"))
-        return { applyRTCSubscriptions }
+        return { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions }
       if (name === "@/domain/audio/audio-focus") return { audioFocus: focus }
       if (name.endsWith("shared/rtc-media-recovery"))
         return { rtcMediaFailure, rtcSDKConnectOptions, rtcSDKReconnectPolicy }
@@ -146,6 +151,13 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
 }
 
 for (const platform of ["native", "web"] as const) {
+  test(platform + ": microphone uses the speech budget", async () => {
+    const h = await harness(platform)
+    await h.media.connect(h.result, () => {})
+    await h.media.microphone(true)
+    assert.ok(h.events.includes(JSON.stringify({microphone: true, publish: rtcMicrophonePublishOptions()})))
+    await h.media.disconnect()
+  })
   test(`${platform}: background camera shutdown waits for a pending enable and leaves capture off`, async () => {
     const h = await harness(platform)
     await h.media.connect(h.result, () => {})
@@ -190,6 +202,7 @@ for (const platform of ["native", "web"] as const) {
     const h = await harness(platform)
     await h.media.connect(h.result, () => {})
     const previous = h.media.getSnapshot()
+    h.rooms[0].activeSpeakers = [{ identity: "speaker" }]
     h.rooms[0].emit("ActiveSpeakersChanged")
     assert.ok(h.media.getSnapshot() > previous)
     await h.media.disconnect()
@@ -342,8 +355,8 @@ test("web: rejected autoplay exposes a gesture and room.startAudio restores play
     await h.media.connect(h.result, () => {})
     let updates = 0
     const unsubscribe = h.media.subscribe(() => updates++)
-    const element = { play: async () => { throw new Error("NotAllowedError") }, remove() {} }
-    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element })
+    const element = { play: async () => { throw new Error("NotAllowedError") }, pause() {}, remove() {} }
+    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element, detach: () => [] })
     await flush()
     assert.equal(h.media.needsAudioGesture(), true)
     assert.ok(updates > 0)
@@ -371,8 +384,8 @@ test("web: stale autoplay rejection and gesture completion cannot affect a repla
   try {
     await h.media.connect(h.result, () => {})
     let reject!: (error: Error) => void
-    const element = { play: () => new Promise((_resolve, fail) => { reject = fail }), remove() {} }
-    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element })
+    const element = { play: () => new Promise((_resolve, fail) => { reject = fail }), pause() {}, remove() {} }
+    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element, detach: () => [] })
     const gate = deferred()
     h.audioPlans.push(() => gate.promise)
     const resuming = h.media.resumeAudio()
@@ -391,3 +404,88 @@ test("web: stale autoplay rejection and gesture completion cannot affect a repla
     assert.equal(h.media.needsAudioGesture(), false)
   } finally { await h.media.disconnect() }
 })
+
+for (const platform of ["native", "web"] as const) {
+  test(platform + ": SDK disconnect failure still releases audio focus and allows rejoin", async () => {
+    const h = await harness(platform)
+    await h.media.connect(h.result, () => {})
+    let stopped=0
+    h.rooms[0].localParticipant.trackPublications=new Map([["camera",{track:{stop(){stopped++}}}]])
+    h.rooms[0].disconnect = async () => { throw new Error("transport close failed") }
+    await assert.rejects(h.media.disconnect(), /transport close failed/)
+    assert.equal(stopped,1)
+    assert.equal(h.focus.callActive(), false)
+    assert.equal(h.media.room, null)
+    if (platform === "native") assert.ok(h.events.includes("stop"))
+    await h.media.connect(h.result, () => {})
+    assert.equal(h.focus.callActive(), true)
+    await h.media.disconnect()
+  })
+}
+
+test("web: unsubscribing audio removes its element before leaving the meeting", async () => {
+  const h=await harness("web")
+  await h.media.connect(h.result,()=>{})
+  const element={remove(){removed++},pause(){},play:async()=>{}}
+  let removed=0
+  const track={kind:"audio",attach:()=>element,detach:()=>[]}
+  for(const handler of h.rooms[0].callbacks.get("TrackSubscribed")??[]) handler(track)
+  for(const handler of h.rooms[0].callbacks.get("TrackUnsubscribed")??[]) handler(track)
+  assert.equal(removed,1)
+  await h.media.disconnect()
+  assert.equal(removed,1)
+})
+
+for (const platform of ["native", "web"] as const) {
+  test(platform + ": speaker level updates do not rescan video or redraw unchanged speaker identities", async () => {
+    const h=await harness(platform)
+    await h.media.connect(h.result,()=>{})
+    const room=h.rooms[0], originalValues=room.remoteParticipants.values.bind(room.remoteParticipants)
+    let scans=0
+    room.remoteParticipants.values=()=>{scans++;return originalValues()}
+    const before=h.media.getSnapshot()
+    room.activeSpeakers=[{identity:"speaker",audioLevel:0.2}]
+    room.emit("ActiveSpeakersChanged")
+    assert.equal(h.media.getSnapshot(),before+1)
+    room.activeSpeakers=[{identity:"speaker",audioLevel:0.8}]
+    room.emit("ActiveSpeakersChanged")
+    assert.equal(h.media.getSnapshot(),before+1)
+    assert.equal(scans,0)
+    room.activeSpeakers=[];room.emit("ActiveSpeakersChanged")
+    assert.equal(h.media.getSnapshot(),before+2)
+    await h.media.disconnect()
+  })
+}
+
+for (const platform of ["native", "web"] as const) {
+  test(`${platform}: overloaded audio fills all seats without additional metadata`, async t => {
+    t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 10000})
+    const h = await harness(platform)
+    await h.media.connect(h.result, () => {})
+    const room = h.rooms[0]
+    const peers = Array.from({length: 33}, (_, i) => ({
+      identity: `peer-${i}`, videoTrackPublications: new Map(),
+      audioTrackPublications: new Map([["mic", {
+        source: "microphone", isMuted: false, isDesired: false, isSubscribed: true,
+        setSubscribed(value: boolean) { this.isDesired = value },
+      }]]),
+    }))
+    peers.forEach(p => room.remoteParticipants.set(p.identity, p))
+    room.emit("TrackPublished")
+    t.mock.timers.tick(400)
+    room.activeSpeakers = peers.slice(16)
+    room.emit("ActiveSpeakersChanged")
+    const revision = h.media.getSnapshot()
+    for (let i=0; i<8; i++) t.mock.timers.tick(400)
+    const selected = peers.filter(p => p.audioTrackPublications.get("mic")!.isDesired)
+    assert.equal(selected.length, 16)
+    assert.ok(selected.every(p => Number(p.identity.slice(5)) >= 16))
+    assert.equal(h.media.getSnapshot(), revision)
+    room.activeSpeakers = peers.slice(0, 17)
+    room.emit("ActiveSpeakersChanged")
+    await h.media.disconnect()
+    const after = peers.map(p => p.audioTrackPublications.get("mic")!.isDesired)
+    t.mock.timers.tick(10000)
+    assert.deepEqual(peers.map(p => p.audioTrackPublications.get("mic")!.isDesired), after)
+  })
+}

@@ -1,0 +1,95 @@
+--- a/peerconnection.go
++++ b/peerconnection.go
+@@ -1655,7 +1655,11 @@
+ 	for _, transceiver := range currentTransceivers {
+ 		if sender := transceiver.Sender(); sender != nil && sender.isNegotiated() && !sender.hasSent() {
+ 			err := sender.Send(sender.GetParameters())
+-			if err != nil {
++			// A negotiation snapshot can outlive RemoveTrack/ReplaceTrack(nil).
++			// Send checks under the sender lock, so handle the detached source
++			// here rather than racing another preflight Track() check. Other
++			// senders must still start, and real binding errors must propagate.
++			if err != nil && !errors.Is(err, errRTPSenderTrackRemoved) {
+ 				return err
+ 			}
+ 		}
+--- /dev/null
++++ b/removed_sender_test.go
+@@ -0,0 +1,77 @@
++//go:build !js
++
++package webrtc
++
++import (
++	"errors"
++	"testing"
++)
++
++func TestStartRTPSendersRemovedTrack(t *testing.T) {
++	pc, err := NewPeerConnection(Configuration{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer pc.Close()
++	removed, _ := NewTrackLocalStaticRTP(RTPCodecCapability{MimeType: MimeTypeOpus}, "removed", "stream")
++	transceiver, err := pc.AddTransceiverFromTrack(removed)
++	if err != nil {
++		t.Fatal(err)
++	}
++	sender := transceiver.Sender()
++	sender.setNegotiated()
++	// The negotiation snapshot can retain a sender removed before startup.
++	if err = sender.ReplaceTrack(nil); err != nil {
++		t.Fatal(err)
++	}
++	live, _ := NewTrackLocalStaticRTP(RTPCodecCapability{MimeType: MimeTypeOpus}, "live", "stream")
++	liveTransceiver, err := pc.AddTransceiverFromTrack(live)
++	if err != nil {
++		t.Fatal(err)
++	}
++	liveTransceiver.Sender().setNegotiated()
++	if err = pc.startRTPSenders([]*RTPTransceiver{transceiver, liveTransceiver}); err != nil {
++		t.Fatal(err)
++	}
++	if sender.hasSent() {
++		t.Fatal("removed sender was started")
++	}
++	if !liveTransceiver.Sender().hasSent() {
++		t.Fatal("live sender after removed sender was not started")
++	}
++	if err = sender.ReplaceTrack(removed); err != nil {
++		t.Fatal(err)
++	}
++	if err = pc.startRTPSenders([]*RTPTransceiver{transceiver}); err != nil {
++		t.Fatal(err)
++	}
++	if !sender.hasSent() {
++		t.Fatal("replaced sender did not start")
++	}
++}
++
++type rejectedBindTrack struct {
++	*TrackLocalStaticRTP
++	failure error
++}
++
++func (t rejectedBindTrack) Bind(TrackLocalContext) (RTPCodecParameters, error) {
++	return RTPCodecParameters{}, t.failure
++}
++func TestStartRTPSendersPropagatesBindFailure(t *testing.T) {
++	pc, err := NewPeerConnection(Configuration{})
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer pc.Close()
++	track, _ := NewTrackLocalStaticRTP(RTPCodecCapability{MimeType: MimeTypeOpus}, "bad", "stream")
++	failure := errors.New("bind failed")
++	transceiver, err := pc.AddTransceiverFromTrack(rejectedBindTrack{track, failure})
++	if err != nil {
++		t.Fatal(err)
++	}
++	transceiver.Sender().setNegotiated()
++	if err = pc.startRTPSenders([]*RTPTransceiver{transceiver}); !errors.Is(err, failure) {
++		t.Fatalf("expected bind error, got %v", err)
++	}
++}

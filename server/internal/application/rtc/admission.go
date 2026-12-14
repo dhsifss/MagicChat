@@ -11,9 +11,9 @@ import (
 )
 
 type Admission struct {
-	ID, ConnectionID string
-	Deadline         time.Time
-	Recovery         bool
+	ID, ConnectionID, SessionID string
+	Deadline                    time.Time
+	Recovery                    bool
 }
 
 // Read current authority without caching. Callers may select a single connection
@@ -22,7 +22,8 @@ func eligibleConnectionQuery(db *gorm.DB, now time.Time) *gorm.DB {
 	return db.Table("rtc_connections AS c").
 		Joins("JOIN rtc_sessions s ON s.id = c.session_id").
 		Where(rtcaccess.Predicate("s", "c.user_id")).
-		Joins("JOIN users u ON u.id = c.user_id AND u.status = ?", store.UserStatusActive).
+		// The shared predicate already checks the live account. A second users
+		// join adds planner work to every signaling check without another rule.
 		Joins("JOIN user_sessions l ON l.id = c.login_session_id AND l.user_id = c.user_id AND l.expires_at > ?", now).
 		Where("c.status <> 'left' AND s.status <> 'ended'").
 		Where("NOT EXISTS (SELECT 1 FROM rtc_participants p WHERE p.session_id = c.session_id AND p.user_id = c.user_id AND p.removed = ?)", true)
@@ -89,7 +90,7 @@ func (s *Service) Admit(ctx context.Context, token, sid string, recovery, valida
 			return fail("forbidden", 403)
 		}
 		if validate {
-			admission = Admission{ConnectionID: c.ID, Deadline: d, Recovery: recovery}
+			admission = Admission{ConnectionID: c.ID, SessionID: c.SessionID, Deadline: d, Recovery: recovery}
 			return nil
 		}
 		if !recovery && c.AdmissionID == "" {
@@ -97,7 +98,7 @@ func (s *Service) Admit(ctx context.Context, token, sid string, recovery, valida
 				return e
 			}
 		}
-		admission = Admission{ID: uuid.NewString(), ConnectionID: c.ID, Deadline: d, Recovery: recovery}
+		admission = Admission{ID: uuid.NewString(), ConnectionID: c.ID, SessionID: c.SessionID, Deadline: d, Recovery: recovery}
 		if !recovery {
 			c.AdmissionID = admission.ID
 			c.AdmissionDeadline = &d
@@ -110,31 +111,75 @@ func (s *Service) Admit(ctx context.Context, token, sid string, recovery, valida
 
 // Checked throughout the proxied WebSocket lifetime. Signaling health is kept
 // separate from media health; losing a socket does not end a connected call.
-func (s *Service) AdmissionValid(ctx context.Context, a Admission) bool {
-	// One statement gives the monitor a consistent eligibility snapshot and one
-	// pool checkout. Serial per-member reads can exhaust its fixed timeout under
-	// load, needlessly closing otherwise healthy signaling sockets.
-	var current struct {
-		store.RTCConnection
-		HasTargets       bool
-		Targeted         bool
-		SessionKind      string
-		SessionCreatedBy string
-		ConversationID   string
-	}
+type admissionState struct {
+	store.RTCConnection
+	HasTargets       bool
+	Targeted         bool
+	SessionKind      string
+	SessionCreatedBy string
+	ConversationID   string
+}
+
+func (s *Service) admissionStates(ctx context.Context, ids []string) (map[string]admissionState, error) {
+	var current []admissionState
 	now := time.Now().UTC()
 	err := eligibleConnectionQuery(s.db.WithContext(ctx), now).
 		Select("c.*, s.kind AS session_kind, s.created_by AS session_created_by, s.conversation_id, s.targeted, s.has_targets").
-		Where("c.id = ?", a.ConnectionID).
-		Take(&current).Error
+		Where("c.id IN ?", ids).
+		Find(&current).Error
+	states := make(map[string]admissionState, len(current))
+	for _, state := range current {
+		states[state.ID] = state
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Reuse the room worker's bulk grant policy. Per-member direct-policy reads
+	// would otherwise consume the entire batch deadline in a targeted meeting.
+	bySession := make(map[string][]store.RTCConnection)
+	for _, state := range current {
+		if state.SessionKind == "meeting" && (state.Targeted || state.HasTargets) {
+			bySession[state.SessionID] = append(bySession[state.SessionID], state.RTCConnection)
+		}
+	}
+	for _, connections := range bySession {
+		state := states[connections[0].ID]
+		session := store.RTCSession{ID: state.SessionID, Kind: state.SessionKind, CreatedBy: state.SessionCreatedBy, ConversationID: state.ConversationID, Targeted: state.Targeted, HasTargets: state.HasTargets}
+		eligible := make(map[string]bool, len(connections))
+		for _, connection := range connections {
+			eligible[connection.ID] = true
+		}
+		if err := s.filterTargetConnectionEligibility(s.db.WithContext(ctx), session, connections, eligible); err != nil {
+			return nil, err
+		}
+		for id, allowed := range eligible {
+			if !allowed {
+				delete(states, id)
+			}
+		}
+	}
+	return states, err
+}
+
+func (s *Service) AdmissionValid(ctx context.Context, a Admission) bool {
+	states, err := s.admissionStates(ctx, []string{a.ConnectionID})
 	if err != nil {
 		return false
 	}
+	current, ok := states[a.ConnectionID]
+	return ok && s.admissionStateValid(ctx, a, current)
+}
+
+func (s *Service) admissionStateValid(ctx context.Context, a Admission, current admissionState) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	now := time.Now().UTC()
 	c := current.RTCConnection
 	if c.SID == "" && !a.Deadline.After(now) {
 		return false
 	}
-	if current.SessionKind == "call" || current.Targeted || current.HasTargets {
+	if current.SessionKind == "call" {
 		// Direct calls additionally enforce the other member's eligibility and
 		// current friendship/block policy through the shared policy service.
 		v := store.RTCSession{Targeted: current.Targeted, HasTargets: current.HasTargets, ID: c.SessionID, Kind: current.SessionKind, CreatedBy: current.SessionCreatedBy, ConversationID: current.ConversationID}

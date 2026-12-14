@@ -1,22 +1,29 @@
-import { applyRTCSubscriptions } from "../../../../shared/rtc-subscriptions"
+import type { RemoteParticipant } from "livekit-client";
+import {
+  applyRTCSubscriptions,
+  applyRTCAudioSubscriptions,
+  rtcCameraPublishOptions,
+  rtcMicrophonePublishOptions,
+  RTCAudioSubscriptions,
+} from "../../../../shared/rtc-subscriptions";
 import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
   type RTCMediaEvent,
-} from "../../../../shared/rtc-media-recovery"
-import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus"
-import { requireOptionalNativeModule } from "expo-modules-core"
+} from "../../../../shared/rtc-media-recovery";
+import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus";
+import { requireOptionalNativeModule } from "expo-modules-core";
 import {
   AudioSession,
   AndroidAudioTypePresets,
   registerGlobals,
-} from "@livekit/react-native"
-import { mediaDevices } from "@livekit/react-native-webrtc"
-import * as Crypto from "expo-crypto"
-import { Room, RoomEvent } from "livekit-client"
-import { Platform } from "react-native"
-import type { RTCJoinResult, RTCMediaPort } from "../../../../shared/rtc"
+} from "@livekit/react-native";
+import { mediaDevices } from "@livekit/react-native-webrtc";
+import * as Crypto from "expo-crypto";
+import { Room, RoomEvent } from "livekit-client";
+import { Platform } from "react-native";
+import type { RTCJoinResult, RTCMediaPort } from "../../../../shared/rtc";
 
 if (!globalThis.crypto?.getRandomValues)
   Object.defineProperty(globalThis, "crypto", {
@@ -26,43 +33,49 @@ if (!globalThis.crypto?.getRandomValues)
       getRandomValues: Crypto.getRandomValues,
       randomUUID: Crypto.randomUUID,
     },
-  })
-registerGlobals()
+  });
+registerGlobals();
 
 export class MobileRTCMedia implements RTCMediaPort {
-  private focus: AudioFocusLease | undefined
-  private disconnecting: Promise<void> | undefined
-  private cameraQueue = Promise.resolve()
-  private connectionGeneration = 0
-  private routeGeneration = 0
-  private visibleVideos: string[] = []
-  private subscriptionsReady = false
-  room: Room | null = null
-  private listeners = new Set<() => void>()
-  private revision = 0
+  private focus: AudioFocusLease | undefined;
+  private disconnecting: Promise<void> | undefined;
+  private cameraQueue = Promise.resolve();
+  private connectionGeneration = 0;
+  private routeGeneration = 0;
+  private visibleVideos: string[] = [];
+  private mainVideo: string | undefined;
+  private subscriptionsReady = false;
+  private audioParticipants: RemoteParticipant[] = [];
+  private audioPolicy = new RTCAudioSubscriptions(() => this.updateAudioSubscriptions());
+  room: Room | null = null;
+  private listeners = new Set<() => void>();
+  private revision = 0;
   subscribe = (fn: () => void) => {
-    this.listeners.add(fn)
+    this.listeners.add(fn);
     return () => {
-      this.listeners.delete(fn)
-    }
-  }
-  getSnapshot = () => this.revision
-  needsAudioGesture = () => false
+      this.listeners.delete(fn);
+    };
+  };
+  getSnapshot = () => this.revision;
+  needsAudioGesture = () => false;
   async resumeAudio() {}
   private changed = () => {
-    this.updateSubscriptions()
-    this.revision++
-    this.listeners.forEach((fn) => fn())
-  }
+    this.updateSubscriptions();
+    this.notifyChanged();
+  };
+  private notifyChanged = () => {
+    this.revision++;
+    this.listeners.forEach((fn) => fn());
+  };
   async requestPermissions(video: boolean) {
-    const focus = await audioFocus.acquire("call", async () => {})
+    const focus = await audioFocus.acquire("call", async () => {});
     try {
       await focus.run(async () => {
-        const stream = await mediaDevices.getUserMedia({ audio: true, video })
-        stream.getTracks().forEach((t) => t.stop())
-      })
+        const stream = await mediaDevices.getUserMedia({ audio: true, video });
+        stream.getTracks().forEach((t) => t.stop());
+      });
     } finally {
-      focus.release()
+      focus.release();
     }
   }
   async connect(
@@ -70,41 +83,59 @@ export class MobileRTCMedia implements RTCMediaPort {
     onDisconnect: () => void,
     onStateChange?: (event: RTCMediaEvent) => void,
   ) {
-    const closing = this.disconnect()
-    const generation = this.connectionGeneration
-    await closing
+    const closing = this.disconnect();
+    const generation = this.connectionGeneration;
+    await closing;
     if (generation !== this.connectionGeneration)
-      throw rtcMediaFailure({ reasonName: "Cancelled" })
-    let established = false
-    let ownedFocus: AudioFocusLease | undefined
+      throw rtcMediaFailure({ reasonName: "Cancelled" });
+    let established = false;
+    let ownedFocus: AudioFocusLease | undefined;
     const focus = await audioFocus.acquire("call", async () => {
-      if (ownedFocus && this.focus === ownedFocus) await this.disconnect()
-    })
-    ownedFocus = focus
+      if (ownedFocus && this.focus === ownedFocus) await this.disconnect();
+    });
+    ownedFocus = focus;
     if (generation !== this.connectionGeneration) {
-      focus.release()
-      throw rtcMediaFailure({ reasonName: "Cancelled" })
+      focus.release();
+      throw rtcMediaFailure({ reasonName: "Cancelled" });
     }
-    this.focus = focus
+    this.focus = focus;
     try {
       await focus.run(async () => {
         await AudioSession.configureAudio({
           android: { audioTypeOptions: AndroidAudioTypePresets.communication },
           ios: { defaultOutput: "earpiece" },
-        })
-        await AudioSession.startAudioSession()
-      })
+        });
+        await AudioSession.startAudioSession();
+      });
       if (!focus.current() || generation !== this.connectionGeneration)
-        throw rtcMediaFailure({ reasonName: "Cancelled" })
+        throw rtcMediaFailure({ reasonName: "Cancelled" });
       const room = new Room({
+        publishDefaults: rtcCameraPublishOptions(),
         reconnectPolicy: rtcSDKReconnectPolicy,
         adaptiveStream: true,
         dynacast: true,
-        videoCaptureDefaults: { resolution: { width: 640, height: 360 } },
-      })
-      this.subscriptionsReady = false
-      this.room = room
+        videoCaptureDefaults: {
+          resolution: { width: 640, height: 360, frameRate: 15 },
+        },
+      });
+      this.subscriptionsReady = false;
+      this.audioPolicy = new RTCAudioSubscriptions(() => this.updateAudioSubscriptions());
+      this.room = room;
 
+      let notifiedSpeakers: string[] = [];
+      room.on(RoomEvent.ActiveSpeakersChanged, () => {
+        if (this.room !== room) return;
+        const speakers = room.activeSpeakers ?? [];
+        const identities = speakers.map((p) => p.identity);
+        if (
+          identities.length === notifiedSpeakers.length &&
+          identities.every((id, i) => id === notifiedSpeakers[i])
+        )
+          return;
+        notifiedSpeakers = identities;
+        this.updateAudioSubscriptions();
+        this.notifyChanged();
+      });
       for (const event of [
         RoomEvent.ParticipantConnected,
         RoomEvent.ParticipantDisconnected,
@@ -117,129 +148,167 @@ export class MobileRTCMedia implements RTCMediaPort {
         RoomEvent.TrackUnmuted,
         RoomEvent.LocalTrackPublished,
         RoomEvent.LocalTrackUnpublished,
-        RoomEvent.ActiveSpeakersChanged,
         RoomEvent.Reconnecting,
         RoomEvent.Reconnected,
       ])
-        room.on(event, this.changed)
+        room.on(event, this.changed);
       room.on(RoomEvent.Reconnecting, () => {
-        if (this.room === room && established) onStateChange?.("reconnecting")
-      })
+        if (this.room === room && established) onStateChange?.("reconnecting");
+      });
       room.on(RoomEvent.SignalReconnecting, () => {
-        if (this.room === room && established) onStateChange?.("reconnecting")
-      })
+        if (this.room === room && established) onStateChange?.("reconnecting");
+      });
       room.on(RoomEvent.Reconnected, () => {
-        if (this.room === room && established) onStateChange?.("reconnected")
-      })
+        if (this.room === room && established) onStateChange?.("reconnected");
+      });
       room.on(RoomEvent.Disconnected, () => {
         if (this.room === room && established) {
-          onDisconnect()
-          void this.disconnect().catch(() => undefined)
+          onDisconnect();
+          void this.disconnect().catch(() => undefined);
         }
-      })
+      });
       await room.connect(
         result.livekit_url,
         result.token!,
         rtcSDKConnectOptions(result),
-      )
+      );
       if (this.room !== room || generation !== this.connectionGeneration)
-        throw rtcMediaFailure({ reasonName: "Cancelled" })
-      established = true
-      this.subscriptionsReady = true
-      this.changed()
+        throw rtcMediaFailure({ reasonName: "Cancelled" });
+      established = true;
+      this.subscriptionsReady = true;
+      this.changed();
     } catch (error) {
-      if (generation === this.connectionGeneration) await this.disconnect()
+      if (generation === this.connectionGeneration) await this.disconnect();
       throw error &&
         typeof error === "object" &&
         "code" in error &&
         typeof error.code === "string"
         ? error
-        : rtcMediaFailure(error)
+        : rtcMediaFailure(error);
     }
   }
   async disconnect() {
-    this.connectionGeneration++
-    if (this.disconnecting) return this.disconnecting
+    this.audioPolicy.clear();
+    this.connectionGeneration++;
+    if (this.disconnecting) return this.disconnecting;
     this.disconnecting = this.disconnectMedia().finally(() => {
-      this.disconnecting = undefined
-    })
-    return this.disconnecting
+      this.disconnecting = undefined;
+    });
+    return this.disconnecting;
   }
   private async disconnectMedia() {
-    const focus = this.focus
-    this.focus = undefined
-    const room = this.room
-    this.room = null
-    if (room) {
-      room.removeAllListeners()
-      await room.disconnect(true)
-    }
+    this.audioParticipants = [];
+    const focus = this.focus;
+    this.focus = undefined;
+    const room = this.room;
+    this.room = null;
+    const localTracks = [
+      ...(room?.localParticipant.trackPublications?.values() ?? []),
+    ].flatMap((publication) => (publication.track ? [publication.track] : []));
     try {
-      if (focus) await AudioSession.stopAudioSession()
+      if (room) {
+        room.removeAllListeners();
+        await room.disconnect(true);
+      }
+    } catch (error) {
+      // A rejected SDK shutdown must not leave local capture running.
+      localTracks.forEach((track) => track.stop());
+      throw error;
     } finally {
-      focus?.release()
+      try {
+        if (focus) await AudioSession.stopAudioSession();
+      } finally {
+        focus?.release();
+        this.changed();
+      }
     }
-    this.changed()
   }
+
   async microphone(enabled: boolean) {
-    const room = this.room
+    const room = this.room;
     await this.focus?.run(async () => {
-      await room?.localParticipant.setMicrophoneEnabled(enabled)
-    })
-    this.changed()
+      await room?.localParticipant.setMicrophoneEnabled(
+        enabled,
+        undefined,
+        rtcMicrophonePublishOptions(),
+      );
+    });
+    this.changed();
   }
   async camera(enabled: boolean) {
-    const room = this.room
+    const room = this.room;
     this.cameraQueue = this.cameraQueue
       .catch(() => undefined)
       .then(async () => {
-        if (this.room !== room) return
+        if (this.room !== room) return;
         await this.focus?.run(async () => {
-          await room?.localParticipant.setCameraEnabled(enabled)
-        })
-        this.changed()
-      })
-    await this.cameraQueue
+          await room?.localParticipant.setCameraEnabled(enabled);
+        });
+        this.changed();
+      });
+    await this.cameraQueue;
   }
   async screen(_enabled: boolean) {
-    throw new Error("当前设备暂不支持屏幕共享")
+    throw new Error("当前设备暂不支持屏幕共享");
   }
-  setVisibleVideos(identities: string[]) {
-    this.visibleVideos = [...new Set(identities.filter(Boolean))].slice(0, 4)
-    this.updateSubscriptions()
+  setVisibleVideos(identities: string[], mainVideo?: string) {
+    this.mainVideo = mainVideo;
+    this.visibleVideos = [...new Set(identities.filter(Boolean))].slice(0, 9);
+    this.updateSubscriptions();
+  }
+  private updateAudioSubscriptions() {
+    const room = this.room;
+    if (!this.subscriptionsReady || !room ||
+        room.localParticipant?.permissions?.canSubscribe === false) {
+      this.audioPolicy.clear();
+      return;
+    }
+    applyRTCAudioSubscriptions(
+      this.audioParticipants,
+      this.audioPolicy.select(this.audioParticipants, room.activeSpeakers ?? []),
+    );
   }
   private updateSubscriptions() {
+    const participants = this.room
+      ? [...this.room.remoteParticipants.values()]
+      : [];
+
     if (
       !this.subscriptionsReady ||
       !this.room ||
       this.room.localParticipant?.permissions?.canSubscribe === false
-    )
-      return
+    ) {
+      this.audioPolicy.clear();
+      return;
+    }
+    this.audioParticipants = participants;
     applyRTCSubscriptions(
-      this.room.remoteParticipants.values(),
+      participants,
       this.visibleVideos,
-      4,
-    )
+      9,
+      this.audioPolicy.select(participants, this.room.activeSpeakers ?? []),
+      this.mainVideo,
+    );
   }
   async speaker(enabled: boolean) {
-    const room = this.room
-    if (!room) return
-    const generation = this.connectionGeneration
-    const route = ++this.routeGeneration
+    const room = this.room;
+    if (!room) return;
+    const generation = this.connectionGeneration;
+    const route = ++this.routeGeneration;
     if (Platform.OS === "android") {
       const system = requireOptionalNativeModule<{
-        setSpeakerAsync?(enabled: boolean): Promise<boolean>
-      }>("MagicChatRTCSystem")
+        setSpeakerAsync?(enabled: boolean): Promise<boolean>;
+      }>("MagicChatRTCSystem");
       const selected = await system
         ?.setSpeakerAsync?.(enabled)
-        .catch(() => false)
+        .catch(() => false);
       if (
         this.room !== room ||
         this.connectionGeneration !== generation ||
         this.routeGeneration !== route
       )
-        return
-      if (selected) return
+        return;
+      if (selected) return;
     }
 
     await AudioSession.selectAudioOutput(
@@ -250,6 +319,6 @@ export class MobileRTCMedia implements RTCMediaPort {
         : enabled
           ? "speaker"
           : "earpiece",
-    )
+    );
   }
 }

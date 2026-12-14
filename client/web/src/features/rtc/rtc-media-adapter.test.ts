@@ -21,8 +21,9 @@ const sdk = vi.hoisted(() => ({
 }))
 function mockLiveKit() {
   return {
+    supportsVP9: () => false,
     Track: {
-      Kind: { Audio: "audio" },
+      Kind: { Audio: "audio", Video: "video" },
       Source: { Camera: "camera", ScreenShare: "screen" },
     },
     RoomEvent: {
@@ -37,12 +38,22 @@ function mockLiveKit() {
       LocalTrackUnpublished: "local-unpublished",
       TrackMuted: "muted",
       TrackUnmuted: "unmuted",
+      ActiveSpeakersChanged: "active-speakers",
     },
     Room: class {
       remoteParticipants = new Map()
       localParticipant = {
         isScreenShareEnabled: false,
+        setMicrophoneEnabled: vi.fn(
+          async (enabled: boolean, capture: unknown, publish: unknown) => {
+            void enabled
+            void capture
+            void publish
+          }
+        ),
         getTrackPublication: () => undefined,
+        unpublishTrack: vi.fn(async () => {}),
+        publishTrack: vi.fn(async () => {}),
         setCameraEnabled: vi.fn(async (enabled: boolean, options: unknown) => {
           void enabled
           void options
@@ -111,6 +122,27 @@ runInNewContext(
   }
 )
 const DesktopRTCMedia = desktopExports.BrowserRTCMedia!
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s publishes microphones with the speech budget without changing screen-share defaults",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    await media.microphone(true)
+    expect(
+      sdk.rooms[0].localParticipant.setMicrophoneEnabled
+    ).toHaveBeenCalledWith(true, undefined, {
+      audioPreset: { maxBitrate: 24000 },
+      dtx: true,
+      red: true,
+      forceStereo: false,
+    })
+    expect(sdk.rooms[0].options.publishDefaults?.audioPreset).toBeUndefined()
+    await media.disconnect()
+  }
+)
 const result = () =>
   ({
     livekit_url: "wss://rtc.test",
@@ -144,6 +176,7 @@ it.each([
     const media = new Adapter()
     await media.connect(result(), vi.fn())
     const option = sdk.rooms[0].options.adaptiveStream
+    expect(option).toBe(false)
     const settings = option === true ? {} : option || undefined
     const visibility = vi
       .spyOn(document, "visibilityState", "get")
@@ -170,24 +203,20 @@ it.each([
     const changed = vi.fn()
     track.on(actual.TrackEvent.VisibilityChanged, changed)
     try {
-      expect(track.isAdaptiveStream).toBe(true)
+      expect(track.isAdaptiveStream).toBe(false)
       track.listenToOpener()
-      track.observeElementInfo(elementInfo)
-      expect(changed).toHaveBeenLastCalledWith(true, track)
-      changed.mockClear()
       visibility.mockReturnValue("hidden")
       document.dispatchEvent(new Event("visibilitychange"))
       await vi.advanceTimersByTimeAsync(10000)
       expect(changed).not.toHaveBeenCalledWith(false, track)
-      // Per-element visibility still pauses a hidden popup tile.
+      // The layout controls subscriptions; SDK element observers stay off.
       elementInfo.visible = false
       elementInfo.handleVisibilityChanged?.()
-      expect(changed).toHaveBeenLastCalledWith(false, track)
       elementInfo.visible = true
       elementInfo.handleVisibilityChanged?.()
-      expect(changed).toHaveBeenLastCalledWith(true, track)
+      expect(changed).not.toHaveBeenCalled()
+      expect(elementInfo.observe).not.toHaveBeenCalled()
     } finally {
-      track.stopObservingElementInfo(elementInfo)
       track.stopListeningToOpener()
       track.removeAllListeners()
       vi.clearAllTimers()
@@ -296,6 +325,132 @@ for (const [platform, Media] of [
   ["web", BrowserRTCMedia],
   ["desktop", DesktopRTCMedia],
 ] as const) {
+  it(`${platform}: speaker changes notify the UI without rescanning every media subscription`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const subscriptions = vi.spyOn(room.remoteParticipants, "values")
+    const update = vi.fn()
+    const unsubscribe = media.subscribe(update)
+    const revision = media.getSnapshot()
+    Object.assign(room, { activeSpeakers: [{ identity: "speaker" }] })
+    room.emit("active-speakers")
+    expect(media.getSnapshot()).toBe(revision + 1)
+    expect(update).toHaveBeenCalledOnce()
+    expect(subscriptions).not.toHaveBeenCalled()
+    // Speaker-view layout changes must still apply their actual visible set.
+    media.setVisibleVideos(["speaker"])
+    expect(subscriptions).toHaveBeenCalledOnce()
+    subscriptions.mockClear()
+    room.emit("published")
+    expect(subscriptions).toHaveBeenCalledOnce()
+    unsubscribe()
+    await media.disconnect()
+  })
+  it(`${platform}: a failed unpublish after leaving stops the detached camera`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const track = {
+      isMuted: false,
+      restartTrack: vi.fn(async () => {}),
+      stop: vi.fn(),
+    }
+    vi.spyOn(room.localParticipant, "getTrackPublication").mockReturnValue({
+      videoTrack: track,
+    } as never)
+    room.localParticipant.unpublishTrack.mockImplementationOnce(async () => {
+      await media.disconnect()
+      throw new Error("negotiation ended during leave")
+    })
+    await media.setVideoQuality("720p")
+    expect(track.stop).toHaveBeenCalledOnce()
+    expect(room.localParticipant.publishTrack).not.toHaveBeenCalled()
+    expect(media.videoQuality).toBe("360p")
+  })
+  it(`${platform}: muting during a quality negotiation runs after the new camera publication`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const track = {
+      isMuted: false,
+      restartTrack: vi.fn(async () => {}),
+      stop: vi.fn(),
+    }
+    vi.spyOn(room.localParticipant, "getTrackPublication").mockReturnValue({
+      videoTrack: track,
+    } as never)
+    let release!: () => void
+    room.localParticipant.unpublishTrack.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve
+        })
+    )
+    const quality = media.setVideoQuality("720p")
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"))
+    const mute = media.camera(false)
+    await Promise.resolve()
+    expect(room.localParticipant.setCameraEnabled).not.toHaveBeenCalled()
+    release()
+    await Promise.all([quality, mute])
+    expect(room.localParticipant.setCameraEnabled).toHaveBeenLastCalledWith(
+      false,
+      expect.anything(),
+      expect.anything()
+    )
+    expect(
+      room.localParticipant.publishTrack.mock.invocationCallOrder[0]
+    ).toBeLessThan(
+      room.localParticipant.setCameraEnabled.mock.invocationCallOrder[0]
+    )
+    await media.disconnect()
+  })
+  it(`${platform}: camera publication follows the selected bitrate and frame budget`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    await media.setVideoQuality("720p")
+    await media.camera(true)
+    expect(room.localParticipant.setCameraEnabled).toHaveBeenLastCalledWith(
+      true,
+      { resolution: { width: 1280, height: 720, frameRate: 15 } },
+      expect.objectContaining({
+        videoEncoding: { maxFramerate: 15, maxBitrate: 1_200_000 },
+      })
+    )
+    await media.disconnect()
+  })
+  it(`${platform}: a failed HD publish restores the previous camera without republishing other sources`, async () => {
+    const media = new Media()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const track = {
+      isMuted: false,
+      restartTrack: vi.fn(async () => {}),
+      stop: vi.fn(),
+    }
+    vi.spyOn(room.localParticipant, "getTrackPublication").mockReturnValue({
+      videoTrack: track,
+    } as never)
+    room.localParticipant.publishTrack.mockRejectedValueOnce(
+      new Error("negotiation failed")
+    )
+    await media.setVideoQuality("720p")
+    expect(media.videoQuality).toBe("360p")
+    expect(media.videoQualityError).toContain("无法切换")
+    expect(room.localParticipant.publishTrack).toHaveBeenLastCalledWith(
+      track,
+      expect.objectContaining({
+        videoEncoding: { maxFramerate: 15, maxBitrate: 550_000 },
+      })
+    )
+    expect(track.restartTrack).toHaveBeenLastCalledWith({
+      resolution: { width: 640, height: 360, frameRate: 15 },
+    })
+    expect(room.localParticipant.setScreenShareEnabled).not.toHaveBeenCalled()
+    await media.disconnect()
+  })
   it(`${platform}: quality choices update live capture, survive reconnect, and do not enable a muted camera`, async () => {
     const media = new Media()
     await media.connect(result(), vi.fn())
@@ -310,22 +465,42 @@ for (const [platform, Media] of [
     } as never)
     await media.setVideoQuality("720p")
     expect(track.restartTrack).toHaveBeenLastCalledWith({
-      resolution: { width: 1280, height: 720, frameRate: 30 },
+      resolution: { width: 1280, height: 720, frameRate: 15 },
     })
     expect(media.videoQuality).toBe("720p")
+    expect(room.localParticipant.unpublishTrack).toHaveBeenCalledWith(
+      track,
+      false
+    )
+    expect(room.localParticipant.publishTrack).toHaveBeenLastCalledWith(
+      track,
+      expect.objectContaining({
+        source: "camera",
+        videoEncoding: { maxFramerate: 15, maxBitrate: 1_200_000 },
+      })
+    )
+    await media.setVideoQuality("720p")
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(1)
     track.isMuted = true
-    await media.setVideoQuality("1080p")
+    await media.setVideoQuality("360p")
     expect(track.restartTrack).toHaveBeenCalledTimes(1)
+    expect(room.localParticipant.publishTrack).toHaveBeenCalledTimes(1)
     expect(room.localParticipant.setCameraEnabled).not.toHaveBeenCalled()
     await media.camera(true)
     expect(track.restartTrack).toHaveBeenLastCalledWith({
-      resolution: { width: 1920, height: 1080, frameRate: 30 },
+      resolution: { width: 640, height: 360, frameRate: 15 },
     })
+    expect(room.localParticipant.publishTrack).toHaveBeenLastCalledWith(
+      track,
+      expect.objectContaining({
+        videoEncoding: { maxFramerate: 15, maxBitrate: 550_000 },
+      })
+    )
     await media.connect(result(), vi.fn())
     expect(sdk.rooms[1].options.videoCaptureDefaults?.resolution).toEqual({
-      width: 1920,
-      height: 1080,
-      frameRate: 30,
+      width: 640,
+      height: 360,
+      frameRate: 15,
     })
     await media.disconnect()
   })
@@ -342,9 +517,15 @@ for (const [platform, Media] of [
       videoTrack: track,
     } as never)
     track.restartTrack.mockRejectedValueOnce(new Error("device unavailable"))
-    await media.setVideoQuality("1080p")
+    await media.setVideoQuality("720p")
     expect(media.videoQuality).toBe("360p")
     expect(media.videoQualityError).toContain("无法切换")
+    expect(room.localParticipant.publishTrack).toHaveBeenLastCalledWith(
+      track,
+      expect.objectContaining({
+        videoEncoding: { maxFramerate: 15, maxBitrate: 550_000 },
+      })
+    )
     let finish!: () => void
     track.restartTrack.mockImplementationOnce(
       () =>
@@ -354,6 +535,7 @@ for (const [platform, Media] of [
     )
     const pending = media.setVideoQuality("720p")
     expect(media.isChangingVideoQuality()).toBe(true)
+    await vi.waitFor(() => expect(finish).toBeTypeOf("function"))
     await media.disconnect()
     finish()
     await pending
@@ -468,3 +650,217 @@ for (const [platform, Media] of [
     await media.disconnect()
   })
 }
+
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s subscribes an off-page new speaker from server metadata",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const microphones = Array.from({ length: 99 }, (_, index) => ({
+      identity: `peer-${index}`,
+      audioTrackPublications: new Map([
+        [
+          "mic",
+          {
+            source: "microphone",
+            isMuted: false,
+            isDesired: false,
+            setSubscribed(value: boolean) {
+              this.isDesired = value
+            },
+          },
+        ],
+      ]),
+      videoTrackPublications: new Map(),
+    }))
+    for (const participant of microphones)
+      room.remoteParticipants.set(participant.identity, participant)
+    room.emit("published")
+    expect(
+      microphones.filter(
+        (peer) => peer.audioTrackPublications.get("mic")!.isDesired
+      )
+    ).toHaveLength(16)
+    Object.assign(room, { activeSpeakers: [{ identity: "peer-98" }] })
+    room.emit("active-speakers")
+    expect(microphones[98].audioTrackPublications.get("mic")!.isDesired).toBe(
+      true
+    )
+    expect(
+      microphones.filter(
+        (peer) => peer.audioTrackPublications.get("mic")!.isDesired
+      )
+    ).toHaveLength(16)
+    await media.disconnect()
+  }
+)
+
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s gives remote video a bounded playout target",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const video = { kind: "video", setPlayoutDelay: vi.fn() }
+    for (const handler of room.callbacks.get("subscribed") ?? [])
+      (handler as unknown as (track: typeof video) => void)(video)
+    expect(video.setPlayoutDelay).toHaveBeenCalledWith(0.1)
+    await media.disconnect()
+  }
+)
+
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s updates the meeting for speaker changes without repeating level-only notifications",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const update = vi.fn()
+    const unsubscribe = media.subscribe(update)
+    const speakers = (identities: string[]) => {
+      Object.assign(room, {
+        activeSpeakers: identities.map((identity) => ({ identity })),
+      })
+      room.emit("active-speakers")
+    }
+    speakers(["first", "second"])
+    const revision = media.getSnapshot()
+    speakers(["first", "second"])
+    expect(media.getSnapshot()).toBe(revision)
+    expect(update).toHaveBeenCalledTimes(1)
+    speakers(["second", "first"])
+    expect(update).toHaveBeenCalledTimes(2)
+    speakers(["second"])
+    expect(update).toHaveBeenCalledTimes(3)
+    speakers([])
+    expect(update).toHaveBeenCalledTimes(4)
+    speakers([])
+    expect(update).toHaveBeenCalledTimes(4)
+    // Publication events still refresh subscriptions even with identical speakers.
+    room.emit("published")
+    expect(update).toHaveBeenCalledTimes(5)
+    unsubscribe()
+    await media.disconnect()
+  }
+)
+
+it.each([
+  ["web", BrowserRTCMedia],
+  ["desktop", DesktopRTCMedia],
+] as const)(
+  "%s attaches and removes audio without redrawing video, and reports blocked playback",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const update = vi.fn()
+    const unsubscribe = media.subscribe(update)
+    const subscriptions = vi.spyOn(room.remoteParticipants, "values")
+    const element = document.createElement("audio")
+    element.play = vi.fn().mockResolvedValue(undefined)
+    const audio = {
+      kind: "audio",
+      attach: () => element,
+      detach: () => [element],
+    }
+    const emit = (event: string, track: unknown) => {
+      for (const handler of room.callbacks.get(event) ?? [])
+        (handler as unknown as (track: unknown) => void)(track)
+    }
+    emit("subscribed", audio)
+    await Promise.resolve()
+    expect(element.isConnected).toBe(true)
+    expect(element.autoplay).toBe(true)
+    expect(element.play).toHaveBeenCalledOnce()
+    emit("unsubscribed", audio)
+    expect(element.isConnected).toBe(false)
+    expect(update).not.toHaveBeenCalled()
+    expect(subscriptions).not.toHaveBeenCalled()
+    element.play = vi.fn().mockRejectedValue(new Error("NotAllowedError"))
+    emit("subscribed", audio)
+    await Promise.resolve()
+    expect(media.needsAudioGesture()).toBe(true)
+    expect(update).toHaveBeenCalledOnce()
+    unsubscribe()
+    await media.disconnect()
+  }
+)
+
+it.each([["web", BrowserRTCMedia], ["desktop", DesktopRTCMedia]] as const)(
+  "%s cleans the audio container and permits rejoining even if SDK disconnect rejects",
+  async (_platform, Adapter) => {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const stopped = vi.fn()
+    Object.assign(sdk.rooms[0].localParticipant, { trackPublications: new Map([["camera", { track: { stop: stopped } }]]) })
+    sdk.rooms[0].disconnect.mockRejectedValueOnce(new Error("transport close failed"))
+    await expect(media.disconnect()).rejects.toThrow("transport close failed")
+    expect(stopped).toHaveBeenCalledOnce()
+    expect(media.room).toBeNull()
+    expect(document.querySelectorAll("[data-rtc-audio]")).toHaveLength(0)
+    await media.connect(result(), vi.fn())
+    expect(document.querySelectorAll("[data-rtc-audio]")).toHaveLength(1)
+    await media.disconnect()
+  }
+)
+
+it.each([
+  ["web", BrowserRTCMedia, true], ["desktop", DesktopRTCMedia, true],
+  ["web pending", BrowserRTCMedia, false], ["desktop pending", DesktopRTCMedia, false],
+] as const)("%s fills silent microphone seats without more speaker events", async (_name, Adapter, ready) => {
+  vi.useFakeTimers()
+  try {
+    const media = new Adapter()
+    await media.connect(result(), vi.fn())
+    const room = sdk.rooms[0]
+    const peers = Array.from({ length: 33 }, (_, i) => ({
+      identity: `peer-${i}`, videoTrackPublications: new Map(),
+      audioTrackPublications: new Map([["mic", {
+        source: "microphone", isMuted: false, isDesired: false, isSubscribed: ready,
+        setSubscribed(value: boolean) { this.isDesired = value },
+      }]]),
+    }))
+    peers.forEach(p => room.remoteParticipants.set(p.identity, p))
+    room.emit("published")
+    vi.advanceTimersByTime(ready ? 400 : 1500)
+    Object.assign(room, {activeSpeakers: peers.slice(16)})
+    room.emit("active-speakers")
+    const revision = media.getSnapshot()
+    const desired = () => peers.filter(p => p.audioTrackPublications.get("mic")!.isDesired)
+    expect(desired().filter(p => Number(p.identity.slice(5)) >= 16)).toHaveLength(2)
+    room.emit("active-speakers")
+    expect(media.getSnapshot()).toBe(revision)
+    vi.advanceTimersByTime(11000)
+    expect(desired()).toHaveLength(16)
+    expect(desired().every(p => Number(p.identity.slice(5)) >= 16)).toBe(true)
+    expect(media.getSnapshot()).toBe(revision)
+    expect(vi.getTimerCount()).toBe(0)
+    Object.assign(room, {activeSpeakers: peers.slice(0, 17)})
+    room.emit("active-speakers")
+    expect(vi.getTimerCount()).toBe(1)
+    Object.assign(room.localParticipant, { permissions: { canSubscribe: false } })
+    room.emit("published")
+    expect(vi.getTimerCount()).toBe(0)
+    const frozenSelection = desired().map(p => p.identity)
+    vi.advanceTimersByTime(2000)
+    expect(desired().map(p => p.identity)).toEqual(frozenSelection)
+    Object.assign(room.localParticipant, { permissions: { canSubscribe: true } })
+    room.emit("published")
+    expect(vi.getTimerCount()).toBe(0)
+    Object.assign(room, {activeSpeakers: peers.slice(16)})
+    room.emit("active-speakers")
+    expect(vi.getTimerCount()).toBe(1)
+    await media.disconnect()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})

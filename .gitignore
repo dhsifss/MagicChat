@@ -32,6 +32,10 @@ coverage/
 *.out
 coverage.out
 
+# Local RTC raw measurements and generated media
+/artifacts/
+__pycache__/
+
 # Local binaries and temporary files
 /bin/
 /tmp/

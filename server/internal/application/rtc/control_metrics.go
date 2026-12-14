@@ -33,7 +33,7 @@ type controlMetrics struct {
 
 func newControlMetrics() *controlMetrics {
 	m := &controlMetrics{value: ControlSnapshot{Operations: map[string]ControlOperationMetrics{}, Queue: map[string]QueueObservation{}, Rejections: map[string]int64{}}}
-	for _, op := range []string{"inspect", "create", "update", "remove", "delete", "reconcile"} {
+	for _, op := range []string{"inspect", "create", "update", "remove", "delete", "reconcile", "admission_check"} {
 		m.value.Operations[op] = ControlOperationMetrics{Results: map[string]int64{"success": 0, "missing": 0, "timeout": 0, "error": 0}, DurationBuckets: make([]int64, len(ControlHistogramBounds))}
 	}
 	for _, category := range []string{"cleanup", "activation", "stable"} {

@@ -4,8 +4,13 @@ import { UsersRound, UserRound } from "lucide-react"
 import { Popover as PopoverPrimitive } from "radix-ui"
 import { createPortal } from "react-dom"
 import { RTCWindowHost } from "../../../../shared/rtc-window"
-import { rtcVideoSource } from "../../../../shared/rtc-subscriptions"
 import {
+  rtcMainVideo,
+  rtcVideoSource,
+  rtcIdentityMembers,
+} from "../../../../shared/rtc-subscriptions"
+import {
+  memo,
   createContext,
   useContext,
   useEffect,
@@ -978,11 +983,7 @@ function RTCHost() {
                 >
                   {Object.keys(RTC_VIDEO_QUALITIES).map((quality) => (
                     <option key={quality} value={quality}>
-                      {quality === "360p"
-                        ? "流畅 360p"
-                        : quality === "720p"
-                          ? "高清 720p"
-                          : "超清 1080p"}
+                      {quality === "360p" ? "流畅 360p" : "高清 720p"}
                     </option>
                   ))}
                 </select>
@@ -1486,6 +1487,33 @@ function RTCVideoTile({
     : undefined
   const track =
     publication && !publication.isMuted ? publication.track : undefined
+  const memberSnapshot = useMemo(
+    () => ({ ...member }),
+    [member.user_id, member.name, member.avatar],
+  )
+  return (
+    <RTCVideoSurface
+      source={source}
+      track={track}
+      speaking={participant.isSpeaking}
+      member={memberSnapshot}
+    />
+  )
+}
+
+// Snapshot mutable SDK state into props so memoization cannot hide a mute,
+// source or speaking change. Unchanged tiles keep their mounted video element.
+const RTCVideoSurface = memo(function RTCVideoSurface({
+  source,
+  track,
+  speaking,
+  member,
+}: {
+  source: string | null
+  track: Track | undefined
+  speaking: boolean
+  member: RTCSession["members"][number]
+}) {
   const [element, setElement] = useState<HTMLVideoElement | null>(null)
   useEffect(() => {
     if (!element || !track) return
@@ -1497,7 +1525,7 @@ function RTCVideoTile({
   return (
     <div
       aria-label={member.name}
-      className={`relative aspect-video overflow-hidden rounded bg-muted ${participant.isSpeaking ? "ring-2 ring-primary" : ""}`}
+      className={`relative h-full min-h-0 overflow-hidden rounded bg-muted ${speaking ? "ring-2 ring-primary" : ""}`}
     >
       {track ? (
         <video
@@ -1521,7 +1549,7 @@ function RTCVideoTile({
       )}
     </div>
   )
-}
+})
 
 function rtcStatus(s: RTCSession) {
   if (s.status === "ended")
@@ -1578,6 +1606,10 @@ function RTCVideoGrid({
   speakerView: boolean
 }) {
   const [page, setPage] = useState(0)
+  const identityMembers = useMemo(
+    () => rtcIdentityMembers(session.members, session.connections),
+    [session.members, session.connections]
+  )
   const ordered = [...participants].sort(
     (a, b) =>
       Number(
@@ -1594,29 +1626,52 @@ function RTCVideoGrid({
   const visible = speakerView
     ? ordered.slice(0, 1)
     : ordered.slice(current * 9, (current + 1) * 9)
+  const mainVideo = rtcMainVideo(visible, media.room?.localParticipant.identity)
   const identities = visible.map((p) => p.identity).join(",")
   useEffect(() => {
-    media.setVisibleVideos(identities.split(","))
-  }, [media, identities])
+    media.setVisibleVideos(identities.split(","), mainVideo)
+  }, [media, identities, mainVideo])
   useEffect(() => () => media.setVisibleVideos([]), [media])
   return (
     <>
       <div
-        className={`grid gap-2 ${speakerView ? "grid-cols-1" : "grid-cols-2 sm:grid-cols-3"}`}
+        className={`grid gap-2 ${speakerView || visible.length <= 1 ? "grid-cols-1" : "grid-cols-3"}`}
+        style={{
+          height: "calc(100dvh - 280px)",
+          minHeight: 200,
+          gridTemplateRows:
+            speakerView || visible.length <= 1
+              ? "minmax(0, 1fr)"
+              : `minmax(0, 2fr) repeat(${Math.ceil((visible.length - 1) / 3)}, minmax(0, 1fr))`,
+        }}
       >
-        {visible.map((p) => (
-          <RTCVideoTile
-            key={p.identity}
-            participant={p}
-            member={
-              session.members.find((m) =>
-                session.connections.some(
-                  (c) => c.identity === p.identity && c.user_id === m.user_id
-                )
-              ) ?? { user_id: p.identity, name: p.name || "参会成员" }
-            }
-          />
-        ))}
+        {[...visible]
+          .sort(
+            (a, b) =>
+              Number(b.identity === mainVideo) -
+              Number(a.identity === mainVideo)
+          )
+          .map((p) => (
+            <div
+              key={p.identity}
+              className={
+                !speakerView && visible.length > 1 && p.identity === mainVideo
+                  ? "col-span-3 min-h-0"
+                  : "min-h-0"
+              }
+            >
+              <RTCVideoTile
+                key={p.identity}
+                participant={p}
+                member={
+                  identityMembers.get(p.identity) ?? {
+                    user_id: p.identity,
+                    name: p.name || "参会成员",
+                  }
+                }
+              />
+            </div>
+          ))}
       </div>
       {!speakerView && pages > 1 && (
         <div className="my-2 flex justify-center gap-3 text-sm">

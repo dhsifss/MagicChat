@@ -43,6 +43,6 @@ MagicChat 中的名称和目录保存在业务数据库，远端文件使用稳�
 
 `MAGICDOC_URL` 配置服务端访问的独立 origin；`MAGICDOC_PUBLIC_URL` 配置客户端可访问 origin。HTTPS 应用通过独立 HTTPS 文档入口转发至内网 HTTP 服务，保持浏览器安全检查开启。项目不部署文档编辑器或协作运行时。
 
-方案、迁移步骤和验证见 [独立协同方案](magicdoc-integration-design.md)、[接入说明](magicdoc.md)、[接入验证指南](magicdoc-validation.md)。
+协议、配置、迁移及验收统一见[MagicDoc接入指南](integration.md)。
 
 原生富文本使用 `rich:` key 和 `/studio/?doc=`，上传 Word 继续使用文件编辑器。原生富文本当前会拒绝过期版本的保存请求，尚未实现实时合并；该能力由独立 MagicDoc 提供。

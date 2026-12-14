@@ -6,7 +6,7 @@ MagicChat 提供身份、用户与群组关系，MagicDoc 独立管理资源、�
 
 **文档授权由 MagicDoc 服务端执行。发送、转发、撤回和删除聊天消息不创建或撤销文档授权。**
 
-本文描述拟议协议；MagicDoc 侧能力由其独立仓库实现。当前接入、配置和迁移仍以 [独立接入方案](magicdoc-integration-design.md) 为准。
+本文描述拟议协议；MagicDoc 侧能力由其独立仓库实现。当前接入、配置和迁移仍以 [独立接入方案](integration.md) 为准。
 
 ## 1. 目标与职责
 
@@ -42,13 +42,13 @@ MagicChat 不部署文档运行时或保留 MagicDoc 子模块。正文只保留
 
 | 当前实现 | 位置 | 接入方式 |
 | --- | --- | --- |
-| 消费外部身份源 | [external_auth.go](../server/internal/api/http/client/external_auth.go) | 保留其登录消费方职责，另建 OIDC Provider 模块 |
-| 原生登录派生浏览器会话 | [document_session.go](../server/internal/application/account/document_session.go) | 复用父登录生命周期；正式 OIDC 引导仅签发事务专用凭据 |
-| 原生文档浏览器入口 | [document_workspace.go](../server/internal/api/http/client/document_workspace.go) | 保留账号隔离，切换为受限登录引导 |
-| 资源兼容适配器 | [external.go](../server/internal/application/document/external.go) | 使用稳定资源接口替换示例工作台协议 |
-| 项目目录与文档映射 | [service.go](../server/internal/application/document/service.go) | 保留目录与原 ID，映射到 MagicDoc 资源 |
-| 消息权限清理 | [迁移 65](../server/migrations/00065_retire_document_message_access.sql) | 当前内容授权不再由消息派生 |
-| 应用通知 | [应用开发指南](../APPLICATION_DEVELOPMENT.md) | 复用应用身份、发言策略和消息幂等能力 |
+| 消费外部身份源 | [external_auth.go](../../server/internal/api/http/client/external_auth.go) | 保留其登录消费方职责，另建 OIDC Provider 模块 |
+| 原生登录派生浏览器会话 | [document_session.go](../../server/internal/application/account/document_session.go) | 复用父登录生命周期；正式 OIDC 引导仅签发事务专用凭据 |
+| 原生文档浏览器入口 | [document_workspace.go](../../server/internal/api/http/client/document_workspace.go) | 保留账号隔离，切换为受限登录引导 |
+| 资源兼容适配器 | [external.go](../../server/internal/application/document/external.go) | 使用稳定资源接口替换示例工作台协议 |
+| 项目目录与文档映射 | [service.go](../../server/internal/application/document/service.go) | 保留目录与原 ID，映射到 MagicDoc 资源 |
+| 消息权限清理 | [迁移 65](../../server/migrations/00065_retire_document_message_access.sql) | 当前内容授权不再由消息派生 |
+| 应用通知 | [应用开发指南](../../APPLICATION_DEVELOPMENT.md) | 复用应用身份、发言策略和消息幂等能力 |
 
 当前局域网 MagicDoc 尚未提供正式账号及 ACL。OIDC 登录必须与资源保护一起上线，涵盖正文、附件、导出、历史版本和协作连接。正式部署为两方配置稳定 HTTPS origin；局域网测试地址 `http://10.10.4.141:18084/` 不是 MagicChat 的 OIDC issuer。
 
@@ -470,9 +470,9 @@ MagicChat 维护项目关系、目录排序和文档在目录中的显示名；M
 
 MagicChat 当前是账号来源，因此首期由其提供 OIDC。未来已有企业 IdP 时两方可共同接入，聊天群组和项目关系仍由 MagicChat 提供，文档 ACL 仍由 MagicDoc 执行。
 
-- [当前独立 MagicDoc 接入方案](magicdoc-integration-design.md)
-- [客户端文档工作区](document-clients.md)
-- [现有第三方应用开发指南](../APPLICATION_DEVELOPMENT.md)
+- [当前独立 MagicDoc 接入方案](integration.md)
+- [客户端文档工作区](clients.md)
+- [现有第三方应用开发指南](../../APPLICATION_DEVELOPMENT.md)
 - [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)
 - [OpenID Connect Discovery](https://openid.net/specs/openid-connect-discovery-1_0.html)
 - [PKCE：RFC 7636](https://www.rfc-editor.org/rfc/rfc7636)

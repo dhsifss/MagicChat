@@ -42,6 +42,22 @@ func TestGroupGrantRequiresActiveInviterBeforeSkippingDirectPolicy(t *testing.T)
 			if got := s.AdmissionValid(t.Context(), Admission{ConnectionID: connection.ID, Deadline: time.Now().Add(time.Minute)}); got != tc.allowed {
 				t.Errorf("admission=%v, want %v", got, tc.allowed)
 			}
+			watchGroup := manualAdmissionGroup(t, s, Admission{ConnectionID: connection.ID, SessionID: v.ID, Deadline: time.Now().Add(time.Minute)})
+			var watched *admissionWatch
+			for w := range watchGroup.watches {
+				watched = w
+			}
+			s.checkAdmissionWatchGroup("test", watchGroup)
+			select {
+			case <-watched.invalid:
+				if tc.allowed {
+					t.Fatal("batch monitor rejected a valid grant")
+				}
+			default:
+				if !tc.allowed {
+					t.Fatal("batch monitor retained revoked group/direct grants")
+				}
+			}
 			var room store.RTCRoom
 			must(t, s.db.First(&room, "id=?", connection.RoomID).Error)
 			token, err := f.Token(room.Name, connection.Identity, time.Now().Add(time.Minute))

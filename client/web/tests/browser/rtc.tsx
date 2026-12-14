@@ -59,6 +59,7 @@ const request: RTCTransport = async <T,>(
       { code: payload.error?.code }
     )
   if (method === "GET" && /^\/rtc\/sessions\/[^/?]+$/.test(path)) {
+    document.documentElement.dataset.rtcSessionId = payload.data.id
     document.documentElement.dataset.rtcSnapshot = String(
       Number(document.documentElement.dataset.rtcSnapshot ?? 0) + 1
     )

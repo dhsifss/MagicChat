@@ -1,0 +1,112 @@
+--- a/pkg/rtc/room.go
++++ b/pkg/rtc/room.go
+@@ -1247,6 +1247,7 @@
+ 	case livekit.ParticipantInfo_ACTIVE:
+ 		// subscribe participant to existing published tracks
+ 		r.subscribeToExistingTracks(p, false)
++		r.sendInitialSpeakerState(p)
+ 
+ 		connectTime := time.Since(p.ConnectedAt())
+ 		meta := &livekit.AnalyticsClientMeta{
+@@ -1314,6 +1315,18 @@
+ 	BroadcastMetricsForRoom(r, source, dp, r.logger)
+ }
+ 
++// Initialize room-wide discovery for late joiners even if a steady speaker's
++// level never changes. Subsequent state comes only from the room audio worker.
++func (r *Room) sendInitialSpeakerState(p types.LocalParticipant) {
++ if !p.CanSubscribe() || !p.ProtocolVersion().SupportsSpeakerChanged() { return }
++ var visible []*livekit.SpeakerInfo
++ for _, speaker := range r.GetActiveSpeakers() {
++  publisher := r.GetParticipantByID(livekit.ParticipantID(speaker.Sid))
++  if publisher != nil && !publisher.Hidden() { visible = append(visible,speaker) }
++ }
++ if len(visible)>0 { _ = p.SendSpeakerUpdate(visible,true) }
++}
++
+ func (r *Room) onSubscribeStatusChanged(participant types.LocalParticipant, publisherID livekit.ParticipantID, subscribed bool) {
+ 	if subscribed {
+ 		pub := r.GetParticipantByID(publisherID)
+@@ -1321,7 +1334,7 @@
+ 			// when a participant subscribes to another participant,
+ 			// send speaker update if the subscribed to participant is active.
+ 			level, active := pub.GetAudioLevel()
+-			if active {
++			if active && !participant.CanSubscribe() {
+ 				_ = participant.SendSpeakerUpdate([]*livekit.SpeakerInfo{
+ 					{
+ 						Sid:    string(pub.ID()),
+@@ -1337,8 +1350,11 @@
+ 				_ = participant.SendConnectionQualityUpdate(update)
+ 			}
+ 		}
+-	} else {
+-		// no longer subscribed to the publisher, clear speaker status
++	} else if !participant.CanSubscribe() {
++		// Discovery-capable receivers track room-wide speech independently of
++		// RTP subscriptions. Fabricated silence here feeds subscription changes
++		// back into active-speaker selection and also loses unchanged speakers.
++		// Preserve scoped cleanup only for receivers without room discovery.
+ 		_ = participant.SendSpeakerUpdate([]*livekit.SpeakerInfo{
+ 			{
+ 				Sid:    string(publisherID),
+--- /dev/null
++++ b/pkg/rtc/room_speaker_feedback_test.go
+@@ -0,0 +1,57 @@
++package rtc
++
++import (
++	"github.com/livekit/livekit-server/pkg/rtc/types"
++	"github.com/livekit/livekit-server/pkg/rtc/types/typesfakes"
++	"github.com/livekit/protocol/livekit"
++	"github.com/stretchr/testify/require"
++	"testing"
++)
++
++func TestRoomSpeakerDiscoveryUnsubscribeDoesNotEraseActivePublisher(t *testing.T) {
++	rm := newRoomWithParticipants(t, testRoomOpts{num: 2, protocol: types.CurrentProtocol})
++	participants := rm.GetParticipants()
++	receiver := participants[0].(*typesfakes.FakeLocalParticipant)
++	publisher := participants[1].(*typesfakes.FakeLocalParticipant)
++	receiver.CanSubscribeReturns(true)
++	publisher.GetAudioLevelReturns(0.5, true)
++	rm.sendSpeakerChanges([]*livekit.SpeakerInfo{{Sid: string(publisher.ID()), Level: 0.5, Active: true}})
++	before := receiver.SendSpeakerUpdateCallCount()
++	rm.onSubscribeStatusChanged(receiver, publisher.ID(), true)
++	require.Equal(t, before, receiver.SendSpeakerUpdateCallCount(), "subscribe must not insert a second authority into room speaker state")
++	rm.onSubscribeStatusChanged(receiver, publisher.ID(), false)
++	require.Equal(t, before, receiver.SendSpeakerUpdateCallCount(), "unsubscribe must not fabricate silence and feed back into active selection")
++	rm.sendSpeakerChanges([]*livekit.SpeakerInfo{{Sid: string(publisher.ID()), Active: false}})
++	received, _ := receiver.SendSpeakerUpdateArgsForCall(before)
++	require.False(t, received[0].Active)
++	receiver.CanSubscribeReturns(false)
++	before = receiver.SendSpeakerUpdateCallCount()
++	rm.onSubscribeStatusChanged(receiver, publisher.ID(), false)
++	require.Equal(t, before+1, receiver.SendSpeakerUpdateCallCount())
++	received, force := receiver.SendSpeakerUpdateArgsForCall(before)
++	require.True(t, force)
++	require.False(t, received[0].Active)
++}
++
++func TestRoomSpeakerDiscoveryInitialStateIncludesSteadyVisibleSpeakers(t *testing.T) {
++	rm := newRoomWithParticipants(t, testRoomOpts{num: 3, protocol: types.CurrentProtocol})
++	peers := rm.GetParticipants()
++	receiver := peers[0].(*typesfakes.FakeLocalParticipant)
++	visible := peers[1].(*typesfakes.FakeLocalParticipant)
++	hidden := peers[2].(*typesfakes.FakeLocalParticipant)
++	visible.GetAudioLevelReturns(0.5, true)
++	hidden.GetAudioLevelReturns(0.5, true)
++	hidden.HiddenReturns(true)
++	receiver.CanSubscribeReturns(true)
++	before := receiver.SendSpeakerUpdateCallCount()
++	rm.sendInitialSpeakerState(receiver)
++	require.Equal(t, before+1, receiver.SendSpeakerUpdateCallCount())
++	infos, force := receiver.SendSpeakerUpdateArgsForCall(before)
++	require.True(t, force)
++	require.Len(t, infos, 1)
++	require.Equal(t, string(visible.ID()), infos[0].Sid)
++	receiver.CanSubscribeReturns(false)
++	before = receiver.SendSpeakerUpdateCallCount()
++	rm.sendInitialSpeakerState(receiver)
++	require.Equal(t, before, receiver.SendSpeakerUpdateCallCount())
++}

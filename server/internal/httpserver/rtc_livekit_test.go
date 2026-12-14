@@ -119,11 +119,20 @@ func newRTCMediaFixture(t *testing.T, apiKey, apiSecret string, previous map[str
 	if os.Getenv("LIVEKIT_BROWSER_FIXTURE_PATH") != "" || os.Getenv("LIVEKIT_MOBILE_FIXTURE_PATH") != "" {
 		address = "127.0.0.1:17490"
 	}
+	// The simulation publishes this container port only on the host's loopback.
+	// Keep the advertised signaling URL reachable both inside and outside it.
+	containerFixture := os.Getenv("LIVEKIT_BROWSER_CONTAINER") == "true" && os.Getenv("LIVEKIT_BROWSER_FIXTURE_PATH") != ""
+	if containerFixture {
+		address = "0.0.0.0:17490"
+	}
 	listener, e := net.Listen("tcp", address)
 	if e != nil {
 		t.Fatal(e)
 	}
 	cfg := config.Config{Server: config.ServerConfig{PublicHostname: "localhost", ClientHTTPSPort: 443, AdminHTTPSPort: 1443}, Admin: config.AdminConfig{Password: "test"}, Apps: config.AppsConfig{AIAssistantSecret: "test-ai-assistant-secret"}, RTC: config.RTCConfig{Enabled: true, CapacityVerified: true, MaxRooms: 10, MaxSeats: rtc.MaxMeetingParticipants, MaxAdmissions: 10, MaxInvitations: 10, MaxNotificationDeliveries: 10, LiveKitURL: "ws://" + listener.Addr().String() + "/api/client/rtc/livekit", InternalURL: upstream, APIKey: apiKey, APISecret: apiSecret, PreviousAPIKeys: previous, CredentialKey: make([]byte, 32)}}
+	if containerFixture {
+		cfg.RTC.LiveKitURL = "ws://127.0.0.1:17490/api/client/rtc/livekit"
+	}
 	if os.Getenv("LIVEKIT_MOBILE_FIXTURE_PATH") != "" {
 		cfg.RTC.LiveKitURL = "wss://" + listener.Addr().String() + "/api/client/rtc/livekit"
 	}
@@ -188,6 +197,7 @@ func newRTCMediaFixture(t *testing.T, apiKey, apiSecret string, previous map[str
 		}
 		req, _ := http.NewRequest(method, server.URL+"/api/client/rtc"+path, reader)
 		req.AddCookie(fixture.cookies[user])
+		req.Header.Set("Origin", server.URL)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-RTC-Device-ID", "test-device")
 		req.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())

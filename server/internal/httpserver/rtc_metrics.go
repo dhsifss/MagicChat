@@ -28,9 +28,9 @@ func writeRTCControlMetrics(out *strings.Builder, m rtc.QueueMetrics) {
 	for _, name := range sortedKeys(m.Backlog) {
 		fmt.Fprintf(out, "magicchat_rtc_reconcile_backlog{category=%q} %d\nmagicchat_rtc_oldest_queued_seconds{category=%q} %.6f\n", name, m.Backlog[name], name, m.OldestQueuedSeconds[name])
 	}
-	writeHelp("magicchat_rtc_control_inflight", "gauge", "In-flight media RPCs or room reconciliation tasks on this instance.")
-	writeHelp("magicchat_rtc_control_requests_total", "counter", "Completed media RPCs and room reconciliation tasks by result on this instance.")
-	writeHelp("magicchat_rtc_control_duration_seconds", "histogram", "Media RPC and room reconciliation durations on this instance.")
+	writeHelp("magicchat_rtc_control_inflight", "gauge", "In-flight media RPCs, room reconciliation or admission check batches on this instance.")
+	writeHelp("magicchat_rtc_control_requests_total", "counter", "Completed media RPCs, room reconciliation and admission check batches by result on this instance.")
+	writeHelp("magicchat_rtc_control_duration_seconds", "histogram", "Media RPC, room reconciliation and admission check batch durations on this instance.")
 	for _, name := range sortedKeys(m.Control.Operations) {
 		op := m.Control.Operations[name]
 		fmt.Fprintf(out, "magicchat_rtc_control_inflight{operation=%q} %d\n", name, op.Inflight)

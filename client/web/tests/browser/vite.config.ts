@@ -12,6 +12,8 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
+    // Keep unrelated file edits from reloading the measured media owner.
+    hmr: process.env.RTC_LOAD_STATIC === "1" ? false : undefined,
     fs: { allow: [path.resolve(import.meta.dirname, "../../../..")] },
     proxy: {
       "/__rtc-test": {

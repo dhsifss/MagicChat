@@ -57,27 +57,18 @@ func (s *Server) rtcSignal(c echo.Context) error {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	if !validation {
+		invalid, stopWatching := s.rtc.WatchAdmission(ctx, admission)
+		defer stopWatching()
 		defer func() {
 			cleanup, done := context.WithTimeout(context.Background(), time.Second)
 			defer done()
 			_ = s.rtc.AdmissionClosed(cleanup, admission)
 		}()
 		go func() {
-			ticker := time.NewTicker(500 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					check, done := context.WithTimeout(ctx, time.Second)
-					valid := s.rtc.AdmissionValid(check, admission)
-					done()
-					if !valid {
-						cancel()
-						return
-					}
-				}
+			select {
+			case <-ctx.Done():
+			case <-invalid:
+				cancel()
 			}
 		}()
 	}

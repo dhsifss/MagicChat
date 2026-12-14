@@ -3,7 +3,9 @@ package httpserver
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/pprof"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,19 +37,55 @@ func TestRTCBrowserFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	members := 2
+	if raw := os.Getenv("LIVEKIT_BROWSER_MEMBERS"); raw != "" {
+		var err error
+		members, err = strconv.Atoi(raw)
+		if err != nil || members < 2 || members > 100 {
+			t.Fatal("LIVEKIT_BROWSER_MEMBERS must be between 2 and 100")
+		}
+	}
+	for len(f.users) < members {
+		index := len(f.users)
+		user := store.User{ID: uuid.NewString(), Email: "browser-" + strconv.Itoa(index) + "@test.invalid", Name: "Member " + strconv.Itoa(index), Avatar: store.DefaultUserAvatar, PasswordHash: f.users[0].PasswordHash, Status: "active", CreatedAt: now, UpdatedAt: now}
+		if err := f.db.Create(&user).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := f.db.Create(&store.ConversationMember{ConversationID: f.conversation.ID, MemberType: "user", MemberID: user.ID, Role: "member", JoinedAt: now}).Error; err != nil {
+			t.Fatal(err)
+		}
+		f.users = append(f.users, user)
+		f.cookies = append(f.cookies, loginAsUser(t, f.server, user.Email))
+	}
 	done := make(chan struct{}, 1)
 	router := f.server.Config.Handler.(*echo.Echo)
+	if os.Getenv("LIVEKIT_BROWSER_PROFILE") == "true" && os.Getenv("LIVEKIT_BROWSER_BOT_PROCESS") != "separate" {
+		// Opt-in, test-binary-only route on the isolated fixture listener.
+		router.GET("/__rtc-test/cpu-profile", echo.WrapHandler(http.HandlerFunc(pprof.Profile)))
+		router.GET("/__rtc-test/heap", echo.WrapHandler(pprof.Handler("heap")))
+		router.GET("/__rtc-test/goroutine", echo.WrapHandler(pprof.Handler("goroutine")))
+	}
+	if mediaDir := os.Getenv("LIVEKIT_BROWSER_BOT_MEDIA_DIR"); mediaDir != "" {
+		registerRTCBotFixture(t, f, router, mediaDir)
+	}
 	router.GET("/__rtc-test/bootstrap", func(c echo.Context) error {
 		index := 0
-		if c.QueryParam("user") == "bob" {
+		name := c.QueryParam("user")
+		if name == "bob" {
 			index = 1
+		} else if name != "" && name != "alice" {
+			var err error
+			index, err = strconv.Atoi(name)
+			if err != nil || index < 2 || index >= len(f.users) {
+				return c.NoContent(http.StatusBadRequest)
+			}
 		}
 		cookie := *f.cookies[index]
 		cookie.Secure = false
 		cookie.Domain = ""
 		cookie.Path = "/"
 		c.SetCookie(&cookie)
-		return c.JSON(http.StatusOK, map[string]any{"userId": f.users[index].ID, "peerId": f.users[1-index].ID, "groupId": f.conversation.ID, "directId": direct.ID, "name": f.users[index].Name})
+		return c.JSON(http.StatusOK, map[string]any{"userId": f.users[index].ID, "peerId": f.users[(index+1)%len(f.users)].ID, "groupId": f.conversation.ID, "directId": direct.ID, "name": f.users[index].Name})
 	})
 	router.POST("/__rtc-test/stop", func(c echo.Context) error {
 		select {
@@ -73,7 +111,7 @@ func TestRTCBrowserFixture(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(path) })
 	select {
 	case <-done:
-	case <-time.After(12 * time.Minute):
+	case <-time.After(24 * time.Hour):
 		t.Fatal("browser fixture timed out")
 	}
 }

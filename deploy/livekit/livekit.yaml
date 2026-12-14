@@ -1,7 +1,8 @@
 port: 7880
 rtc:
   tcp_port: 7881
-  udp_port: 7882
+  # Spread media connections across UDP sockets to avoid one mux write lock.
+  udp_port: 7882-7889
   use_external_ip: true
 room:
   auto_create: false

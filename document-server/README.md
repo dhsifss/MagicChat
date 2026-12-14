@@ -1,6 +1,6 @@
 # 旧文档数据迁移工具
 
-MagicChat 的在线文档与协作由独立部署的 [MagicDoc](https://github.com/chaitin/MagicDoc) 提供，配置和操作见 [接入说明](../docs/magicdoc.md)。此目录不加入 Compose，不构建或发布在线服务镜像。
+MagicChat 的在线文档与协作由独立部署的 [MagicDoc](https://github.com/chaitin/MagicDoc) 提供，配置和操作见 [接入说明](../docs/documents/integration.md)。此目录不加入 Compose，不构建或发布在线服务镜像。
 
 本目录提供 Yjs 状态解码、原生富文本/DOCX 转换、资产校验和离线命令。`pnpm build` 生成离线转换入口，`pnpm typecheck` 与 `pnpm test` 验证正文转换与保真校验。
 

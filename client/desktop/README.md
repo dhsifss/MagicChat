@@ -49,7 +49,7 @@ pnpm dev:web
 - 全界面使用内置 MiSans Regular/Medium/Bold 原始 WOFF2，不依赖系统字体或外部字体 CDN；代码块继续使用 JetBrains Mono。MiSans 来源和文件哈希见 `THIRD_PARTY_NOTICES.md`，发布前需核对字体分发授权。
 - 默认窗口 1280 × 900，最小窗口 760 × 560（逻辑像素）；使用操作系统原生标题栏及最小化/最大化/关闭按钮，不在 Renderer 自绘窗口框架。原生标题使用“即应”，由操作系统字体绘制，内置 MiSans 只作用于页面内容。
 
-Electron 使用独立的 `jiying-desktop-next` 用户数据目录，不读取旧客户端数据。文档工作区说明见 [客户端文档工作区](../../docs/document-clients.md)，会议验证见 [LiveKit 测试说明](../../docs/livekit-testing.md)。
+Electron 使用独立的 `jiying-desktop-next` 用户数据目录，不读取旧客户端数据。文档工作区说明见 [客户端文档工作区](../../docs/documents/clients.md)，会议验证见 [LiveKit 测试说明](../../docs/rtc/testing.md)。
 
 ## 认证与数据边界
 

@@ -1,6 +1,6 @@
 # LiveKit 部署与运维
 
-本文面向部署和维护人员，说明 RTC 启用、网络配置、密钥轮换、升级关闭与故障恢复。业务模型和协议见 [语音通话与音视频会议设计](livekit-design.md)，验证命令与性能基线见 [测试说明](livekit-testing.md)。
+本文面向部署和维护人员，说明 RTC 启用、网络配置、密钥轮换、升级关闭与故障恢复。业务模型和协议见 [语音通话与音视频会议设计](design.md)，验证命令与性能基线见 [测试说明](testing.md)。
 
 ## 启用条件
 
@@ -11,7 +11,7 @@
 
 ## 服务端配置
 
-默认关闭 RTC，通过环境变量注入配置。`/api/client/rtc/capabilities` 的 `enabled` 控制新建入口，`available` 表示服务仍可处理现存通话；关闭创建后仍需保留清理能力。变量示例见 [环境配置](../.env.example)，校验规则见 [服务端配置](../server/internal/config/config.go)。
+默认关闭 RTC，通过环境变量注入配置。`/api/client/rtc/capabilities` 的 `enabled` 控制新建入口，`available` 表示服务仍可处理现存通话；关闭创建后仍需保留清理能力。变量示例见 [环境配置](../../.env.example)，校验规则见 [服务端配置](../../server/internal/config/config.go)。
 
 | 变量 | 内容 |
 | --- | --- |
@@ -39,7 +39,7 @@
 
 PostgreSQL 连接池还须满足 `最大连接数 ≥ 2 × RTC_RECONCILE_WORKERS + 4`，服务端启动时校验，避免房间锁占满连接池后业务事务无法推进。当前默认连接池为 40，允许最多 18 个对账 worker，建议从默认 4 开始按实际负载调整。
 
-使用 `openssl rand -hex 32` 分别生成独立的 Secret 和凭据密钥，通过部署 Secret 注入。所有业务副本共享有效密钥集合，同一标识对应的密钥材料保持不变。Go／SDK 版本以 [服务端依赖](../server/go.mod)、各客户端包清单和锁文件为准，SFU 版本以 [Compose 配置](../compose.yml) 为准。
+使用 `openssl rand -hex 32` 分别生成独立的 Secret 和凭据密钥，通过部署 Secret 注入。所有业务副本共享有效密钥集合，同一标识对应的密钥材料保持不变。Go／SDK 版本以 [服务端依赖](../../server/go.mod)、各客户端包清单和锁文件为准，SFU 版本以 [Compose 配置](../../compose.yml) 为准。
 
 ## 升级与关闭
 
@@ -52,7 +52,7 @@ PostgreSQL 连接池还须满足 `最大连接数 ≥ 2 × RTC_RECONCILE_WORKERS
 
 ### 初始凭据密钥轮换
 
-此密钥用于加密数据库中的短效初始 RTC Token；加密和连接绑定规则见 [凭据设计](livekit-design.md#102-凭据与密钥)。LiveKit 签名 Secret 与推送凭据分别管理。
+此密钥用于加密数据库中的短效初始 RTC Token；加密和连接绑定规则见 [凭据设计](design.md#102-凭据与密钥)。LiveKit 签名 Secret 与推送凭据分别管理。
 
 1. 升级所有业务副本和迁移，先保持 `RTC_CREDENTIAL_KEY_ID=legacy` 及原 `RTC_CREDENTIAL_KEY`。将未来密钥用新标识加入各副本的 `RTC_CREDENTIAL_PREVIOUS_KEYS`，完成滚动更新，让所有读者提前认识新密钥。
 2. 将 `RTC_CREDENTIAL_KEY_ID` 与 `RTC_CREDENTIAL_KEY` 切为新标识及新材料，同时从解密集合移除与当前标识相同的预分发项，并加入原密钥。滚动切换期间各副本都必须能读取新旧两种凭据；重试返回原 Token，不重新签发或延长有效期。
@@ -77,7 +77,7 @@ PostgreSQL 连接池还须满足 `最大连接数 ≥ 2 × RTC_RECONCILE_WORKERS
 
 新建语音／视频会议人数上限均为 100，包含主持人；一对一通话为 2 人。部署席位与其他资源配额仍须依据目标节点实测设置，人数上限本身不代表已验收容量。升级前已创建的 SFU 房间保留原人数配置，百人验收使用新建会议。一次邀请 99 名用户需确保账号剩余分钟／突发预算及部署邀请、通知投递配额充足。
 
-仓库提供可选 `rtc` profile 和 [LiveKit 配置](../deploy/livekit/livekit.yaml)。配置以上变量后运行：
+仓库提供可选 `rtc` profile 和 [LiveKit 配置](../../deploy/livekit/livekit.yaml)。配置以上变量后运行：
 
 ```sh
 docker compose --profile rtc up -d
@@ -87,11 +87,11 @@ docker compose --profile rtc up -d
 
 公网 HTTPS/WSS 入口将 `/api/client/rtc/livekit` 前缀下的 `/rtc`、`/rtc/validate`、`/rtc/v1`、`/rtc/v1/validate` 转发给业务服务。SDK 地址只填写到 `/livekit`，SDK 自动追加信令路径。浏览器优先使用与聊天相同的公网域名。`LIVEKIT_URL` 指向业务准入网关，`LIVEKIT_INTERNAL_URL` 指向 SFU 内网地址。
 
-SFU 7880 端口只在内网开放，所有公网信令必须经过业务网关。媒体 TCP 7881、UDP 7882 直接开放到媒体节点；配置可达的公网 ICE 地址。Compose 模板适合具有可达公网候选地址的单节点环境；NAT、云负载均衡、Kubernetes 和受限网络须配置并验证媒体路由及 TURN/TLS。普通 HTTP Ingress 无法代替这些网络配置。模板没有预置 TURN 证书。
+SFU 7880 端口只在内网开放，所有公网信令必须经过业务网关。媒体 TCP 7881、UDP 7882–7889 直接开放到媒体节点；配置可达的公网 ICE 地址。UDP 使用八端口范围，LiveKit 按 CPU 数量与可用端口分散媒体连接，减少单个复用 socket 的写锁争用。修改范围须同步更新 Compose 映射和防火墙；本地对照改善不代替目标部署验收。Compose 模板适合具有可达公网候选地址的单节点环境；NAT、云负载均衡、Kubernetes 和受限网络须配置并验证媒体路由及 TURN/TLS。普通 HTTP Ingress 无法代替这些网络配置。模板没有预置 TURN 证书。
 
 ### 独立媒体节点与 TURN TLS
 
-[生产 SFU 配置](../deploy/livekit/livekit.production.yaml)和[独立 Compose](../deploy/livekit/compose.production.yml)部署到专用媒体主机，TURN 直接终止 TLS 并占用该机 TCP 443。业务 HTTPS/WSS 使用另一主机／公网 IP，经 MagicChat 准入后访问 SFU 私网 7880；该模板独立运行，不与根 Compose 的服务网络合并。
+[生产 SFU 配置](../../deploy/livekit/livekit.production.yaml)和[独立 Compose](../../deploy/livekit/compose.production.yml)部署到专用媒体主机，TURN 直接终止 TLS 并占用该机 TCP 443。业务 HTTPS/WSS 使用另一主机／公网 IP，经 MagicChat 准入后访问 SFU 私网 7880；该模板独立运行，不与根 Compose 的服务网络合并。
 
 将 SFU 配置复制到仓库外并设置 TURN 域名、Webhook URL 和 `webhook.api_key`。TURN 域名解析到媒体公网 IP，证书完整链覆盖该域名；使用独立私钥文件。密钥映射文件包含当前及兼容窗口所需的 API Key／Secret，权限设为 `0600`。在仓库外的环境文件配置绝对路径，例如：
 
@@ -110,13 +110,15 @@ docker compose --env-file /etc/magicchat/livekit.env -f deploy/livekit/compose.p
 docker compose --env-file /etc/magicchat/livekit.env -f deploy/livekit/compose.production.yml up -d
 ```
 
-模板开放媒体 TCP 7881、UDP 7882、TURN UDP 3478、TURN TLS TCP 443，以及 UDP 中继端口 30000–30100。中继范围是模板配置，实际范围按目标并发确定，修改时同时更新 SFU 配置、Compose 映射和防火墙；它不是已验收的生产容量。私网 7880 只允许业务节点访问，公网防火墙也必须禁止旁路访问。HTTP Ingress 不能替代 TURN TCP 或媒体 UDP 的四层路由。NAT 环境验证 `use_external_ip` 发现的候选地址及端口映射。
+模板开放媒体 TCP 7881、UDP 7882–7889、TURN UDP 3478、TURN TLS TCP 443，以及 UDP 中继端口 30000–30100。中继范围是模板配置，实际范围按目标并发确定，修改时同时更新 SFU 配置、Compose 映射和防火墙；它不是已验收的生产容量。私网 7880 只允许业务节点访问，公网防火墙也必须禁止旁路访问。HTTP Ingress 不能替代 TURN TCP 或媒体 UDP 的四层路由。NAT 环境验证 `use_external_ip` 发现的候选地址及端口映射。
 
 用 `openssl s_client -connect turn.example.com:443 -servername turn.example.com -verify_hostname turn.example.com -verify_return_error` 检查公网证书链和域名，再通过限制 UDP／强制 relay 的真实客户端验证媒体双向收发。进程启动、TLS 握手及 STUN 绑定探测分别只证明对应层可用，发布验收仍须覆盖公网中继、受限网络、证书续期、长通话及容量。
 
 ## 监控与故障处理
 
-通过 `--profile monitoring` 启用 Prometheus，并加载 [RTC 告警规则](../deploy/monitoring/rtc-alerts.yml)。监控包含以下组：
+信令连接的实时权限检查在同一业务实例内按会议合批，每 500 ms 从数据库读取当前权限、每批最多 100 个唯一连接；最后一条连接退出后停止检查。`magicchat_rtc_control_*{operation="admission_check"}` 表示批次耗时与结果，不能当作逐连接计数。数据库检查失败仍会关闭该批信令，媒体状态由既有恢复／清理流程处理。批量读取不缓存旧权限，不替代真实控制面容量与故障测试。
+
+通过 `--profile monitoring` 启用 Prometheus，并加载 [RTC 告警规则](../../deploy/monitoring/rtc-alerts.yml)。监控包含以下组：
 
 | 指标组 | 关注内容 |
 | --- | --- |
@@ -144,10 +146,21 @@ cd client/mobile
 pnpm exec expo prebuild --no-install
 ```
 
-iOS 随后在生成的 `ios` 目录执行 `pod install`，再重新构建应用。各平台构建方法见 [移动端说明](../client/mobile/README.md)。
+iOS 随后在生成的 `ios` 目录执行 `pod install`，再重新构建应用。各平台构建方法见 [移动端说明](../../client/mobile/README.md)。
 
 iOS 普通 APNs 与 PushKit Token 分别登记，配置匹配签名环境的 VoIP topic。首次来电报告 CallKit；取消使用 `content-available=1`、`apns-push-type=background`、优先级 5 的普通 APNs 后台通知，送达仍受系统调度限制。
 
-Android 配置厂商通道、通知权限及系统允许的全屏来电权限。Android 14+ 麦克风／摄像头前台服务只能在可见 Activity 已取得对应权限后启动；振铃不能启动麦克风服务。厂商通道接入见 [JPush 说明](jpush-poc.md)。
+Android 配置厂商通道、通知权限及系统允许的全屏来电权限。Android 14+ 麦克风／摄像头前台服务只能在可见 Activity 已取得对应权限后启动；振铃不能启动麦克风服务。厂商通道接入见 [JPush 说明](../push/jpush.md)。
 
 生产环境分别验证通知、锁屏、后台、电话中断和真实音频设备。原生编译、模拟器测试和厂商受理成功只证明各自边界，不能替代终端送达验收。
+
+## 活跃麦克风订阅
+
+客户端统一接收最多 16 路活跃麦克风，优先当前发言人并保留最近的选择，屏幕共享声音单独接收。未在当前视频页面显示的成员也可发言；发言人数量超过 16 时按 SFU 活跃顺序选择。
+
+部署使用仓库构建的 `magicchat/rtc-sfu:speaker-discovery`。`deploy/livekit/Dockerfile` 固定 LiveKit 源码版本与校验和，包含元数据分页及可见成员发言发现补丁，根 Compose 与独立媒体 Compose 已引用。更新客户端与该 SFU 镜像需配套执行，原版 LiveKit 仅通知已订阅成员，无法支撑完整活跃麦克风发现。构建命令为 `docker build -f deploy/livekit/Dockerfile -t magicchat/rtc-sfu:speaker-discovery .`，从仓库根目录执行。
+
+
+补丁维护：`deploy/livekit/patches/`只保留Dockerfile实际应用的5项修改，包含发言发现、订阅反馈修复、已移除sender处理、统计元数据分页和字段布局压缩。源码固定到commit并校验归档SHA-256，应用前执行 `git apply --check`，不匹配即构建失败。补丁属于定制镜像的一部分，运行官方原版镜像不会生效。
+
+少量、边界明确的上游修改采用patch便于审查和升级对比，当前无需另维护整份fork。升级LiveKit或Pion时逐项检查上游是否已包含修复；已包含则移除补丁，剩余修改重新核验应用、对应回归、真实订阅轮换与媒体清理。fmtp缓存和UDP队列唤醒候选因未证实稳定整体收益已删除，仅保留实验结论。

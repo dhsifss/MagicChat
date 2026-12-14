@@ -191,6 +191,7 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 	// Try an actual authenticated join from the extra account.
 	req, _ := http.NewRequest("POST", f.server.URL+"/api/client/rtc/sessions/"+id+"/join", bytes.NewBufferString("{}"))
 	req.AddCookie(f.cookies[total])
+	req.Header.Set("Origin", f.server.URL)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-RTC-Device-ID", "extra-device")
 	req.Header.Set("Idempotency-Key", fmt.Sprintf("extra-%s", mode))

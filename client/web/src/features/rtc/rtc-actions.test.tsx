@@ -111,12 +111,12 @@ it("layout changes keep still-visible video subscribed and clear only on unmount
   const user = userEvent.setup()
   mount(session())
   await user.click(await screen.findByRole("button", { name: "加入视频会议" }))
-  expect(media.visible).toHaveBeenLastCalledWith(["me", "bob", "carol"])
+  expect(media.visible).toHaveBeenLastCalledWith(["me", "bob", "carol"], "bob")
   await user.click(screen.getByRole("button", { name: "发言人视图" }))
-  expect(media.visible).toHaveBeenLastCalledWith(["me"])
+  expect(media.visible).toHaveBeenLastCalledWith(["me"], "me")
   expect(media.visible.mock.calls.some(([ids]) => ids.length === 0)).toBe(false)
   await user.click(screen.getByRole("button", { name: "宫格视图" }))
-  expect(media.visible).toHaveBeenLastCalledWith(["me", "bob", "carol"])
+  expect(media.visible).toHaveBeenLastCalledWith(["me", "bob", "carol"], "bob")
   expect(media.visible.mock.calls.some(([ids]) => ids.length === 0)).toBe(false)
   cleanup()
   expect(media.visible).toHaveBeenLastCalledWith([])
@@ -171,7 +171,7 @@ function session(patch: Partial<RTCSession> = {}): RTCSession {
     ...patch,
   }
 }
-function mount(initial: RTCSession, meetingTargets?: RTCMeetingTargets) {
+function mount(initial: RTCSession, meetingTargets?: RTCMeetingTargets, avatar?: (member: RTCSession["members"][number], size: number) => import("react").ReactNode) {
   let latest = initial
   const writes: {
     path: string
@@ -259,7 +259,7 @@ function mount(initial: RTCSession, meetingTargets?: RTCMeetingTargets) {
     return latest as T
   }
   render(
-    <RTCProvider request={request} userId="me" meetingTargets={meetingTargets}>
+    <RTCProvider request={request} userId="me" meetingTargets={meetingTargets} renderAvatar={avatar}>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button>更多操作</button>
@@ -701,9 +701,10 @@ it("switches between a video track and the participant's profile when the camera
     remoteParticipants: new Map(),
   } as unknown as Room
   const user = userEvent.setup()
+  const member = { user_id: "bob", name: "Bob", avatar: "/bob.png" }
   mount(
     session({
-      members: [{ user_id: "bob", name: "Bob", avatar: "/bob.png" }],
+      members: [member],
       connections: [
         {
           id: "c",
@@ -726,9 +727,14 @@ it("switches between a video track and the participant's profile when the camera
   expect(
     screen.queryByRole("img", { name: "Bob的头像" })
   ).not.toBeInTheDocument()
-  publication.isMuted = true
+  member.name = "Robert"
   await user.click(screen.getByRole("button", { name: "宫格视图" }))
-  expect(screen.getByRole("img", { name: "Bob的头像" })).toBeInTheDocument()
+  expect(screen.getByLabelText("Robert · 摄像头")).toBeInTheDocument()
+  expect(publication.track.attach).toHaveBeenCalledTimes(1)
+  expect(publication.track.detach).not.toHaveBeenCalled()
+  publication.isMuted = true
+  await user.click(screen.getByRole("button", { name: "发言人视图" }))
+  expect(screen.getByRole("img", { name: "Robert的头像" })).toBeInTheDocument()
   expect(publication.track.detach).toHaveBeenCalled()
 })
 
@@ -906,3 +912,75 @@ it("fetches groups and users separately and automatically requests the next page
     within(users).queryByRole("button", { name: "移除group 0" })
   ).not.toBeInTheDocument()
 })
+
+it.each([10, 20])("%i participants page and a single tail tile fills its grid", async (count) => {
+  const participants = Array.from(
+    { length: count },
+    (_, index) =>
+      ({
+        identity: index === 0 ? "me" : "peer" + index,
+        name: "成员" + index,
+        isSpeaking: false,
+        videoTrackPublications: new Map(),
+        getTrackPublication: () => undefined,
+      }) as unknown as Participant
+  )
+  media.room = {
+    localParticipant: participants[0],
+    remoteParticipants: new Map(
+      participants.slice(1).map((p) => [p.identity, p])
+    ),
+  } as unknown as Room
+  const user = userEvent.setup()
+  mount(session())
+  await user.click(await screen.findByRole("button", { name: "加入视频会议" }))
+  expect(media.visible).toHaveBeenLastCalledWith(
+    participants.slice(0, 9).map((p) => p.identity),
+    "peer1"
+  )
+  await user.click(screen.getByRole("button", { name: "下一页" }))
+  expect(media.visible).toHaveBeenLastCalledWith(
+    participants.slice(9, 18).map((p) => p.identity),
+    "peer9"
+  )
+  if (count === 10) {
+    const grid = document.querySelector<HTMLElement>(".grid.grid-cols-1")
+    expect(grid).not.toBeNull()
+    expect(grid?.children).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled()
+    return
+  }
+  await user.click(screen.getByRole("button", { name: "下一页" }))
+  expect(media.visible).toHaveBeenLastCalledWith(["peer18", "peer19"], "peer18")
+  expect(screen.getByRole("button", { name: "下一页" })).toBeDisabled()
+})
+
+it("unchanged video placeholders skip repeated view-toggle renders", async () => {
+  const peer={identity:"peer",name:"Bob",isSpeaking:false,videoTrackPublications:new Map(),getTrackPublication:()=>undefined} as unknown as Participant
+  media.room={localParticipant:peer,remoteParticipants:new Map()} as unknown as Room
+  const member={user_id:"bob",name:"Bob"}
+  const initial=session({members:[member],connections:[{id:"c",identity:"peer",user_id:"bob",generation:1,status:"connected",connection_phase:"connected",phase_deadline:null,recovery_deadline:null}]})
+  const avatar=vi.fn((item: RTCSession["members"][number])=><span role="img" aria-label={item.name+"的测试头像"}/>)
+  const user=userEvent.setup();mount(initial,undefined,avatar)
+  await user.click(await screen.findByRole("button",{name:"加入视频会议"}))
+  const before=avatar.mock.calls.length
+  for(let i=0;i<10;i++) await user.click(screen.getByRole("button",{name:i%2===0?"发言人视图":"宫格视图"}))
+  expect(avatar).toHaveBeenCalledTimes(before)
+
+})
+
+it("a later participant with a published camera becomes the main before an avatar", async () => {
+  const peer = (identity: string, muted: boolean) => ({
+    identity, name: identity, isSpeaking: false,
+    videoTrackPublications: new Map([["camera", {source: "camera", isMuted: muted}]]),
+    getTrackPublication: () => undefined,
+  }) as unknown as Participant;
+  const local = peer("me", false);
+  media.room = {localParticipant: local, remoteParticipants: new Map([
+    ["off", peer("off", true)], ["live", peer("live", false)],
+  ])} as unknown as Room;
+  const user = userEvent.setup();
+  mount(session());
+  await user.click(await screen.findByRole("button", {name: "加入视频会议"}));
+  expect(media.visible).toHaveBeenLastCalledWith(["me", "off", "live"], "live");
+});

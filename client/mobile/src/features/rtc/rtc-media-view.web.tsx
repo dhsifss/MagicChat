@@ -1,23 +1,23 @@
-import type { RTCSession } from "../../../../shared/rtc"
-import { useEffect, useState, useSyncExternalStore } from "react"
-import { View } from "react-native"
-import { Track, type VideoTrack } from "livekit-client"
-import { MobileRTCMedia } from "./rtc-media.web"
-import { rtcVideoSource } from "../../../../shared/rtc-subscriptions"
-import { XGUIButton } from "@/xgui"
-import { rtcMobileVideoLayout } from "@/domain/rtc/video-layout"
+import type { RTCSession } from "../../../../shared/rtc";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { View } from "react-native";
+import { Track, type VideoTrack } from "livekit-client";
+import { MobileRTCMedia } from "./rtc-media.web";
+import { rtcMainVideo, rtcVideoSource } from "../../../../shared/rtc-subscriptions";
+import { XGUIButton } from "@/xgui";
+import { rtcMobileVideoLayout } from "@/domain/rtc/video-layout";
 export function RTCMediaView({
   media,
 }: {
-  media: MobileRTCMedia
-  session?: RTCSession
+  media: MobileRTCMedia;
+  session?: RTCSession;
 }) {
-  useSyncExternalStore(media.subscribe, media.getSnapshot)
+  useSyncExternalStore(media.subscribe, media.getSnapshot);
   const participants = media.room
     ? [media.room.localParticipant, ...media.room.remoteParticipants.values()]
-    : []
-  const [page, setPage] = useState(0)
-  const [speakerView, setSpeakerView] = useState(false)
+    : [];
+  const [page, setPage] = useState(0);
+  const [speakerView, setSpeakerView] = useState(false);
   const {
     visible,
     pages,
@@ -27,12 +27,13 @@ export function RTCMediaView({
     speakerView,
     page,
     media.room?.activeSpeakers[0]?.identity,
-  )
-  const identities = visible.map((p) => p.identity).join(",")
+  );
+  const mainVideo = rtcMainVideo(visible, media.room?.localParticipant.identity);
+  const identities = visible.map((p) => p.identity).join(",");
   useEffect(() => {
-    media.setVisibleVideos(identities.split(","))
-    return () => media.setVisibleVideos([])
-  }, [identities, media])
+    media.setVisibleVideos(identities.split(","), mainVideo);
+  }, [identities, media, mainVideo]);
+  useEffect(() => () => media.setVisibleVideos([]), [media]);
   return (
     <View>
       <XGUIButton
@@ -43,19 +44,25 @@ export function RTCMediaView({
         {speakerView ? "宫格视图" : "发言人视图"}
       </XGUIButton>
       <View style={{ flexDirection: "row", flexWrap: "wrap" }}>
-        {visible.map((p) => (
-          <Tile
-            key={p.identity}
-            speakerView={speakerView}
-            track={
-              p.getTrackPublication(
-                rtcVideoSource(
-                  p.videoTrackPublications.values(),
-                ) as Track.Source,
-              )?.track as VideoTrack | undefined
-            }
-          />
-        ))}
+        {[...visible]
+          .sort(
+            (a, b) =>
+              Number(b.identity === mainVideo) -
+              Number(a.identity === mainVideo),
+          )
+          .map((p) => (
+            <Tile
+              key={p.identity}
+              speakerView={speakerView || p.identity === mainVideo}
+              track={
+                p.getTrackPublication(
+                  rtcVideoSource(
+                    p.videoTrackPublications.values(),
+                  ) as Track.Source,
+                )?.track as VideoTrack | undefined
+              }
+            />
+          ))}
       </View>
       {pages > 1 && (
         <View style={{ flexDirection: "row", gap: 12 }}>
@@ -76,24 +83,24 @@ export function RTCMediaView({
         </View>
       )}
     </View>
-  )
+  );
 }
 function Tile({
   track,
   speakerView,
 }: {
-  track: VideoTrack | undefined
-  speakerView: boolean
+  track: VideoTrack | undefined;
+  speakerView: boolean;
 }) {
-  const [el, setEl] = useState<HTMLVideoElement | null>(null)
+  const [el, setEl] = useState<HTMLVideoElement | null>(null);
   useEffect(() => {
     if (el && track) {
-      track.attach(el)
+      track.attach(el);
       return () => {
-        track.detach(el)
-      }
+        track.detach(el);
+      };
     }
-  }, [track, el])
+  }, [track, el]);
   return (
     <video
       ref={setEl}
@@ -101,10 +108,10 @@ function Tile({
       muted
       playsInline
       style={{
-        width: speakerView ? "100%" : "48%",
+        width: speakerView ? "100%" : "31%",
         aspectRatio: speakerView ? "16 / 9" : "1",
         objectFit: "contain",
       }}
     />
-  )
+  );
 }
