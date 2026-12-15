@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"app/internal/store"
 	"github.com/go-jose/go-jose/v3"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
@@ -39,6 +41,8 @@ type ManagementState struct {
 	JWKSURL      string              `json:"jwks_url"`
 	SigningKeys  jose.JSONWebKeySet  `json:"signing_keys"`
 	Clients      []config.OIDCClient `json:"clients"`
+	ClientSecret string              `json:"client_secret,omitempty"`
+	ClientID     string              `json:"client_id,omitempty"`
 }
 
 // Manager shares registrations and keys through the database. Configuration
@@ -95,6 +99,10 @@ func (m *Manager) state(row store.OIDCSettings) (ManagementState, error) {
 	state := ManagementState{Version: row.Version, Enabled: row.Enabled, Issuer: m.issuer, DiscoveryURL: m.issuer + "/.well-known/openid-configuration", JWKSURL: m.issuer + "/oidc/jwks", SigningKeys: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{}}, Clients: cfg.Clients}
 	if state.Clients == nil {
 		state.Clients = []config.OIDCClient{}
+	}
+	for i := range state.Clients {
+		state.Clients[i].SecretConfigured = state.Clients[i].ClientSecretHash != ""
+		state.Clients[i].ClientSecretHash = ""
 	}
 	for _, k := range cfg.SigningKeys {
 		state.SigningKeys.Keys = append(state.SigningKeys.Keys, k.Public())
@@ -205,10 +213,11 @@ func normalizeClient(c config.OIDCClient) config.OIDCClient {
 }
 func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OIDCClient, create bool) (ManagementState, error) {
 	input = normalizeClient(input)
-	if len(input.ID) > 120 || len(input.Name) > 120 || len(input.IntegrationID) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 || len(input.JWKS.Keys) > 10 {
-		return ManagementState{}, invalid("客户端标识、回调地址或公钥数量无效")
+	if len(input.ID) > 120 || len(input.Name) > 120 || len(input.IntegrationID) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 {
+		return ManagementState{}, invalid("客户端标识或回调地址数量无效")
 	}
-	return m.mutate(ctx, version, func(row *store.OIDCSettings, cfg *config.OIDCConfig, tx *gorm.DB) error {
+	var secret string
+	state, err := m.mutate(ctx, version, func(row *store.OIDCSettings, cfg *config.OIDCConfig, tx *gorm.DB) error {
 		if err := ensureKeys(cfg); err != nil {
 			return err
 		}
@@ -228,6 +237,16 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		if index >= 0 && cfg.Clients[index].IntegrationID != input.IntegrationID {
 			return invalid("不能修改集成 ID")
 		}
+		input.SecretConfigured = false
+		if index < 0 {
+			var err error
+			secret, input.ClientSecretHash, err = generateClientSecret()
+			if err != nil {
+				return err
+			}
+		} else {
+			input.ClientSecretHash = cfg.Clients[index].ClientSecretHash
+		}
 		input.Generation = row.Version + 1
 		if index < 0 {
 			cfg.Clients = append(cfg.Clients, input)
@@ -239,6 +258,42 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		}
 		return revokeClient(tx, input.ID)
 	})
+	if err != nil {
+		return ManagementState{}, err
+	}
+	state.ClientSecret, state.ClientID = secret, input.ID
+	return state, nil
+}
+
+func generateClientSecret() (string, string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", "", err
+	}
+	secret := base64.RawURLEncoding.EncodeToString(raw)
+	hash, err := bcrypt.GenerateFromPassword([]byte(secret), bcrypt.DefaultCost)
+	return secret, string(hash), err
+}
+
+func (m *Manager) ResetClientSecret(ctx context.Context, version int64, id string) (ManagementState, error) {
+	secret, hash, err := generateClientSecret()
+	if err != nil {
+		return ManagementState{}, err
+	}
+	state, err := m.mutate(ctx, version, func(row *store.OIDCSettings, cfg *config.OIDCConfig, tx *gorm.DB) error {
+		i := slices.IndexFunc(cfg.Clients, func(c config.OIDCClient) bool { return c.ID == id })
+		if i < 0 {
+			return ErrClientNotFound
+		}
+		cfg.Clients[i].ClientSecretHash = hash
+		cfg.Clients[i].Generation = row.Version + 1
+		return revokeClient(tx, id)
+	})
+	if err != nil {
+		return ManagementState{}, err
+	}
+	state.ClientSecret, state.ClientID = secret, id
+	return state, nil
 }
 func (m *Manager) DeleteClient(ctx context.Context, version int64, id string) (ManagementState, error) {
 	return m.mutate(ctx, version, func(_ *store.OIDCSettings, cfg *config.OIDCConfig, tx *gorm.DB) error {

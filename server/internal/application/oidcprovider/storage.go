@@ -13,7 +13,6 @@ import (
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/openid"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 type Session struct {
@@ -54,7 +53,7 @@ func (s *Storage) db(ctx context.Context) *gorm.DB {
 }
 func (s *Storage) Registration(id string) (config.OIDCClient, bool) {
 	for _, c := range s.Config.Clients {
-		if c.ID == id && !c.Disabled {
+		if c.ID == id && !c.Disabled && c.ClientSecretHash != "" {
 			return c, true
 		}
 	}
@@ -66,36 +65,22 @@ func (s *Storage) GetClient(_ context.Context, id string) (fosite.Client, error)
 		return nil, fosite.ErrNotFound
 	}
 	scopes := append(append([]string{}, c.Scopes...), c.ServiceScopes...)
-	return &fosite.DefaultOpenIDConnectClient{DefaultClient: &fosite.DefaultClient{ID: c.ID, RedirectURIs: c.RedirectURIs, GrantTypes: []string{"authorization_code", "refresh_token", "client_credentials"}, ResponseTypes: []string{"code"}, Scopes: scopes, Audience: []string{Audience}}, JSONWebKeys: &c.JWKS, TokenEndpointAuthMethod: "private_key_jwt", TokenEndpointAuthSigningAlgorithm: "RS256"}, nil
+	return &fosite.DefaultOpenIDConnectClient{DefaultClient: &fosite.DefaultClient{ID: c.ID, Secret: []byte(c.ClientSecretHash), RedirectURIs: c.RedirectURIs, GrantTypes: []string{"authorization_code", "refresh_token", "client_credentials"}, ResponseTypes: []string{"code"}, Scopes: scopes, Audience: []string{Audience}}, TokenEndpointAuthMethod: "client_secret_basic"}, nil
 }
-func (s *Storage) ClientAssertionJWTValid(ctx context.Context, jti string) error {
-	var count int64
-	e := s.db(ctx).Model(&store.OIDCRecord{}).Where("kind = ? AND key = ? AND expires_at > ?", "assertion", auth.HashSessionToken(jti), time.Now()).Count(&count).Error
-	if e != nil {
-		return e
-	}
-	if count > 0 {
-		return fosite.ErrJTIKnown
-	}
-	return nil
+
+// Required by Fosite's storage interface; JWT client authentication is disabled.
+func (s *Storage) ClientAssertionJWTValid(context.Context, string) error {
+	return fosite.ErrInvalidClient
 }
-func (s *Storage) SetClientAssertionJWT(ctx context.Context, jti string, exp time.Time) error {
-	if !exp.After(time.Now()) || exp.After(time.Now().Add(60*time.Second)) {
-		return fosite.ErrInvalidClient
-	}
-	result := s.db(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&store.OIDCRecord{Kind: "assertion", Key: auth.HashSessionToken(jti), Active: true, ExpiresAt: exp, Payload: "{}"})
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected != 1 {
-		return fosite.ErrJTIKnown
-	}
-	return nil
+func (s *Storage) SetClientAssertionJWT(context.Context, string, time.Time) error {
+	return fosite.ErrInvalidClient
 }
 
 func (s *Storage) put(ctx context.Context, kind, key string, r fosite.Requester) error {
 	// Fosite sanitizes forms; allow only the fields needed to reconstruct grants.
 	clean := r.Sanitize([]string{"redirect_uri", "code_challenge", "code_challenge_method", "nonce", "prompt", "max_age"})
+	// Reload registration on reads; credential hashes do not belong in grants.
+	clean.(*fosite.Request).Client = &fosite.DefaultClient{ID: r.GetClient().GetID()}
 	data, e := json.Marshal(clean)
 	if e != nil {
 		return e

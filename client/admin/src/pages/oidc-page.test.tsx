@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   deleteOIDCClient: vi.fn(),
   saveOIDCClient: vi.fn(),
   rotateOIDCSigningKey: vi.fn(),
+  resetOIDCClientSecret: vi.fn(),
 }))
 vi.mock("@/lib/admin-oidc", async (original) => ({
   ...(await original<typeof import("@/lib/admin-oidc")>()),
@@ -45,7 +46,7 @@ function state(version: number): OIDCSettings {
         backchannel_logout_uri: "",
         scopes: ["openid", "profile"],
         service_scopes: ["identity.sessions.check"],
-        jwks: { keys: [{ kid: "rp-key" }] },
+        secret_configured: true,
       },
     ],
   }
@@ -176,5 +177,79 @@ describe("OIDC configuration conflicts", () => {
       )
     )
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  })
+})
+
+describe("OIDC client secrets", () => {
+  it("creates a client without JWKS and displays the generated secret once", async () => {
+    api.getOIDCSettings.mockResolvedValue(state(1))
+    api.saveOIDCClient.mockResolvedValue({
+      ...state(2),
+      client_id: "new-docs",
+      client_secret: "generated-secret",
+    })
+    render(<OIDCPage />)
+    fireEvent.click(await screen.findByRole("button", { name: /添加客户端/ }))
+    const editor = within(await screen.findByRole("dialog"))
+    expect(editor.queryByLabelText("客户端公钥（JWKS）")).toBeNull()
+    for (const [label, value] of [
+      ["名称", "New Docs"],
+      ["Client ID", "new-docs"],
+      ["集成 ID", "new-docs"],
+      ["登录回调地址", "https://docs.example/callback"],
+    ]) {
+      fireEvent.change(editor.getByLabelText(label), { target: { value } })
+    }
+    fireEvent.click(editor.getByRole("button", { name: "保存" }))
+    await waitFor(() =>
+      expect(api.saveOIDCClient).toHaveBeenCalledWith(
+        1,
+        expect.objectContaining({ client_id: "new-docs" }),
+        true
+      )
+    )
+    await screen.findByRole("heading", { name: "保存 Client Secret" })
+    expect(
+      (screen.getByLabelText("Client Secret") as HTMLInputElement).value
+    ).toBe("generated-secret")
+    fireEvent.click(screen.getByRole("button", { name: "已保存" }))
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Client Secret")).toBeNull()
+    )
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }))
+    expect(screen.queryByDisplayValue("generated-secret")).toBeNull()
+  })
+
+  it("resets the secret after confirmation and uses a fresh version after conflicts", async () => {
+    api.getOIDCSettings
+      .mockResolvedValueOnce(state(1))
+      .mockResolvedValueOnce(state(2))
+    api.resetOIDCClientSecret
+      .mockRejectedValueOnce(new OIDCRequestError("配置已更新", 409))
+      .mockResolvedValueOnce({
+        ...state(3),
+        client_id: "docs",
+        client_secret: "replacement-secret",
+      })
+    render(<OIDCPage />)
+    for (const version of [1, 2]) {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "重置 Secret" })
+      )
+      fireEvent.click(
+        within(await screen.findByRole("dialog")).getByRole("button", {
+          name: "确认",
+        })
+      )
+      await waitFor(() =>
+        expect(api.resetOIDCClientSecret).toHaveBeenCalledWith(version, "docs")
+      )
+      if (version === 1)
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    }
+    await screen.findByRole("heading", { name: "保存 Client Secret" })
+    expect(
+      (screen.getByLabelText("Client Secret") as HTMLInputElement).value
+    ).toBe("replacement-secret")
   })
 })

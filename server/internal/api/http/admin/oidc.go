@@ -28,6 +28,7 @@ func (a *OIDCAPI) RegisterRoutes(group *echo.Group) {
 	group.PUT("/oidc/clients/:id", a.saveClient)
 	group.DELETE("/oidc/clients/:id", a.deleteClient)
 	group.POST("/oidc/signing-keys/rotate", a.rotate)
+	group.POST("/oidc/clients/:id/reset-secret", a.resetSecret)
 }
 func (a *OIDCAPI) get(c echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "no-store")
@@ -98,6 +99,9 @@ func (a *OIDCAPI) saveClient(c echo.Context) error {
 	if err := a.decode(c, &input); err != nil {
 		return err
 	}
+	if input.Client.ClientSecretHash != "" {
+		return writeFailure(c, 400, "invalid_request", "客户端 Secret 只能由服务端生成")
+	}
 	create := c.Request().Method == "POST"
 	if !create && c.Param("id") != input.Client.ID {
 		return writeFailure(c, 400, "invalid_request", "不能修改客户端 ID")
@@ -120,6 +124,19 @@ func (a *OIDCAPI) deleteClient(c echo.Context) error {
 		return err
 	}
 	state, err := a.manager.DeleteClient(c.Request().Context(), input.Version, c.Param("id"))
+	if err != nil {
+		return writeOIDCError(c, err)
+	}
+	return writeSuccess(c, 200, state)
+}
+func (a *OIDCAPI) resetSecret(c echo.Context) error {
+	var input struct {
+		Version int64 `json:"expected_version"`
+	}
+	if err := a.decode(c, &input); err != nil {
+		return err
+	}
+	state, err := a.manager.ResetClientSecret(c.Request().Context(), input.Version, c.Param("id"))
 	if err != nil {
 		return writeOIDCError(c, err)
 	}

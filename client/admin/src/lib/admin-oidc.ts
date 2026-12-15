@@ -11,7 +11,7 @@ export type OIDCClient = {
   backchannel_logout_uri: string
   scopes: string[]
   service_scopes: string[]
-  jwks: { keys: Record<string, unknown>[] }
+  secret_configured?: boolean
 }
 export type OIDCSettings = {
   version: number
@@ -20,6 +20,8 @@ export type OIDCSettings = {
   discovery_url: string
   jwks_url: string
   signing_keys: { keys: Record<string, unknown>[] }
+  client_secret?: string
+  client_id?: string
   clients: OIDCClient[]
 }
 export type OIDCFetch = typeof adminFetch
@@ -83,6 +85,17 @@ export const deleteOIDCClient = (
   request(
     `/clients/${encodeURIComponent(id)}`,
     "DELETE",
+    { expected_version: version },
+    fetcher
+  )
+export const resetOIDCClientSecret = (
+  version: number,
+  id: string,
+  fetcher?: OIDCFetch
+) =>
+  request(
+    `/clients/${encodeURIComponent(id)}/reset-secret`,
+    "POST",
     { expected_version: version },
     fetcher
   )

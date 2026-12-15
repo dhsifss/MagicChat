@@ -18,10 +18,10 @@ func TestCrossClientRefreshCannotRevokeVictimFamily(t *testing.T) {
 	other.ID = "other"
 	other.IntegrationID = "other"
 	f.s.Config.Clients = append(f.s.Config.Clients, other)
-	assertion := f.assertion(t, func(c jwtv5.MapClaims) { c["iss"] = "other"; c["sub"] = "other" })
-	v := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}, "client_id": {"other"}, "client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"}, "client_assertion": {assertion}}
+	v := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}}
 	r := httptest.NewRequest("POST", f.s.Config.Issuer+"/oidc/token", strings.NewReader(v.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.SetBasicAuth("other", f.clientSecret)
 	rec := httptest.NewRecorder()
 	f.s.Atomic(f.s.Token)(rec, r)
 	if rec.Code == 200 {

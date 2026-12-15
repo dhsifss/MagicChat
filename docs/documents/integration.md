@@ -15,7 +15,7 @@ MagicChat维护登录、项目目录、文档卡片、ID与远端映射；MagicD
 
 适配入口为 `server/internal/application/document/external.go`。迁移63的 `document_external_bindings`保存服务地址、远端key及源SHA-256，正文引擎为external；同文档首次绑定通过数据库advisory lock串行协调，提交前重验源版本。远端成功但本地失败仅允许同源重试复用，不覆盖后续编辑；不因标题或部署地址变化静默创建副本。标题属于项目元数据，删除移除项目入口、远端文件保留。
 
-卡片发送、转发、撤回和删除不授予或撤销文档权限；内容鉴权属于MagicDoc，目录管理、初始上传、迁移源及原文件仍要求项目权限。当前服务没有正式账号／ACL，不能视为生产文件隔离；后续[OIDC与授权设计](oidc-design.md)尚未实现。客户端打开、导出与账号隔离见[文档工作区](clients.md)。
+卡片发送、转发、撤回和删除不授予或撤销文档权限；内容鉴权属于MagicDoc，目录管理、初始上传、迁移源及原文件仍要求项目权限。当前服务没有正式账号／ACL，不能视为生产文件隔离；MagicChat 的 [OIDC Provider](oidc-provider.md) 已实现，MagicDoc 统一身份与资源授权集成仍按[设计](oidc-design.md)待落地。客户端打开、导出与账号隔离见[文档工作区](clients.md)。
 
 ## 配置
 

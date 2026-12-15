@@ -14,7 +14,6 @@ func TestFailedIssuanceRetainsPKCEForRetry(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := setup(t)
 			code := f.code(t)
-			assertion := f.assertion(t, nil)
 			callbackName := "test:fail_token_insert"
 			if err := f.db.Callback().Create().Before("gorm:create").Register(callbackName, func(tx *gorm.DB) {
 				if row, ok := tx.Statement.Dest.(*store.OIDCRecord); ok && row.Kind == kind {
@@ -24,10 +23,10 @@ func TestFailedIssuanceRetainsPKCEForRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = f.db.Callback().Create().Remove(callbackName) })
-			request := func(assertion string) url.Values {
-				return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://docs.example/callback"}, "code_verifier": {verifier}, "client_assertion": {assertion}}
+			request := func() url.Values {
+				return url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {"https://docs.example/callback"}, "code_verifier": {verifier}}
 			}
-			rec := f.post(t, "/oidc/token", request(assertion))
+			rec := f.post(t, "/oidc/token", request())
 			if rec.Code != 500 {
 				t.Fatalf("injected issuance failure: %d %s", rec.Code, rec.Body.String())
 			}
@@ -45,9 +44,6 @@ func TestFailedIssuanceRetainsPKCEForRetry(t *testing.T) {
 			if partial != 0 {
 				t.Fatal("failed issuance retained partial tokens")
 			}
-			if rec := f.post(t, "/oidc/token", request(assertion)); rec.Code == 200 {
-				t.Fatal("failed issuance allowed assertion replay")
-			}
 			issued := f.exchange(t, code)
 			verifyIssuedIDToken(t, f, issued["id_token"].(string))
 			var pkce int64
@@ -55,7 +51,7 @@ func TestFailedIssuanceRetainsPKCEForRetry(t *testing.T) {
 			if pkce != 0 {
 				t.Fatal("successful retry did not consume PKCE")
 			}
-			if rec := f.post(t, "/oidc/token", request(f.assertion(t, nil))); rec.Code == 200 {
+			if rec := f.post(t, "/oidc/token", request()); rec.Code == 200 {
 				t.Fatal("successful retry allowed code replay")
 			}
 			if rec := f.userinfo(issued["access_token"].(string)); rec.Code != 401 {

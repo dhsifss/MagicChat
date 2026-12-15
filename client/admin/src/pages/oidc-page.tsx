@@ -20,6 +20,7 @@ import {
   getOIDCSettings,
   OIDCRequestError,
   rotateOIDCSigningKey,
+  resetOIDCClientSecret,
   saveOIDCClient,
   serviceScopeOptions,
   setOIDCEnabled,
@@ -32,7 +33,6 @@ type Editor = {
   client: OIDCClient
   redirect: string
   logout: string
-  jwks: string
   create: boolean
 }
 const emptyClient = (): OIDCClient => ({
@@ -46,7 +46,7 @@ const emptyClient = (): OIDCClient => ({
   backchannel_logout_uri: "",
   scopes: ["openid", "profile"],
   service_scopes: ["identity.sessions.check"],
-  jwks: { keys: [] },
+  secret_configured: false,
 })
 const lines = (text: string) =>
   text
@@ -61,6 +61,10 @@ export default function OIDCPage() {
   const [error, setError] = useState("")
   const [editor, setEditor] = useState<Editor | null>(null)
   const [formError, setFormError] = useState("")
+  const [credential, setCredential] = useState<{
+    id: string
+    secret: string
+  } | null>(null)
   const [confirmation, setConfirmation] = useState<{
     title: string
     description: string
@@ -102,7 +106,11 @@ export default function OIDCPage() {
     setBusy(true)
     setFormError("")
     try {
-      setSettings(await action())
+      const result = await action()
+      const { client_secret, client_id, ...state } = result
+      setSettings(state)
+      if (client_secret && client_id)
+        setCredential({ id: client_id, secret: client_secret })
       setError("")
       setConfirmation(null)
       if (closeEditor) setEditor(null)
@@ -133,28 +141,18 @@ export default function OIDCPage() {
       client: value,
       redirect: value.redirect_uris.join("\n"),
       logout: value.post_logout_redirect_uris.join("\n"),
-      jwks: value.jwks.keys.length ? JSON.stringify(value.jwks, null, 2) : "",
       create: !client,
     })
   }
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!editor || !settings) return
-    let jwks: OIDCClient["jwks"]
-    try {
-      jwks = JSON.parse(editor.jwks)
-      if (!Array.isArray(jwks.keys) || !jwks.keys.length) throw new Error()
-    } catch {
-      setFormError("请填写包含 keys 数组的有效公钥 JWKS")
-      return
-    }
     await apply(
       () =>
         saveOIDCClient(
           settings.version,
           {
             ...editor.client,
-            jwks,
             redirect_uris: lines(editor.redirect),
             post_logout_redirect_uris: lines(editor.logout),
           },
@@ -250,7 +248,7 @@ export default function OIDCPage() {
               <div className="space-y-1">
                 <CardTitle>接入客户端</CardTitle>
                 <p className="text-sm text-muted-foreground">
-                  登记回调地址、访问范围和接入方公钥。
+                  登记回调地址和访问范围，使用 Client ID 与 Client Secret 接入。
                 </p>
               </div>
               <Button disabled={busy || loading} onClick={() => edit()}>
@@ -285,8 +283,30 @@ export default function OIDCPage() {
                         <p className="text-xs break-all text-muted-foreground">
                           {client.redirect_uris.join(" · ")}
                         </p>
+                        {!client.secret_configured && (
+                          <p className="text-xs text-muted-foreground">
+                            请重置 Secret 后配置接入方。
+                          </p>
+                        )}
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            setConfirmation({
+                              title: "重置 Client Secret",
+                              description: `重置 ${client.name || client.client_id} 的 Secret 会撤销现有授权，接入方需更新配置。新 Secret 仅展示一次。`,
+                              action: () =>
+                                resetOIDCClientSecret(
+                                  settings.version,
+                                  client.client_id
+                                ),
+                            })
+                          }
+                        >
+                          重置 Secret
+                        </Button>
                         <Button
                           variant="outline"
                           disabled={busy}
@@ -388,6 +408,36 @@ export default function OIDCPage() {
         </>
       )}
       <Dialog
+        open={credential !== null}
+        onOpenChange={(open) => {
+          if (!open) setCredential(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>保存 Client Secret</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-muted-foreground">
+            此 Secret 仅展示一次。请将 Client ID 和 Client Secret
+            配置到接入方后端，认证方式选择 client_secret_basic。
+          </p>
+          <div className="grid gap-2">
+            <Label htmlFor="oidc-created-id">Client ID</Label>
+            <Input id="oidc-created-id" readOnly value={credential?.id ?? ""} />
+            <Label htmlFor="oidc-created-secret">Client Secret</Label>
+            <Input
+              id="oidc-created-secret"
+              readOnly
+              autoComplete="off"
+              value={credential?.secret ?? ""}
+            />
+          </div>
+          <DialogFooter>
+            <Button onClick={() => setCredential(null)}>已保存</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
         open={editor !== null}
         onOpenChange={(open) => {
           if (!open && !busy) setEditor(null)
@@ -469,24 +519,11 @@ export default function OIDCPage() {
                 selected={editor.client.service_scopes}
                 onToggle={(value) => toggleScope("service_scopes", value)}
               />
-              <div className="grid gap-2">
-                <Label htmlFor="oidc-jwks">客户端公钥（JWKS）</Label>
-                <Textarea
-                  id="oidc-jwks"
-                  className="min-h-36 font-mono text-xs"
-                  required
-                  value={editor.jwks}
-                  onChange={(e) =>
-                    setEditor({ ...editor, jwks: e.target.value })
-                  }
-                  placeholder={
-                    '{"keys": [{"kty": "RSA", "kid": "…", "alg": "RS256", "use": "sig", "n": "…", "e": "AQAB"}]}'
-                  }
-                />
+              {editor.create && (
                 <p className="text-xs text-muted-foreground">
-                  粘贴接入方提供的公开 JWKS，私钥由接入方自行保管。
+                  保存后自动生成 Client Secret，仅展示一次，请保存在接入方后端。
                 </p>
-              </div>
+              )}
               {!editor.create && (
                 <p className="text-xs text-muted-foreground">
                   保存修改会撤销此客户端的现有授权，需要重新登录。

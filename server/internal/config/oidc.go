@@ -7,9 +7,10 @@ import (
 	"net/url"
 
 	"github.com/go-jose/go-jose/v3"
+	"golang.org/x/crypto/bcrypt"
 )
 
-// OIDC registration is operator controlled. No dynamic registration or remote JWKS.
+// OIDC registration is operator controlled. No dynamic registration.
 type OIDCConfig struct {
 	Issuer      string            `json:"issuer"`
 	SigningKeys []jose.JSONWebKey `json:"signing_keys"`
@@ -17,17 +18,18 @@ type OIDCConfig struct {
 	Clients     []OIDCClient      `json:"clients"`
 }
 type OIDCClient struct {
-	Name                   string             `json:"name"`
-	Disabled               bool               `json:"disabled"`
-	Generation             int64              `json:"generation"`
-	ID                     string             `json:"client_id"`
-	IntegrationID          string             `json:"integration_id"`
-	RedirectURIs           []string           `json:"redirect_uris"`
-	PostLogoutRedirectURIs []string           `json:"post_logout_redirect_uris"`
-	BackchannelLogoutURI   string             `json:"backchannel_logout_uri"`
-	Scopes                 []string           `json:"scopes"`
-	ServiceScopes          []string           `json:"service_scopes"`
-	JWKS                   jose.JSONWebKeySet `json:"jwks"`
+	Name                   string   `json:"name"`
+	Disabled               bool     `json:"disabled"`
+	Generation             int64    `json:"generation"`
+	ID                     string   `json:"client_id"`
+	IntegrationID          string   `json:"integration_id"`
+	RedirectURIs           []string `json:"redirect_uris"`
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
+	BackchannelLogoutURI   string   `json:"backchannel_logout_uri"`
+	Scopes                 []string `json:"scopes"`
+	ServiceScopes          []string `json:"service_scopes"`
+	ClientSecretHash       string   `json:"client_secret_hash,omitempty"`
+	SecretConfigured       bool     `json:"secret_configured,omitempty"`
 }
 
 func (c *OIDCConfig) Validate() error {
@@ -42,7 +44,6 @@ func (c *OIDCConfig) Validate() error {
 		return fmt.Errorf("OIDC 签名密钥尚未初始化")
 	}
 	kids := map[string]bool{}
-	signingModuli := map[string]bool{}
 	for i, k := range c.SigningKeys {
 		if !k.Valid() || k.KeyID == "" || kids[k.KeyID] || k.Algorithm != "RS256" || k.Use != "sig" {
 			return fmt.Errorf("OIDC 签名密钥格式无效")
@@ -50,12 +51,10 @@ func (c *OIDCConfig) Validate() error {
 		kids[k.KeyID] = true
 		switch v := k.Key.(type) {
 		case *rsa.PrivateKey:
-			signingModuli[v.N.String()] = true
 			if v.N.BitLen() < 2048 || i != 0 {
 				return fmt.Errorf("仅当前签名密钥可包含私钥，RSA 密钥至少需要 2048 位")
 			}
 		case *rsa.PublicKey:
-			signingModuli[v.N.String()] = true
 			if v.N.BitLen() < 2048 || i == 0 {
 				return fmt.Errorf("当前签名密钥需要 RSA 私钥")
 			}
@@ -66,8 +65,8 @@ func (c *OIDCConfig) Validate() error {
 	ids := map[string]bool{}
 	integrations := map[string]bool{}
 	for _, cl := range c.Clients {
-		if cl.ID == "" || cl.IntegrationID == "" || ids[cl.ID] || integrations[cl.IntegrationID] || len(cl.RedirectURIs) == 0 || len(cl.JWKS.Keys) == 0 {
-			return fmt.Errorf("客户端 ID、集成 ID、回调地址和公钥不能为空，且客户端及集成 ID 不可重复")
+		if cl.ID == "" || cl.IntegrationID == "" || ids[cl.ID] || integrations[cl.IntegrationID] || len(cl.RedirectURIs) == 0 {
+			return fmt.Errorf("客户端 ID、集成 ID 和回调地址不能为空，且客户端及集成 ID 不可重复")
 		}
 		if !oidcHasScope(cl.Scopes, "openid") {
 			return fmt.Errorf("用户访问范围必须包含 openid")
@@ -82,16 +81,11 @@ func (c *OIDCConfig) Validate() error {
 		if cl.BackchannelLogoutURI != "" && !oidcHTTPS(cl.BackchannelLogoutURI, false) {
 			return fmt.Errorf("退出通知地址必须是有效的 HTTPS 地址")
 		}
-		seen := map[string]bool{}
-		for _, k := range cl.JWKS.Keys {
-			pub, ok := k.Key.(*rsa.PublicKey)
-			if !ok || pub.N.BitLen() < 2048 || !k.Valid() || k.KeyID == "" || seen[k.KeyID] || k.Algorithm != "RS256" || k.Use != "sig" {
-				return fmt.Errorf("客户端 JWKS 仅接受公开 RS256 签名公钥，RSA 至少 2048 位，kid 必须唯一，use 必须为 sig")
+		// Legacy registrations remain visible but cannot authenticate until reset.
+		if cl.ClientSecretHash != "" {
+			if _, err := bcrypt.Cost([]byte(cl.ClientSecretHash)); err != nil {
+				return fmt.Errorf("客户端 Secret 摘要格式无效")
 			}
-			if signingModuli[pub.N.String()] {
-				return fmt.Errorf("服务端签名密钥与客户端认证密钥必须分别管理")
-			}
-			seen[k.KeyID] = true
 		}
 		for _, scope := range cl.Scopes {
 			if !oidcUserScopes[scope] {

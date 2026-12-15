@@ -22,16 +22,17 @@ import (
 	"github.com/go-jose/go-jose/v3"
 	jwtv5 "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
 type fixture struct {
-	s         *Service
-	db        *gorm.DB
-	clientKey *rsa.PrivateKey
-	parent    store.UserSession
-	user      store.User
+	s            *Service
+	db           *gorm.DB
+	clientSecret string
+	parent       store.UserSession
+	user         store.User
 }
 
 func setup(t *testing.T) *fixture {
@@ -49,8 +50,8 @@ func setup(t *testing.T) *fixture {
 		}
 	}
 	op, _ := rsa.GenerateKey(rand.Reader, 2048)
-	client, _ := rsa.GenerateKey(rand.Reader, 2048)
-	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: op, KeyID: "op-1", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "magicdoc", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, PostLogoutRedirectURIs: []string{"https://docs.example/bye"}, Scopes: []string{"openid", "profile", "email", "directory.users.read"}, ServiceScopes: []string{"identity.sessions.check"}, JWKS: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &client.PublicKey, KeyID: "client-1", Algorithm: "RS256", Use: "sig"}}}}}}
+	hash, _ := bcrypt.GenerateFromPassword([]byte("test-client-secret"), bcrypt.MinCost)
+	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: op, KeyID: "op-1", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "magicdoc", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, PostLogoutRedirectURIs: []string{"https://docs.example/bye"}, Scopes: []string{"openid", "profile", "email", "directory.users.read"}, ServiceScopes: []string{"identity.sessions.check"}, ClientSecretHash: string(hash)}}}
 	s, e := New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -63,7 +64,7 @@ func setup(t *testing.T) *fixture {
 	if e := db.Create(&p).Error; e != nil {
 		t.Fatal(e)
 	}
-	return &fixture{s: s, db: db, clientKey: client, parent: p, user: u}
+	return &fixture{s: s, db: db, clientSecret: "test-client-secret", parent: p, user: u}
 }
 
 func fixtureDB(t *testing.T) (*gorm.DB, error) {
@@ -125,29 +126,11 @@ func (f *fixture) code(t *testing.T) string {
 	}
 	return u.Query().Get("code")
 }
-func (f *fixture) assertion(t *testing.T, mutate func(jwtv5.MapClaims)) string {
-	t.Helper()
-	c := jwtv5.MapClaims{"iss": "magicdoc", "sub": "magicdoc", "aud": f.s.Config.Issuer + "/oidc/token", "iat": time.Now().Unix(), "exp": time.Now().Add(55 * time.Second).Unix(), "jti": uuid.NewString()}
-	if mutate != nil {
-		mutate(c)
-	}
-	token := jwtv5.NewWithClaims(jwtv5.SigningMethodRS256, c)
-	token.Header["kid"] = "client-1"
-	signed, e := token.SignedString(f.clientKey)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return signed
-}
 func (f *fixture) post(t *testing.T, path string, v url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	if v.Get("client_assertion") == "" {
-		v.Set("client_assertion", f.assertion(t, nil))
-	}
-	v.Set("client_id", "magicdoc")
-	v.Set("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer")
 	r := httptest.NewRequest("POST", f.s.Config.Issuer+path, strings.NewReader(v.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.SetBasicAuth(url.QueryEscape("magicdoc"), url.QueryEscape(f.clientSecret))
 	rec := httptest.NewRecorder()
 	handler := f.s.Token
 	if path == "/oidc/revoke" {
@@ -244,29 +227,20 @@ func TestAuthorizeValidation(t *testing.T) {
 		t.Fatal("wrong verifier accepted")
 	}
 }
-func TestAssertionAndServiceBoundaries(t *testing.T) {
+func TestSecretAndServiceBoundaries(t *testing.T) {
 	f := setup(t)
-	for _, change := range []func(jwtv5.MapClaims){func(c jwtv5.MapClaims) { c["aud"] = "https://evil.example/token" }, func(c jwtv5.MapClaims) { c["exp"] = time.Now().Add(2 * time.Minute).Unix() }, func(c jwtv5.MapClaims) { delete(c, "iat") }, func(c jwtv5.MapClaims) { c["sub"] = "other" }, func(c jwtv5.MapClaims) { c["iat"] = time.Now().Add(time.Hour).Unix() }} {
-		rec := f.post(t, "/oidc/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"identity.sessions.check"}, "client_assertion": {f.assertion(t, change)}})
-		if rec.Code == 200 {
-			t.Fatal("invalid assertion accepted")
-		}
-	}
-	assertion := f.assertion(t, nil)
-	v := tokens(t, f.post(t, "/oidc/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"identity.sessions.check"}, "client_assertion": {assertion}}))
+	v := tokens(t, f.post(t, "/oidc/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"identity.sessions.check"}}))
 	if v["id_token"] != nil || v["refresh_token"] != nil {
 		t.Fatal("machine credentials produced user identity")
 	}
 	if rec := f.userinfo(v["access_token"].(string)); rec.Code != 401 {
 		t.Fatal("service token accepted as user")
 	}
-	if rec := f.post(t, "/oidc/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"identity.sessions.check"}, "client_assertion": {assertion}}); rec.Code == 200 {
-		t.Fatal("assertion replay accepted")
-	}
 	if rec := f.post(t, "/oidc/token", url.Values{"grant_type": {"client_credentials"}, "scope": {"openid"}}); rec.Code == 200 {
 		t.Fatal("service token acquired user scopes")
 	}
 }
+
 func TestParentLifecycleAndAbsoluteExpiry(t *testing.T) {
 	f := setup(t)
 	original := f.exchange(t, f.code(t))

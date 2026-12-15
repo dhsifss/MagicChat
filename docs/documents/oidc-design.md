@@ -54,9 +54,9 @@ MagicChat 不部署文档运行时或保留 MagicDoc 子模块。正文只保留
 
 ## 3. 集成配置与服务认证
 
-管理员建立一份集成配置，包含 integration_id、两方 HTTPS origin、MagicChat issuer、OIDC client_id、双方登记公钥、精确回调地址、退出通知地址、允许的 scopes，以及通知应用标识。通知应用复用已有应用实体，不另设一套独立接入流程。
+管理员建立一份集成配置，包含 integration_id、两方 HTTPS origin、MagicChat issuer、OIDC Client ID / Client Secret、精确回调地址、退出通知地址、允许的 scopes，以及通知应用标识。通知应用复用已有应用实体，不另设一套独立接入流程。
 
-v1 固定使用 `private_key_jwt` 做后端客户端认证。每一方保管自己的私钥，接收方按登记公钥校验；双向服务调用使用不同 audience 和批准范围。断言绑定客户端、精确 Token 端点、最长 60 秒有效期及唯一 jti，接收方拒绝重放；禁止按请求参数动态获取任意公钥。登记新 kid 后轮换，旧客户端公钥仅保留到旧断言过期。OIDC 签名密钥与客户端认证密钥分别管理。
+v1 使用 Client ID + Client Secret（`client_secret_basic`）做后端客户端认证。凭据由提供 Token 端点的一方生成，Secret 仅在创建或重置时展示，由接入方后端保管；提供方只保存 bcrypt 摘要。双方服务调用使用独立凭据、不同 audience 和批准范围；不在浏览器或原生客户端中分发 Secret。Secret 重置立即撤销旧凭据和现有授权。OIDC 令牌签名仍由 MagicChat 的 RSA 签名密钥完成，接入方通过公开 JWKS 验证 ID Token / Logout Token，无需上传客户端认证公钥。
 
 - MagicDoc 在 MagicChat 注册为 confidential client，支持授权码、会话刷新及获批的 client_credentials。
 - MagicChat 后端访问 MagicDoc 集成接口时，在 MagicDoc 的服务 Token 端点认证，仅获得相应机器权限；该端点不签发用户身份。
@@ -304,7 +304,7 @@ OIDC 签名密钥使用 kid 轮换，旧验证公钥保留至相关 Token 过期
 | --- | --- |
 | GET /auth/oidc/start、GET /auth/oidc/callback | RP 登录事务 |
 | POST /auth/oidc/backchannel-logout | 标准 Logout Token 接收 |
-| POST /integrations/v1/token | MagicChat 后端用 private_key_jwt 换取受限机器 Token |
+| POST /integrations/v1/token | MagicChat 后端用独立 Client ID / Client Secret 换取受限机器 Token |
 | POST /integrations/v1/embed-contexts、GET /auth/embed/start | 后端绑定预期 issuer/sub/sid，浏览器绑定 RP 事务 |
 | POST /integrations/v1/resources | 同一操作键准备及发布资源；resources.recover 仅恢复已发布收据 |
 | POST /integrations/v1/resources/reprepare | resources.reprepare：终止未发布旧代并原子登记新准备代次 |

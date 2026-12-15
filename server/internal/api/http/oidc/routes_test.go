@@ -21,6 +21,7 @@ import (
 	"github.com/go-jose/go-jose/v3"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -48,8 +49,8 @@ func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
 		t.Fatal(e)
 	}
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	client, _ := rsa.GenerateKey(rand.Reader, 2048)
-	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, JWKS: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &client.PublicKey, KeyID: "rp", Algorithm: "RS256", Use: "sig"}}}}}}
+	secretHash, _ := bcrypt.GenerateFromPassword([]byte("test-client-secret"), bcrypt.MinCost)
+	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, ClientSecretHash: string(secretHash)}}}
 	provider, e := oidcprovider.New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -141,8 +142,7 @@ func TestManagedRoutesUseLiveDatabaseConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, JWKS: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "rp", Algorithm: "RS256", Use: "sig"}}}}
+	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}}
 	state, err = manager.SaveClient(context.Background(), state.Version, client, true)
 	if err != nil {
 		t.Fatal(err)

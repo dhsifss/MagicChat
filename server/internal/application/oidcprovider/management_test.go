@@ -30,6 +30,7 @@ func registerManaged(t *testing.T, f *fixture, m *Manager) ManagementState {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.clientSecret = state.ClientSecret
 	state, err = m.SetEnabled(context.Background(), state.Version, true)
 	if err != nil {
 		t.Fatal(err)
@@ -178,11 +179,7 @@ func TestManagedValidationAndKeyRotation(t *testing.T) {
 	if _, err := m.SaveClient(context.Background(), state.Version, client, false); err == nil {
 		t.Fatal("integration identity changed")
 	}
-	client = state.Clients[0]
-	client.JWKS.Keys[0] = f.s.Config.SigningKeys[0]
-	if _, err := m.SaveClient(context.Background(), state.Version, client, false); err == nil {
-		t.Fatal("private client key accepted")
-	}
+
 }
 func tokensMap(t *testing.T, r *httptest.ResponseRecorder) map[string]any { return tokens(t, r) }
 

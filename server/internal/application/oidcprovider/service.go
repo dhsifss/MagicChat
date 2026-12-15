@@ -19,7 +19,6 @@ import (
 	"app/internal/config"
 	"app/internal/store"
 	"github.com/go-jose/go-jose/v3"
-	jwtv5 "github.com/golang-jwt/jwt/v5"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
 	"github.com/ory/fosite/handler/openid"
@@ -80,7 +79,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 func (s *Service) Discovery(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
-	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"private_key_jwt"}, "token_endpoint_auth_signing_alg_values_supported": []string{"RS256"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
+	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
 }
 func (s *Service) JWKS(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
@@ -108,6 +107,9 @@ func (s *Service) Atomic(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		id := r.Form.Get("client_id")
+		if r.URL.Path == "/oidc/token" || r.URL.Path == "/oidc/revoke" {
+			id, _ = basicClientID(r)
+		}
 		if id == "" {
 			id = "provider"
 		}
@@ -126,7 +128,7 @@ func (s *Service) Atomic(next http.HandlerFunc) http.HandlerFunc {
 			}
 			ctx := context.WithValue(r.Context(), transactionKey{}, tx)
 			if r.URL.Path == "/oidc/token" || r.URL.Path == "/oidc/revoke" {
-				ctx = context.WithValue(ctx, clientKey{}, r.PostForm.Get("client_id"))
+				ctx = context.WithValue(ctx, clientKey{}, id)
 			}
 			next(rec, r.WithContext(ctx))
 			return nil
@@ -142,44 +144,29 @@ func (s *Service) Atomic(next http.HandlerFunc) http.HandlerFunc {
 		_, _ = w.Write(rec.Body.Bytes())
 	}
 }
-func (s *Service) validAssertion(r *http.Request) bool {
-	if r.Header.Get("Authorization") != "" || r.PostForm.Get("client_secret") != "" || r.PostForm.Get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" {
-		return false
-	}
-	cl, ok := s.Storage.Registration(r.PostForm.Get("client_id"))
+
+// OAuth Basic credentials are form-urlencoded before base64 encoding (RFC 6749).
+func basicClientID(r *http.Request) (string, bool) {
+	rawID, rawSecret, ok := r.BasicAuth()
 	if !ok {
-		return false
+		return "", false
 	}
-	_, err := jwtv5.ParseWithClaims(r.PostForm.Get("client_assertion"), &assertionClaims{}, func(t *jwtv5.Token) (any, error) {
-		kid, _ := t.Header["kid"].(string)
-		for _, k := range cl.JWKS.Keys {
-			if k.KeyID == kid {
-				return k.Key, nil
-			}
-		}
-		return nil, fmt.Errorf("unknown kid")
-	}, jwtv5.WithValidMethods([]string{"RS256"}), jwtv5.WithAudience(s.Config.Issuer+"/oidc/token"), jwtv5.WithIssuer(cl.ID), jwtv5.WithSubject(cl.ID), jwtv5.WithExpirationRequired(), jwtv5.WithIssuedAt())
-	// Fosite additionally authenticates the assertion and atomically records jti.
-	return err == nil
+	id, err := url.QueryUnescape(rawID)
+	secret, secretErr := url.QueryUnescape(rawSecret)
+	return id, err == nil && secretErr == nil && id != "" && secret != ""
 }
 
-// The lifetime limit and required issued-at apply in addition to signature and registered audience.
-type assertionClaims struct{ jwtv5.RegisteredClaims }
-
-func (c assertionClaims) Validate() error {
-	audience, err := c.GetAudience()
-	if err != nil || len(audience) != 1 {
-		return fmt.Errorf("exact token audience required")
+func validClientAuthentication(r *http.Request) bool {
+	id, ok := basicClientID(r)
+	if !ok || len(r.Header.Values("Authorization")) != 1 || r.URL.RawQuery != "" {
+		return false
 	}
-	i, e := c.GetIssuedAt()
-	if e != nil || i == nil {
-		return fmt.Errorf("iat required")
+	for _, key := range []string{"client_secret", "client_assertion", "client_assertion_type"} {
+		if _, present := r.PostForm[key]; present {
+			return false
+		}
 	}
-	exp, e := c.GetExpirationTime()
-	if e != nil || exp == nil || exp.Sub(i.Time) > time.Minute || !exp.After(i.Time) || i.After(time.Now()) {
-		return fmt.Errorf("invalid assertion lifetime")
-	}
-	return nil
+	return r.PostForm.Get("client_id") == "" || r.PostForm.Get("client_id") == id
 }
 
 func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
@@ -187,12 +174,13 @@ func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid_request")
 		return
 	}
-	if !s.validAssertion(r) {
+	if !validClientAuthentication(r) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="oidc"`)
 		fail(w, 401, "invalid_client")
 		return
 	}
-	// Authentication assertion replay records and intentional replay revocations
-	// from NewAccessRequest must commit even when the request is rejected. Stage
+	// Intentional replay revocations from NewAccessRequest must commit even
+	// when the request is rejected. Stage
 	// its PKCE consumption instead of rolling back all request-phase mutations.
 	pendingPKCE := []string{}
 	ctx := context.WithValue(r.Context(), pendingPKCEKey{}, &pendingPKCE)
@@ -246,7 +234,12 @@ func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
 	s.OAuth.WriteAccessResponse(ctx, w, req, resp)
 }
 func (s *Service) Revoke(w http.ResponseWriter, r *http.Request) {
-	if !s.validAssertion(r) {
+	if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	if !validClientAuthentication(r) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="oidc"`)
 		fail(w, 401, "invalid_client")
 		return
 	}

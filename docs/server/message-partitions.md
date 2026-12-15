@@ -38,3 +38,15 @@ Old partitions continue to consume primary database storage and remain part of d
 Global client-message idempotency still uses `message_registry` across every retained year so that an old retry cannot create a duplicate message. This point lookup is separate from the normal history window.
 
 Do not modify `created_at`, `conversation_id`, `seq`, sender identity, or the client message ID after insertion. They are immutable routing and identity fields.
+
+## Migration regression test
+
+From `server/`, run the PostgreSQL migration regression with a disposable test database:
+
+```sh
+POSTGRES_TEST_DSN="postgres://user:password@localhost:5432/testdb?sslmode=disable" go test ./internal/store -run '^TestPostgresMessagePartitionsRouteRetainAndDownMigrate$' -count=1
+```
+
+The test uses an isolated schema and checks migration 14 → 15 → 14, retained legacy messages, 32 hash partitions per year, current-year routing, registry updates, and preservation of both messages on rollback. Its conversation fixture explicitly selects columns available at migration 14 so later model fields, such as `announcement`, cannot break setup.
+
+Validation: the targeted migration regression and the full `go test -race ./internal/store` suite passed against a temporary PostgreSQL instance after this fixture fix.

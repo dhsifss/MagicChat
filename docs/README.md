@@ -21,7 +21,8 @@
 | --- | --- |
 | [MagicDoc接入、迁移与验收](documents/integration.md) | 当前配置、旧文档迁移、原生富文本修复、自动／人工检查及限制 |
 | [客户端文档工作区](documents/clients.md) | 各客户端打开、分享、导出与账号隔离行为 |
-| [OIDC与文档授权设计](documents/oidc-design.md) | 尚未实现的统一身份与ACL契约；不替代当前接入配置 |
+| [OIDC身份服务配置](documents/oidc-provider.md) | 已实现的 Provider、Client ID / Secret 配置及接口 |
+| [OIDC与文档授权设计](documents/oidc-design.md) | Provider 已实现；MagicDoc 统一身份与 ACL 集成仍待落地 |
 | [离线迁移工具](../document-server/README.md) | 旧协作状态解码和格式转换工具 |
 
 ## 服务端（server/）

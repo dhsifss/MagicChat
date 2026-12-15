@@ -2,8 +2,6 @@ package admin
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"app/internal/config"
 	"app/internal/store"
 	"github.com/glebarez/sqlite"
-	"github.com/go-jose/go-jose/v3"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -88,26 +85,54 @@ func TestOIDCAdminAuthenticationValidationAndNoSecrets(t *testing.T) {
 	if !state.Enabled || len(state.SigningKeys.Keys) != 1 {
 		t.Fatal("enable did not initialize keys")
 	}
-	key, _ := rsa.GenerateKey(rand.Reader, 2048)
-	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", Name: "MagicDoc", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, JWKS: jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "rp", Algorithm: "RS256", Use: "sig"}}}}
+	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", Name: "MagicDoc", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}}
 	input := map[string]any{"expected_version": state.Version, "client": client}
 	body, _ := json.Marshal(input)
 	rec = call("POST", "/clients", string(body), origin, true)
 	if rec.Code != 201 {
 		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
 	}
+	var created struct {
+		Data struct {
+			ClientSecret string `json:"client_secret"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || len(created.Data.ClientSecret) < 40 {
+		t.Fatal("create did not return generated secret")
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("secret response can be cached")
+	}
+	if strings.Contains(call("GET", "", "", "", true).Body.String(), created.Data.ClientSecret) {
+		t.Fatal("read exposed client secret")
+	}
 	rec = call("POST", "/clients", string(body), origin, true)
 	if rec.Code != 409 {
 		t.Fatalf("stale write %d %s", rec.Code, rec.Body.String())
 	}
 	state, _ = manager.Get(context.Background())
-	client.JWKS.Keys[0].Key = key
+	resetBody := fmt.Sprintf(`{"expected_version":%d}`, state.Version)
+	if rec := call("POST", "/clients/docs/reset-secret", resetBody, "https://evil.example", true); rec.Code != 403 {
+		t.Fatal("cross-origin reset accepted")
+	}
+	if rec := call("POST", "/clients/docs/reset-secret", resetBody, origin, false); rec.Code != 401 {
+		t.Fatal("unauthenticated reset accepted")
+	}
+	rec = call("POST", "/clients/docs/reset-secret", resetBody, origin, true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"client_secret":`) || strings.Contains(rec.Body.String(), "client_secret_hash") {
+		t.Fatalf("reset response: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call("POST", "/clients/docs/reset-secret", resetBody, origin, true); rec.Code != 409 {
+		t.Fatal("stale reset accepted")
+	}
+	state, _ = manager.Get(context.Background())
+	client.ClientSecretHash = "injected-hash"
 	input["expected_version"] = state.Version
 	input["client"] = client
 	body, _ = json.Marshal(input)
 	rec = call("PUT", "/clients/docs", string(body), origin, true)
 	if rec.Code != 400 {
-		t.Fatalf("private client key %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("client secret injection %d %s", rec.Code, rec.Body.String())
 	}
 	rec = call("PUT", "", fmt.Sprintf(`{"expected_version":%d,"enabled":false,"signing_keys":[]}`, state.Version), origin, true)
 	if rec.Code != 400 {
