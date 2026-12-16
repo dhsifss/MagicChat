@@ -69,6 +69,7 @@ const themeItems = [
 type ThemeValue = (typeof themeItems)[number]["value"]
 
 export function AppLayout() {
+  const { documentsEnabled } = useAppInfo()
   const { conversations, incomingFriendRequests, me, refreshMe } =
     useClientData()
   const hasPendingFriendRequests = incomingFriendRequests.some(
@@ -110,21 +111,25 @@ export function AppLayout() {
       <aside className="flex w-12 shrink-0 flex-col items-center border-r bg-sidebar py-3">
         <UserAvatarMenu user={me} refreshMe={refreshMe} />
         <nav aria-label="主导航" className="flex flex-1 flex-col gap-2">
-          {navItems.map((item) => (
-            <MainNavItem
-              key={item.to}
-              item={item}
-              showNotification={
-                (item.to === "/chat" && hasUnreadMessages) ||
-                (item.to === "/contacts" && hasPendingFriendRequests)
-              }
-              notificationAnimationActive={
-                item.to === "/chat" && notificationAnimation.active
-              }
-              notificationAnimationVersion={notificationAnimation.version}
-              onNotificationAnimationEnd={handleNotificationAnimationEnd}
-            />
-          ))}
+          {navItems
+            .filter(
+              (item) => item.to !== "/documents" || documentsEnabled === true
+            )
+            .map((item) => (
+              <MainNavItem
+                key={item.to}
+                item={item}
+                showNotification={
+                  (item.to === "/chat" && hasUnreadMessages) ||
+                  (item.to === "/contacts" && hasPendingFriendRequests)
+                }
+                notificationAnimationActive={
+                  item.to === "/chat" && notificationAnimation.active
+                }
+                notificationAnimationVersion={notificationAnimation.version}
+                onNotificationAnimationEnd={handleNotificationAnimationEnd}
+              />
+            ))}
         </nav>
         <div className="flex flex-col items-center gap-2">
           <HomepageLink />

@@ -1,8 +1,9 @@
 import { adminFetch } from "@/lib/auth"
 
 export type OIDCClient = {
+  notification_app_id?: string
+  document_access_check_uri?: string
   client_id: string
-  integration_id: string
   name: string
   disabled: boolean
   generation: number

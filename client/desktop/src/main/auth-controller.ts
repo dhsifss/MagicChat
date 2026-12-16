@@ -629,6 +629,21 @@ export class AuthController {
     return this.exclusive(() => this.servers.delete(id))
   }
 
+  async getInfo(targetId: unknown) {
+    await this.initialized
+    const active = this.requireTarget(targetId)
+    const data = await request(
+      active.session,
+      active.server.url,
+      "/api/client/info",
+      undefined,
+      3_000,
+      { omitOrigin: true },
+    )
+    if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+    return parseAppInfo(data)
+  }
+
   async checkServer(id: string): Promise<ServerCheck> {
     await this.initialized
     return this.servers.inspect(this.servers.getProfile(id))
@@ -1012,6 +1027,22 @@ export class AuthController {
       targetId: active.targetId,
       serverUrl: active.server.url,
       userId: active.user.id,
+      workspace: async () => {
+        const token = await this.accessToken(active)
+        const data = await request(
+          active.session,
+          active.server.url,
+          "/api/client/documents/workspace",
+          undefined,
+          10_000,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            omitOrigin: true,
+          },
+        )
+        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+        return data
+      },
       token: async () => {
         if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
         const value = await this.accessToken(active)

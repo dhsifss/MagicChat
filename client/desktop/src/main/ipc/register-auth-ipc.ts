@@ -20,6 +20,7 @@ export function registerAuthIpc({
   getMainWindow: () => BrowserWindow | null
   onSignOut?: () => void
 }) {
+  handle(AUTH_CHANNELS.getInfo, (input) => auth.getInfo(input))
   handle(AUTH_CHANNELS.getServer, () => auth.getServer())
   handle(AUTH_CHANNELS.getServers, () => auth.getServers())
   handle(AUTH_CHANNELS.restoreLastSession, () => auth.restoreLastSession())

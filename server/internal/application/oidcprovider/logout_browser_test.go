@@ -26,8 +26,9 @@ func TestBrowserLogoutConfirmation(t *testing.T) {
 	if _, err := exec.LookPath("agent-browser"); err != nil {
 		t.Fatal(err)
 	}
-	for _, crossOrigin := range []bool{false, true} {
-		t.Run(fmt.Sprintf("cross_origin_%t", crossOrigin), func(t *testing.T) {
+	for _, mode := range []string{"same_origin", "cross_origin_https", "cross_origin_http"} {
+		t.Run(mode, func(t *testing.T) {
+			crossOrigin := mode != "same_origin"
 			f := setup(t)
 			var mu sync.Mutex
 			var postedOrigin, postedReferer, callbackState, callbackReferer string
@@ -43,7 +44,11 @@ func TestBrowserLogoutConfirmation(t *testing.T) {
 				mu.Unlock()
 				_, _ = w.Write([]byte("LOGOUT_CALLBACK_OK"))
 			})
-			rp := httptest.NewTLSServer(callback)
+			newRP := httptest.NewTLSServer
+			if mode == "cross_origin_http" {
+				newRP = httptest.NewServer
+			}
+			rp := newRP(callback)
 			defer rp.Close()
 			mux := http.NewServeMux()
 			server := httptest.NewTLSServer(mux)

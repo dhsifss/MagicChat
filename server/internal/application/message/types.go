@@ -333,6 +333,9 @@ type ForwardTargetError struct {
 type FinalizeBody func(context.Context, json.RawMessage) (json.RawMessage, string, error)
 
 type CreateAsAppCommand struct {
+	// ActorID is an optional user delegation, validated with the message write.
+	ActorID          string
+	AfterCommit      func(func())
 	AppID            string
 	Body             json.RawMessage
 	ClientMessageID  string

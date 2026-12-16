@@ -1,160 +1,113 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { createMemoryRouter, RouterProvider } from "react-router"
-import { beforeEach, expect, it, vi } from "vitest"
-import type { ClientProjectSummary } from "@/lib/project-data-api"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, expect, it, vi } from "vitest"
+import { MemoryRouter, Routes, Route } from "react-router"
 import { DocumentsPage } from "./documents-page"
-
-const mocks = vi.hoisted(() => ({
-  data: vi.fn(),
-  getProject: vi.fn(),
-}))
-vi.mock("@/lib/client-data-context", () => ({ useClientData: mocks.data }))
-vi.mock("@/lib/project-data-api", () => ({
-  getClientProject: mocks.getProject,
-}))
 vi.mock("@/components/client-document-title", () => ({
   ClientDocumentTitle: () => null,
 }))
-vi.mock("@/components/projects/project-documents-tab", () => ({
-  ProjectDocumentsTab: ({ projectId }: { projectId: string }) => (
-    <div data-testid="documents">{projectId}</div>
-  ),
-}))
-vi.mock("@/components/documents/office-import-button", () => ({
-  OfficeImportButton: ({ projectId }: { projectId: string }) => (
-    <button>导入到 {projectId}</button>
-  ),
-}))
-
-function project(id: string): ClientProjectSummary {
-  return {
-    id,
-    name: id,
-    avatar: "",
-    description: "",
-    isPersonal: id === "personal",
-    updatedAt: "",
-  }
-}
-
-beforeEach(() => {
-  vi.resetAllMocks()
-  mocks.data.mockReturnValue({
-    personalProject: project("personal"),
-    projects: [project("A"), project("B")],
-    projectsNextCursor: null,
-    projectsLoadingMore: false,
-    loadMoreProjects: vi.fn(),
-  })
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
 })
-
-function setup(path = "/documents") {
-  const router = createMemoryRouter(
-    [{ path: "/documents", element: <DocumentsPage /> }],
-    { initialEntries: [path] }
-  )
-  render(<RouterProvider router={router} />)
-  return router
-}
-
-function expectDestination(id: string) {
-  expect(screen.getByTestId("documents")).toHaveTextContent(id)
-  expect(
-    screen.getByRole("button", { name: `导入到 ${id}` })
-  ).toBeInTheDocument()
-  expect(screen.getByRole("combobox")).toHaveValue(id)
-}
-
-function expectNoDestination() {
-  expect(screen.queryByTestId("documents")).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole("button", { name: /^导入到 / })
-  ).not.toBeInTheDocument()
-}
-
-it("follows project selection through browser Back and Forward", async () => {
-  const router = setup("/documents?project_id=A")
-  expectDestination("A")
-  fireEvent.change(screen.getByRole("combobox"), { target: { value: "B" } })
-  await waitFor(() => expectDestination("B"))
-  await act(() => router.navigate(-1))
-  expectDestination("A")
-  await act(() => router.navigate(1))
-  expectDestination("B")
-  expect(mocks.getProject).not.toHaveBeenCalled()
-})
-
-it("resolves a requested project outside the first 100 projects without falling back", async () => {
-  mocks.data.mockReturnValue({
-    personalProject: project("personal"),
-    projects: Array.from({ length: 100 }, (_, i) => project(`listed-${i}`)),
-    projectsNextCursor: "next-page",
-    projectsLoadingMore: false,
-    loadMoreProjects: vi.fn(),
-  })
-  let resolve!: (value: ClientProjectSummary) => void
-  mocks.getProject.mockReturnValue(
-    new Promise((done) => {
-      resolve = done
-    })
-  )
-  setup("/documents?project_id=outside-page")
-  expectNoDestination()
-  expect(mocks.getProject).toHaveBeenCalledWith("outside-page")
-  await act(async () => {
-    resolve(project("outside-page"))
-  })
-  expectDestination("outside-page")
-  expect(screen.getAllByRole("option", { name: "outside-page" })).toHaveLength(
-    1
-  )
-})
-
-it("keeps an inaccessible project selected and offers retry without enabling imports elsewhere", async () => {
-  mocks.getProject.mockRejectedValueOnce(new Error("无权访问该项目"))
-  mocks.getProject.mockResolvedValueOnce(project("restricted"))
-  const router = setup("/documents?project_id=restricted")
-  await screen.findByRole("alert")
-  expectNoDestination()
-  expect(router.state.location.search).toBe("?project_id=restricted")
-  fireEvent.click(screen.getByRole("button", { name: "重试" }))
-  await waitFor(() => expectDestination("restricted"))
-})
-
-it("does not reuse the previous project while resolving a new URL or accept late responses", async () => {
-  const pending = new Map<string, (value: ClientProjectSummary) => void>()
-  mocks.getProject.mockImplementation(
-    (id: string) =>
-      new Promise((resolve) => {
-        pending.set(id, resolve)
+it("opens the provider workspace without reading projects or creating documents", async () => {
+  const fetcher = vi.fn().mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        success: true,
+        data: {
+          url: "https://docs.example/studio/",
+          origins: ["https://docs.example"],
+          identity_origin: "https://chat.example",
+        },
       })
+    )
   )
-  const router = setup("/documents?project_id=A")
-  expectDestination("A")
-  await act(() => router.navigate("/documents?project_id=slow"))
-  expectNoDestination()
-  await act(() => router.navigate("/documents?project_id=fast"))
-  expectNoDestination()
-  await act(async () => {
-    pending.get("fast")!(project("fast"))
-  })
-  expectDestination("fast")
-  await act(async () => {
-    pending.get("slow")!(project("slow"))
-  })
-  expectDestination("fast")
-  await act(() => router.navigate("/documents?project_id=next"))
-  expectNoDestination()
-  await act(() => router.navigate("/documents?project_id=B"))
-  expectDestination("B")
-  await act(async () => {
-    pending.get("next")!(project("next"))
-  })
-  expectDestination("B")
+  vi.stubGlobal("fetch", fetcher)
+  render(
+    <MemoryRouter>
+      <DocumentsPage />
+    </MemoryRouter>
+  )
+  const link = await screen.findByRole("link", { name: "打开文档工作台" })
+  expect(link).toHaveAttribute("href", "https://docs.example/studio/")
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/client/documents/workspace",
+    expect.objectContaining({ credentials: "include" })
+  )
+  expect(screen.queryByRole("combobox")).toBeNull()
+})
+it("shows a retry when the module is unconfigured", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: { message: "文档服务未配置" },
+        }),
+        { status: 503 }
+      )
+    )
+  )
+  render(
+    <MemoryRouter>
+      <DocumentsPage />
+    </MemoryRouter>
+  )
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent("文档服务未配置")
+  )
+  expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument()
 })
 
-it("defaults to the personal project only when no project was requested", () => {
-  setup()
-  expectDestination("personal")
-  expect(mocks.getProject).not.toHaveBeenCalled()
-})
+it.each(["magicdoc", "disabled"])(
+  "opens only a registered integration resource (%s)",
+  async (integrationId) => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              url: "https://docs.example/studio/",
+              origins: ["https://docs.example"],
+              identity_origin: "https://chat.example",
+              integrations: ["magicdoc"],
+            },
+          })
+        )
+      )
+    )
+    render(
+      <MemoryRouter
+        initialEntries={[`/documents/external/${integrationId}/d1`]}
+      >
+        <Routes>
+          <Route
+            path="/documents/external/:integrationId/:resourceId"
+            element={<DocumentsPage />}
+          />
+        </Routes>
+      </MemoryRouter>
+    )
+    if (integrationId === "magicdoc") {
+      expect(
+        await screen.findByRole("link", { name: "打开文档工作台" })
+      ).toHaveAttribute("href", "https://docs.example/studio/docs/d1")
+      expect(open).toHaveBeenCalledWith(
+        "https://docs.example/studio/docs/d1",
+        "_blank",
+        "noopener,noreferrer"
+      )
+    } else {
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "未配置或已停用"
+      )
+      expect(open).not.toHaveBeenCalled()
+    }
+    open.mockRestore()
+  }
+)

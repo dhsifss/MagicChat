@@ -1,6 +1,7 @@
 export const OFFICIAL_SERVER_URL = "https://app.jiying.chat"
 export const OFFICIAL_SERVER_ID = "official"
 export const AUTH_CHANNELS = {
+  getInfo: "desktop-next:v1:auth-info",
   getServer: "desktop-next:v1:auth-server",
   getServers: "desktop-next:v1:auth-servers",
   restoreLastSession: "desktop-next:v1:auth-restore-last-session",
@@ -45,6 +46,7 @@ export type AuthUser = {
 }
 export type ThirdPartyProvider = { key: string; name: string }
 export type AppInfo = {
+  documentsEnabled?: boolean
   appName: string
   organizationName: string
   emailCodeLoginEnabled: boolean
@@ -89,6 +91,7 @@ export interface AuthBridge {
   deleteServer(id: string): Promise<AuthResult<ServerCatalog>>
   checkServer(id: string): Promise<AuthResult<ServerCheck>>
   checkServers(): Promise<AuthResult<ServerCheck[]>>
+  getInfo(targetId: string): Promise<AuthResult<AppInfo>>
   connect(serverId: string): Promise<AuthResult<Connection>>
   signIn(input: SignInInput): Promise<AuthResult<SignInResult>>
   signInThirdParty(input: ThirdPartySignInInput): Promise<AuthResult<SignInResult>>
@@ -109,8 +112,13 @@ export class AuthFailure extends Error {
 
 export function isAuthenticationFailure(code: string): boolean {
   return [
-    "unauthorized", "not_authenticated", "invalid_session", "expired_session",
-    "stale_target", "secure_storage_unavailable", "http_401",
+    "unauthorized",
+    "not_authenticated",
+    "invalid_session",
+    "expired_session",
+    "stale_target",
+    "secure_storage_unavailable",
+    "http_401",
   ].includes(code)
 }
 

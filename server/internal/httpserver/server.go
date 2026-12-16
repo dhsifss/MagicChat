@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -171,7 +172,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	})
 	server.adminApps = adminapi.NewAppAPI(server.apps)
 	server.clientApps = clientapi.NewAppAPI(server.apps)
-	server.settings = settingsapp.NewService(settingsapp.Dependencies{DB: db, Notifications: server})
+	server.settings = settingsapp.NewService(settingsapp.Dependencies{DB: db, Notifications: server, DocumentDefaults: cfg.MagicDoc})
 	server.adminSettings = adminapi.NewSettingsAPI(server.settings)
 	server.adminPasswordLogin = adminapi.NewPasswordLoginSettingsAPI(server.settings)
 	server.accounts = account.NewService(account.Dependencies{
@@ -209,8 +210,21 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	server.clientProjects = clientapi.NewProjectAPI(server.projects)
 	office := documentapp.NewExternalDocumentService(db, cfg.MagicDoc, filestorage.NewPrivate(cfg.Storage))
 	server.documents = documentapp.NewService(documentapp.Dependencies{DB: db, Provider: office})
-	officeAPI := clientapi.NewDocumentWorkspaceAPI(office)
-	server.clientDocuments = clientapi.NewDocumentAPI(server.documents)
+	resolveOffice := func(ctx context.Context) (*documentapp.ExternalDocumentService, error) {
+		current, err := server.settings.DocumentConfig(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return documentapp.NewExternalDocumentService(db, current, filestorage.NewPrivate(cfg.Storage)), nil
+	}
+	officeAPI := clientapi.NewDocumentWorkspaceAPI(office, resolveOffice)
+	server.clientDocuments = clientapi.NewDocumentAPI(server.documents, func(ctx context.Context) (documentapp.ClientService, error) {
+		current, err := resolveOffice(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return documentapp.NewService(documentapp.Dependencies{DB: db, Provider: current}), nil
+	})
 	server.entityCards = entitycardapp.NewService(entitycardapp.Dependencies{
 		DB: db, Projects: server.projects,
 	})
@@ -322,7 +336,19 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	router.HideBanner = true
 	router.HidePort = true
 	oidcManager := oidcprovider.NewManager(db, cfg.Server.ClientOrigin())
-	oidcapi.RegisterManaged(router, oidcManager, server.accounts)
+	oidcapi.RegisterManaged(router, oidcManager, server.accounts, oidcprovider.IntegrationDependencies{
+		SendNotification: func(ctx context.Context, tx *gorm.DB, cmd oidcprovider.NotificationCommand) (oidcprovider.NotificationResult, func(), error) {
+			var body struct{ Title string }
+			if err := json.Unmarshal(cmd.Body, &body); err != nil {
+				return oidcprovider.NotificationResult{}, nil, err
+			}
+			result, publish, err := server.messages.CreateIntegrationNotification(ctx, tx, messageapp.CreateAsAppCommand{
+				AppID: cmd.AppID, ActorID: cmd.ActorID, Body: cmd.Body, ClientMessageID: cmd.IdempotencyKey, ConversationID: cmd.ConversationID, TargetUserID: cmd.TargetUserID,
+				Finalize: messageapp.FinalizeDocumentNotification(body.Title),
+			})
+			return oidcprovider.NotificationResult{MessageID: result.Message.ID, ConversationID: result.Message.ConversationID, Created: result.Created}, publish, err
+		},
+	})
 	if workerContext != nil {
 		go oidcManager.RunWorker(workerContext)
 	}
@@ -353,6 +379,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	server.clientApps.RegisterRoutes(client)
 	server.clientFiles.RegisterRoutes(client)
 	server.clientProjects.RegisterRoutes(client)
+	clientapi.RegisterStandaloneDocuments(client, server.settings, cfg.Server.ClientOrigin(), oidcManager)
 	server.clientDocuments.RegisterRoutes(client)
 	officeAPI.RegisterRoutes(client)
 	server.clientTasks.RegisterRoutes(client)
@@ -370,6 +397,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 
 	admin := router.Group("/api/admin", server.adminAuthAPI.RequireSession)
 	server.adminSettings.RegisterRoutes(admin)
+	adminapi.RegisterModuleSettings(admin, server.settings)
 	adminapi.NewOIDCAPI(oidcManager, cfg.Server.AdminOrigin()).RegisterRoutes(admin)
 	server.adminPasswordLogin.RegisterRoutes(admin)
 	server.adminEmailLogin.RegisterRoutes(admin)

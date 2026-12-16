@@ -6,6 +6,7 @@ import {
 import type { AppInfo } from "@/core/models"
 
 type AppInfoResponse = {
+  documents_enabled?: boolean
   app_name?: string
   authenticated?: boolean
   email_code_login_enabled?: boolean
@@ -32,6 +33,7 @@ export async function fetchAppInfo(
   }
 
   return {
+    documentsEnabled: data?.documents_enabled === true,
     appName,
     authenticated: data?.authenticated === true,
     emailCodeLoginEnabled: data?.email_code_login_enabled === true,

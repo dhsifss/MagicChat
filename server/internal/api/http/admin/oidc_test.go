@@ -85,7 +85,7 @@ func TestOIDCAdminAuthenticationValidationAndNoSecrets(t *testing.T) {
 	if !state.Enabled || len(state.SigningKeys.Keys) != 1 {
 		t.Fatal("enable did not initialize keys")
 	}
-	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", Name: "MagicDoc", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}}
+	client := config.OIDCClient{ID: "docs", Name: "MagicDoc", RedirectURIs: []string{"http://10.10.4.141:18084/studio/auth/callback"}, PostLogoutRedirectURIs: []string{"http://10.10.4.141:18084/studio/login"}, BackchannelLogoutURI: "http://10.10.4.141:18084/auth/logout-notice", Scopes: []string{"openid", "profile"}}
 	input := map[string]any{"expected_version": state.Version, "client": client}
 	body, _ := json.Marshal(input)
 	rec = call("POST", "/clients", string(body), origin, true)

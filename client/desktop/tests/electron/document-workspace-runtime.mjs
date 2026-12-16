@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from "electron"
+import { app, BrowserWindow, dialog } from "electron"
 import { createServer } from "node:http"
 import assert from "node:assert/strict"
 import path from "node:path"
@@ -18,13 +18,52 @@ app
         authorization: req.headers.authorization,
         cookie: req.headers.cookie,
       })
+      if (req.url === "/sso/login") {
+        res.writeHead(302, {
+          Location: "/sso/continue",
+          "Set-Cookie": "sso_session=login; HttpOnly; Path=/",
+        })
+        res.end()
+        return
+      }
+      if (req.url === "/sso/continue") {
+        res.writeHead(302, {
+          Location:
+            serverUrl + "/api/client/auth/third-party/company/callback?code=test&state=test",
+        })
+        res.end()
+        return
+      }
       res.setHeader("Content-Type", "text/html")
       res.end("<!doctype html><p>External editor</p>")
     }).listen(0, "127.0.0.1")
     await new Promise((resolve) => external.once("listening", resolve))
     const externalOrigin = `http://127.0.0.1:${external.address().port}`
     const server = createServer((req, res) => {
-      requests.push({ path: req.url, authorization: req.headers.authorization })
+      requests.push({
+        path: req.url,
+        authorization: req.headers.authorization,
+        cookie: req.headers.cookie,
+      })
+      if (req.url.startsWith("/api/client/auth/third-party/company/start?")) {
+        res.writeHead(302, {
+          Location: externalOrigin + "/sso/login",
+          "Set-Cookie":
+            "third_party_login_state=test; HttpOnly; Path=/api/client/auth/third-party/",
+        })
+        res.end()
+        return
+      }
+      if (req.url.startsWith("/api/client/auth/third-party/company/callback?")) {
+        res.writeHead(302, {
+          Location:
+            "/login?oidc_return=" +
+            encodeURIComponent("/oidc/resume?request=" + "a".repeat(43)) +
+            "&oidc_authenticated=1",
+        })
+        res.end()
+        return
+      }
       if (req.url === "/renderer-test.js") {
         res.setHeader("Content-Type", "application/javascript; charset=utf-8")
         res.end(rendererBundle)
@@ -43,6 +82,19 @@ app
           "Set-Cookie": "user_session=workspace; HttpOnly; Path=/",
         })
         res.end()
+        return
+      }
+      if (
+        [
+          "/api/client/info",
+          "/api/client/auth/login",
+          "/api/client/auth/email-code/request",
+        ].includes(req.url)
+      ) {
+        if (req.url === "/api/client/auth/login")
+          res.setHeader("Set-Cookie", "user_session=reauthenticated; HttpOnly; Path=/")
+        res.setHeader("Content-Type", "application/json")
+        res.end('{"success":true}')
         return
       }
       if (req.url === "/api/client/me") {
@@ -98,6 +150,11 @@ app
       serverUrl,
       userId: "one",
       token: async () => "account-a-token",
+      workspace: async () => ({
+        url: externalOrigin + "/studio/",
+        origins: [externalOrigin],
+        identity_origin: serverUrl,
+      }),
     }
     try {
       const before = BrowserWindow.getAllWindows().length
@@ -249,7 +306,9 @@ app
         0,
         "unrelated DOM mutations must not resend identical native bounds",
       )
-      await parent.webContents.executeJavaScript("document.getElementById('unrelated-updates').remove()")
+      await parent.webContents.executeJavaScript(
+        "document.getElementById('unrelated-updates').remove()",
+      )
       for (const overlay of [
         '<section role="dialog" aria-label="通话"></section>',
         "<button data-native-view-overlay>返回通话</button>",
@@ -300,15 +359,95 @@ app
           bounds: { x: 56, y: 40, width: 944, height: 660 },
         })
         assert.equal(parent.contentView.children[0], view)
-        assert.equal(
-          view.webContents.getURL(),
-          `${serverUrl}/documents/${documentType}/${documentId}`,
-        )
+        assert.equal(view.webContents.getURL(), `${serverUrl}/documents`)
         assert.equal(BrowserWindow.getAllWindows().length, before)
       }
       await workspace.open(credentials, { bounds: { x: 56, y: 40, width: 944, height: 660 } })
       assert.equal(view.webContents.getURL(), `${serverUrl}/documents`)
-      const previousContents = view.webContents
+      await view.webContents.session.cookies.set({
+        url: externalOrigin,
+        name: "magicdoc-lan-session",
+        value: "provider-session",
+        path: "/",
+      })
+      const providerLoaded = new Promise((resolve) =>
+        view.webContents.once("did-finish-load", resolve),
+      )
+      await view.webContents.executeJavaScript(
+        "location.href=" + JSON.stringify(externalOrigin + "/studio/"),
+      )
+      await providerLoaded
+      assert.equal(view.webContents.getURL(), externalOrigin + "/studio/")
+      const providerRequest = externalRequests.find((r) => r.path === "/studio/")
+      assert.equal(providerRequest.authorization, undefined)
+      assert.ok(providerRequest.cookie.includes("magicdoc-lan-session=provider-session"))
+      assert.equal(providerRequest.cookie.includes("user_session"), false)
+      await workspace.open(credentials, { bounds: { x: 56, y: 40, width: 944, height: 660 } })
+      assert.equal(
+        view.webContents.getURL(),
+        externalOrigin + "/studio/",
+        "reopening the module preserves the provider workspace",
+      )
+      // With the old wrapper gone, editor URLs must conservatively protect
+      // quit and provider replacement even without dirty IPC.
+      await view.webContents.loadURL(externalOrigin + "/studio/docs/" + "a".repeat(32))
+      const showMessage = dialog.showMessageBoxSync
+      try {
+        dialog.showMessageBoxSync = () => 0
+        assert.equal(workspace.canClose(), false)
+        await workspace.open(
+          {
+            ...credentials,
+            workspace: async () => ({
+              url: serverUrl + "/studio/",
+              origins: [serverUrl],
+              identity_origin: serverUrl,
+            }),
+          },
+          { bounds: { x: 56, y: 40, width: 944, height: 660 } },
+        )
+        assert.equal(
+          view.webContents.isDestroyed(),
+          false,
+          "cancelling replacement retains the editor",
+        )
+        assert.equal(parent.contentView.children[0], view)
+        dialog.showMessageBoxSync = () => 1
+        assert.equal(workspace.canClose(), true)
+      } finally {
+        dialog.showMessageBoxSync = showMessage
+      }
+      // OIDC login requests run in the top-level issuer view without native credentials.
+      await view.webContents.loadURL(
+        serverUrl +
+          "/login?oidc_return=" +
+          encodeURIComponent("/oidc/resume?request=" + "a".repeat(43)),
+      )
+      const login = await view.webContents.executeJavaScript(`
+        Promise.all([
+          fetch("/api/client/info").then(r=>r.status),
+          fetch("/api/client/auth/login", {method:"POST",body:"{}"}).then(r=>r.status),
+          fetch("/api/client/me").then(()=>false,()=>true),
+        ])
+      `)
+      assert.deepEqual(login, [200, 200, true])
+      for (const path of ["/api/client/info", "/api/client/auth/login"])
+        assert.equal(requests.find((r) => r.path === path)?.authorization, undefined)
+      const oldContents = view.webContents
+      await workspace.open(
+        {
+          ...credentials,
+          workspace: async () => ({
+            url: serverUrl + "/studio/",
+            origins: [serverUrl],
+            identity_origin: serverUrl,
+          }),
+        },
+        { bounds: { x: 56, y: 40, width: 944, height: 660 } },
+      )
+      assert.equal(oldContents.isDestroyed(), true, "provider change must replace the view")
+      const replacement = parent.contentView.children[0]
+      const previousContents = replacement.webContents
       await workspace.open(
         { ...credentials, targetId: "b", userId: "two", token: async () => "account-b-token" },
         { bounds: { x: 56, y: 40, width: 944, height: 660 } },
@@ -321,30 +460,168 @@ app
       for (const status of [404, 503]) {
         workspaceStatus = status
         await assert.rejects(workspace.open(credentials, { bounds }), /HTTP|ERR_HTTP/)
-        assert.equal(parent.contentView.children.length, 0, "an HTTP error must not cover the retry UI")
+        assert.equal(
+          parent.contentView.children.length,
+          0,
+          "an HTTP error must not cover the retry UI",
+        )
         workspaceStatus = 200
         await workspace.open(credentials, { bounds })
         const recovered = parent.contentView.children[0]
         assert.equal(
-          await recovered.webContents.executeJavaScript("document.body.innerText.includes('Document workspace')"),
+          await recovered.webContents.executeJavaScript(
+            "document.body.innerText.includes('Document workspace')",
+          ),
           true,
           "retry must load the recovered workspace rather than reuse an empty page",
         )
-        workspaceStatus = status
-        const recoveredContents = recovered.webContents
-        const destroyed = new Promise((resolve) => recoveredContents.once("destroyed", resolve))
-        await assert.rejects(
-          workspace.open(credentials, { bounds, documentId, documentType: "markdown" }),
-          /HTTP|ERR_HTTP/,
-        )
-        await destroyed
-        assert.equal(recoveredContents.isDestroyed(), true)
-        assert.equal(parent.contentView.children.length, 0)
-        workspaceStatus = 200
-        await workspace.open(credentials, { bounds, documentId, documentType: "markdown" })
-        assert.equal(parent.contentView.children[0].webContents.getURL(), `${serverUrl}/documents/markdown/${documentId}`)
         workspace.closeAll()
       }
+      const cardCredentials = {
+        ...credentials,
+        workspace: async () => ({
+          url: externalOrigin + "/studio/",
+          origins: [externalOrigin],
+          identity_origin: serverUrl,
+          integrations: ["magicdoc"],
+        }),
+      }
+      await workspace.open(cardCredentials, { integrationId: "magicdoc", resourceId: "d1", bounds })
+      const cardView = parent.contentView.children[0]
+      assert.equal(cardView.webContents.getURL(), serverUrl + "/documents/external/magicdoc/d1")
+      // Reusing the view for another card navigates directly in the provider's
+      // isolated session; the bootstrap credential never reaches MagicDoc.
+      await workspace.open(cardCredentials, { integrationId: "magicdoc", resourceId: "d2", bounds })
+      assert.equal(parent.contentView.children[0], cardView)
+      assert.equal(cardView.webContents.getURL(), externalOrigin + "/studio/docs/d2")
+      assert.equal(
+        externalRequests.find((r) => r.path === "/studio/docs/d2")?.authorization,
+        undefined,
+      )
+      const confirm = dialog.showMessageBoxSync
+      try {
+        dialog.showMessageBoxSync = () => 1
+        await cardView.webContents.loadURL(externalOrigin + "/studio/docs/d4")
+        await workspace.open(cardCredentials, {
+          integrationId: "magicdoc",
+          resourceId: "d2",
+          bounds,
+        })
+        assert.equal(
+          cardView.webContents.getURL(),
+          externalOrigin + "/studio/docs/d2",
+          "clicking the same card after in-provider navigation must restore its resource",
+        )
+        dialog.showMessageBoxSync = () => 0
+        await workspace.open(cardCredentials, {
+          integrationId: "magicdoc",
+          resourceId: "d3",
+          bounds,
+        })
+        assert.equal(cardView.webContents.getURL(), externalOrigin + "/studio/docs/d2")
+      } finally {
+        dialog.showMessageBoxSync = confirm
+      }
+      await assert.rejects(
+        workspace.open(cardCredentials, {
+          integrationId: "unregistered",
+          resourceId: "d3",
+          bounds,
+        }),
+        /未配置/,
+      )
+      assert.equal(cardView.webContents.isDestroyed(), false)
+      workspace.closeAll()
+      const ssoCredentials = {
+        ...credentials,
+        workspace: async () => ({
+          url: externalOrigin + "/studio/",
+          origins: [externalOrigin],
+          identity_origin: serverUrl,
+          login_providers: [{ key: "company", origin: externalOrigin }],
+        }),
+      }
+      await workspace.open(ssoCredentials, { bounds })
+      const ssoView = parent.contentView.children[0]
+      const resume = "/oidc/resume?request=" + "a".repeat(43)
+      const ssoLogin = serverUrl + "/login?oidc_return=" + encodeURIComponent(resume)
+      await ssoView.webContents.loadURL(ssoLogin)
+      const start =
+        serverUrl +
+        "/api/client/auth/third-party/company/start?redirect=" +
+        encodeURIComponent(
+          "/login?oidc_return=" + encodeURIComponent(resume) + "&oidc_authenticated=1",
+        )
+      const returned = new Promise((resolve, reject) => {
+        const timeout = setTimeout(
+          () => reject(new Error("third party login did not return")),
+          5000,
+        )
+        ssoView.webContents.on("did-navigate", (_event, url) => {
+          if (url.includes("oidc_authenticated=1")) {
+            clearTimeout(timeout)
+            resolve(true)
+          }
+        })
+      })
+      await ssoView.webContents.executeJavaScript("location.href=" + JSON.stringify(start))
+      await returned
+      assert.ok(
+        requests
+          .find((r) => r.path.startsWith("/api/client/auth/third-party/company/callback?"))
+          ?.cookie?.includes("third_party_login_state=test"),
+      )
+      for (const request of requests.filter((r) =>
+        r.path.startsWith("/api/client/auth/third-party/"),
+      ))
+        assert.equal(request.authorization, undefined)
+      assert.ok(
+        externalRequests
+          .find((r) => r.path === "/sso/continue")
+          ?.cookie?.includes("sso_session=login"),
+      )
+      assert.equal(
+        externalRequests
+          .filter((r) => r.path.startsWith("/sso/"))
+          .some((r) => r.authorization || r.cookie?.includes("user_session=")),
+        false,
+      )
+      workspace.closeAll()
+      const sameOriginCredentials = {
+        ...credentials,
+        workspace: async () => ({
+          url: serverUrl + "/studio/",
+          origins: [serverUrl],
+          identity_origin: serverUrl,
+        }),
+      }
+      await workspace.open(sameOriginCredentials, { bounds })
+      const sameOriginView = parent.contentView.children[0]
+      const sameOriginResume = "/oidc/resume?request=" + "b".repeat(43)
+      await sameOriginView.webContents.loadURL(serverUrl + "/oidc/authorize?case=same-origin")
+      let issuerRequest = requests.find((r) => r.path === "/oidc/authorize?case=same-origin")
+      assert.ok(issuerRequest.cookie?.includes("user_session=workspace"))
+      assert.equal(issuerRequest.authorization, undefined)
+      await sameOriginView.webContents.loadURL(
+        serverUrl + "/login?oidc_return=" + encodeURIComponent(sameOriginResume),
+      )
+      await sameOriginView.webContents.executeJavaScript(
+        `fetch('/api/client/auth/login',{method:'POST',body:'{}'}).then(r=>r.json())`,
+      )
+      for (const route of ["/oidc/resume", "/oidc/logout"]) {
+        await sameOriginView.webContents.loadURL(serverUrl + route + "?case=same-origin")
+        issuerRequest = requests.find((r) => r.path === route + "?case=same-origin")
+        assert.ok(
+          issuerRequest.cookie?.includes("user_session=reauthenticated"),
+          route + " must receive the isolated issuer cookie",
+        )
+        assert.equal(issuerRequest.authorization, undefined)
+      }
+      await sameOriginView.webContents.loadURL(serverUrl + "/studio/?case=same-origin")
+      const editorRequest = requests.find((r) => r.path === "/studio/?case=same-origin")
+      assert.equal(Boolean(editorRequest.cookie?.includes("user_session=")), false)
+      assert.equal(editorRequest.authorization, undefined)
+      workspace.closeAll()
       console.log(
         "PASS: document workspace stays in the main window, retains its view across navigation, clamps bounds, authenticates only account APIs and isolates account changes",
       )

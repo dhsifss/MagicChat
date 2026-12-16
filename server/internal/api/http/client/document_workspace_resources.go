@@ -2,24 +2,47 @@ package client
 
 import (
 	"app/internal/application/document"
+	"context"
 	"github.com/labstack/echo/v4"
 	"mime"
 )
 
 type DocumentWorkspaceAPI struct {
 	service *document.ExternalDocumentService
+	resolve func(context.Context) (*document.ExternalDocumentService, error)
 }
 
-func NewDocumentWorkspaceAPI(service *document.ExternalDocumentService) *DocumentWorkspaceAPI {
-	return &DocumentWorkspaceAPI{service: service}
+func NewDocumentWorkspaceAPI(service *document.ExternalDocumentService, resolve ...func(context.Context) (*document.ExternalDocumentService, error)) *DocumentWorkspaceAPI {
+	a := &DocumentWorkspaceAPI{service: service}
+	if len(resolve) > 0 {
+		a.resolve = resolve[0]
+	}
+	return a
+}
+func (a *DocumentWorkspaceAPI) handler(method func(*DocumentWorkspaceAPI, echo.Context) error) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		current := *a
+		if a.resolve != nil {
+			service, err := a.resolve(c.Request().Context())
+			if err != nil {
+				return writeFailure(c, 503, "service_unavailable", "无法读取文档服务配置")
+			}
+			current.service = service
+		}
+		return method(&current, c)
+	}
+}
+func (a *DocumentWorkspaceAPI) capabilities(c echo.Context) error {
+	noCache(c)
+	return writeSuccess(c, 200, a.service.Capabilities())
 }
 func (a *DocumentWorkspaceAPI) RegisterRoutes(group *echo.Group) {
-	group.POST("/documents/:document_id/external-session", a.externalSession)
-	group.POST("/documents/:document_id/native-rich", a.rebindNativeRich)
-	group.GET("/documents/:document_id/external-source", a.externalSource)
-	group.GET("/documents/capabilities", func(c echo.Context) error { noCache(c); return writeSuccess(c, 200, a.service.Capabilities()) })
-	group.GET("/documents/:document_id/download", a.download)
-	group.GET("/documents/:document_id/original", a.original)
+	group.POST("/documents/:document_id/external-session", a.handler((*DocumentWorkspaceAPI).externalSession))
+	group.POST("/documents/:document_id/native-rich", a.handler((*DocumentWorkspaceAPI).rebindNativeRich))
+	group.GET("/documents/:document_id/external-source", a.handler((*DocumentWorkspaceAPI).externalSource))
+	group.GET("/documents/capabilities", a.handler((*DocumentWorkspaceAPI).capabilities))
+	group.GET("/documents/:document_id/download", a.handler((*DocumentWorkspaceAPI).download))
+	group.GET("/documents/:document_id/original", a.handler((*DocumentWorkspaceAPI).original))
 }
 func (a *DocumentWorkspaceAPI) download(c echo.Context) error {
 	noCache(c)

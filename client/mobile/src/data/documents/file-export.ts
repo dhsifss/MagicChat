@@ -17,6 +17,7 @@ type Snapshot = Awaited<ReturnType<NonNullable<Boundary["auth"]>>>;
 
 export class DocumentExportReceiver {
   private closed = false;
+  private generation = 0;
   private queue: Promise<void> = Promise.resolve();
   private transfer: {
     id: string;
@@ -51,11 +52,20 @@ export class DocumentExportReceiver {
     const id = (raw as { id?: unknown } | null)?.id;
     if (typeof id === "string" && this.failed.has(id))
       return Promise.resolve(false);
+    const generation = this.generation;
     const work = this.queue
-      .then(() => this.consume(raw, context))
+      .then(
+        () =>
+          generation === this.generation &&
+          this.consume(raw, context, generation),
+      )
       .catch((error) => {
         this.remember(id);
-        if (this.starting || this.transfer?.id === id) this.clear();
+        if (
+          generation === this.generation &&
+          (this.starting || this.transfer?.id === id)
+        )
+          this.clear();
         throw error;
       });
     this.queue = work.then(
@@ -72,11 +82,19 @@ export class DocumentExportReceiver {
     if (transfer || this.starting) this.setBusy(false);
     this.starting = false;
   }
-  close() {
-    this.closed = true;
+  reset() {
+    this.generation++;
     this.clear();
   }
-  private async consume(raw: unknown, context: WorkspaceExportContext | null) {
+  close() {
+    this.closed = true;
+    this.reset();
+  }
+  private async consume(
+    raw: unknown,
+    context: WorkspaceExportContext | null,
+    generation: number,
+  ) {
     if (this.closed) return false;
     const message = raw as Record<string, unknown>;
     if (
@@ -108,16 +126,22 @@ export class DocumentExportReceiver {
         createAccountId(this.target.url, this.target.userId),
       );
       const snapshot = await boundary.auth!();
-      const metadata = await createProtectedApiClient(this.target).request<{
-        file_type: string;
-      }>("/api/client/documents/" + context.documentId, {
-        method: "GET",
-        errorMessage: "加载导出文档失败",
-      });
-      if (this.closed || !boundary.isCurrent(snapshot))
+      if (!context.standalone) {
+        const metadata = await createProtectedApiClient(this.target).request<{
+          file_type: string;
+        }>("/api/client/documents/" + context.documentId, {
+          method: "GET",
+          errorMessage: "加载导出文档失败",
+        });
+        if (metadata?.file_type !== (format === "md" ? "md" : "rich"))
+          throw new Error("文档格式已变更，请重新打开后导出");
+      }
+      if (
+        this.closed ||
+        generation !== this.generation ||
+        !boundary.isCurrent(snapshot)
+      )
         throw new Error("账号或文档已切换，已停止导出");
-      if (metadata?.file_type !== (format === "md" ? "md" : "rich"))
-        throw new Error("文档格式已变更，请重新打开后导出");
       const directory = new Directory(
         Paths.cache,
         "document-exports",
@@ -183,7 +207,11 @@ export class DocumentExportReceiver {
         clearTimeout(this.timer);
         if (!(await Sharing.isAvailableAsync()))
           throw new Error("当前设备无法打开文件面板");
-        if (this.closed || !t.boundary.isCurrent(t.snapshot))
+        if (
+          this.closed ||
+          generation !== this.generation ||
+          !t.boundary.isCurrent(t.snapshot)
+        )
           throw new Error("账号已切换，已停止导出");
         const output = documentDownloadFile("document", t.format);
         await Sharing.shareAsync(t.file.uri, {

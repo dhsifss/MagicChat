@@ -1,4 +1,12 @@
 import {
+  getSettingsPageLayoutClassName,
+  getSettingsCardClassName,
+} from "@/lib/settings-layout"
+export {
+  getSettingsPageLayoutClassName,
+  getSettingsCardClassName,
+} from "@/lib/settings-layout"
+import {
   ArrowDownIcon,
   ArrowUpIcon,
   EyeIcon,
@@ -14,7 +22,6 @@ import {
   XIcon,
 } from "lucide-react"
 import { useEffect, useId, useState, type FormEvent } from "react"
-import { Link } from "react-router-dom"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -562,19 +569,6 @@ export default function SettingsPage() {
         </Card>
       </div>
       <EmailLoginSettingsCard />
-      <Card>
-        <CardHeader>
-          <CardTitle>OIDC 身份服务</CardTitle>
-        </CardHeader>
-        <CardContent className="flex items-center justify-between gap-4">
-          <p className="text-sm text-muted-foreground">
-            管理使用 MagicChat 账号登录的接入客户端。
-          </p>
-          <Button render={<Link to="/settings/oidc" />} variant="outline">
-            配置 OIDC
-          </Button>
-        </CardContent>
-      </Card>
     </div>
   )
 }
@@ -1594,14 +1588,6 @@ function ThirdPartyProviderDialog({
       </DialogContent>
     </Dialog>
   )
-}
-
-export function getSettingsPageLayoutClassName() {
-  return "grid min-w-0 flex-1 gap-4 p-4 pt-0 lg:grid-cols-2 lg:items-start"
-}
-
-export function getSettingsCardClassName() {
-  return "w-full"
 }
 
 export function getThirdPartyProviderTextClassName(enabled: boolean) {

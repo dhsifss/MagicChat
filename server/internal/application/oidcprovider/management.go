@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +59,81 @@ type Manager struct {
 }
 
 func NewManager(db *gorm.DB, issuer string) *Manager { return &Manager{db: db, issuer: issuer} }
+
+// Only registrations for this document provider may resolve its resource links.
+// Client ID is also the integration ID; no separate mapping can drift.
+func (m *Manager) DocumentIntegrations(ctx context.Context, origins []string) ([]string, error) {
+	state, err := m.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := []string{}
+	allowed := map[string]bool{}
+	for _, raw := range origins {
+		if value := documentOrigin(raw); value != "" {
+			allowed[value] = true
+		}
+	}
+	if !state.Enabled {
+		return ids, nil
+	}
+	for _, client := range state.Clients {
+		if client.Disabled || !client.SecretConfigured || !validDocumentIntegrationID(client.ID) {
+			continue
+		}
+		for _, raw := range client.RedirectURIs {
+			if allowed[documentOrigin(raw)] {
+				ids = append(ids, client.ID)
+				break
+			}
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// Expose only navigation metadata for enabled identity providers, never credentials.
+func (m *Manager) DocumentLoginProviders(ctx context.Context) ([]map[string]string, error) {
+	var rows []store.ThirdPartyLoginProvider
+	if err := m.db.WithContext(ctx).Select("key", "config").Where("enabled = ?", true).Order("key ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	providers := []map[string]string{}
+	for _, row := range rows {
+		var cfg struct {
+			AuthorizeURL string `json:"authorize_url"`
+		}
+		if json.Unmarshal(row.Config, &cfg) != nil {
+			continue
+		}
+		u, err := url.Parse(cfg.AuthorizeURL)
+		if err == nil && u.User == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" {
+			providers = append(providers, map[string]string{"key": row.Key, "origin": u.Scheme + "://" + u.Host})
+		}
+	}
+	return providers, nil
+}
+
+func documentOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 0 || n > 65535 {
+			return ""
+		}
+		if !((u.Scheme == "http" && n == 80) || (u.Scheme == "https" && n == 443)) {
+			host += ":" + strconv.Itoa(n)
+		}
+	}
+	return u.Scheme + "://" + host
+}
 func (m *Manager) configDB(ctx context.Context) *gorm.DB {
 	// A failed SQL statement must never print signing keys in GORM parameter logs.
 	return m.db.WithContext(ctx).Session(&gorm.Session{Logger: logger.Default.LogMode(logger.Silent)})
@@ -190,8 +267,9 @@ func (m *Manager) SetEnabled(ctx context.Context, version int64, enabled bool) (
 }
 func normalizeClient(c config.OIDCClient) config.OIDCClient {
 	c.ID = strings.TrimSpace(c.ID)
-	c.IntegrationID = strings.TrimSpace(c.IntegrationID)
 	c.Name = strings.TrimSpace(c.Name)
+	c.NotificationAppID = strings.TrimSpace(c.NotificationAppID)
+	c.DocumentAccessCheckURI = strings.TrimSpace(c.DocumentAccessCheckURI)
 	if c.Name == "" {
 		c.Name = c.ID
 	}
@@ -213,7 +291,13 @@ func normalizeClient(c config.OIDCClient) config.OIDCClient {
 }
 func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OIDCClient, create bool) (ManagementState, error) {
 	input = normalizeClient(input)
-	if len(input.ID) > 120 || len(input.Name) > 120 || len(input.IntegrationID) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 {
+	if input.NotificationAppID != "" {
+		id, err := uuid.Parse(input.NotificationAppID)
+		if err != nil || id.String() != input.NotificationAppID {
+			return ManagementState{}, invalid("通知应用 ID 必须是 UUID")
+		}
+	}
+	if len(input.ID) > 120 || len(input.Name) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 {
 		return ManagementState{}, invalid("客户端标识或回调地址数量无效")
 	}
 	var secret string
@@ -234,10 +318,16 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		if !create && index < 0 {
 			return ErrClientNotFound
 		}
-		if index >= 0 && cfg.Clients[index].IntegrationID != input.IntegrationID {
-			return invalid("不能修改集成 ID")
-		}
 		input.SecretConfigured = false
+		if input.NotificationAppID != "" {
+			var count int64
+			if err := tx.Model(&store.App{}).Where("id = ? AND enabled = ?", input.NotificationAppID, true).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 1 {
+				return invalid("通知应用不存在或未启用")
+			}
+		}
 		if index < 0 {
 			var err error
 			secret, input.ClientSecretHash, err = generateClientSecret()

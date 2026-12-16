@@ -1,5 +1,11 @@
+import { useDocumentModule } from "@/data/auth/auth-hooks";
+import {
+  isStandaloneDocumentNavigation,
+  isStandaloneDocumentEditor,
+  DocumentIdentityNavigation,
+} from "../../../../shared/standalone-documents";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useLocalSearchParams, useRouter, useNavigation } from "expo-router";
+import { useRouter, useNavigation, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
 import { Alert, View } from "react-native";
 import { RefreshCw } from "lucide-react-native";
@@ -17,25 +23,47 @@ import { documentWorkspaceThemeScript } from "../../../../shared/document-theme"
 import { useXGUITheme } from "@/xgui";
 import {
   parseWorkspaceExportContext,
+  parseStandaloneExportContext,
   type WorkspaceExportContext,
 } from "@/domain/document-workspace-export";
 import { documentBlobExportScript } from "../../../../shared/document-file-export";
 import { DocumentExportReceiver } from "@/data/documents/file-export";
 
 export function DocumentsScreen() {
+  const session = useAuthenticatedSession();
+  const modules = useDocumentModule(session);
+  const wasEnabled = useRef(false);
+  useEffect(() => {
+    if (modules.data?.documentsEnabled === true) wasEnabled.current = true;
+  }, [modules.data?.documentsEnabled]);
+  if (modules.data?.documentsEnabled !== true && !wasEnabled.current)
+    return (
+      <View>
+        <ContentState
+          loading={modules.isPending}
+          message={modules.isPending ? "正在加载文档配置" : "文档服务未配置"}
+        />
+      </View>
+    );
+  return <DocumentWorkspaceScreen />;
+}
+
+function DocumentWorkspaceScreen() {
+  const { integrationId, resourceId } = useLocalSearchParams<{
+    integrationId?: string;
+    resourceId?: string;
+  }>();
   const target = useAuthenticatedSession();
   const router = useRouter();
   const navigation = useNavigation();
-  const { projectId, documentId, documentType } = useLocalSearchParams<{
-    projectId?: string;
-    documentId?: string;
-    documentType?: string;
-  }>();
   const { colors, colorScheme } = useXGUITheme();
   const themeScript = documentWorkspaceThemeScript(colorScheme, target.url);
   const webview = useRef<WebView>(null);
   const downloading = useRef(false);
   const exportContext = useRef<WorkspaceExportContext | null>(null);
+  const currentPage = useRef("");
+  const committedPage = useRef("");
+  const identityNavigation = useRef<DocumentIdentityNavigation | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
@@ -68,16 +96,20 @@ export function DocumentsScreen() {
   useEffect(() => {
     let active = true;
     exportContext.current = null;
+    currentPage.current = "";
+    committedPage.current = "";
     setSource(null);
     setError("");
     setDirty(false);
-    void createDocumentWorkspaceSource(target, {
-      projectId,
-      documentId,
-      documentType,
-    })
+    identityNavigation.current = null;
+    void createDocumentWorkspaceSource(target, { integrationId, resourceId })
       .then((value) => {
-        if (active) setSource(value);
+        if (active) {
+          identityNavigation.current = new DocumentIdentityNavigation(
+            value.workspace,
+          );
+          setSource(value);
+        }
       })
       .catch((reason) => {
         if (active)
@@ -86,7 +118,7 @@ export function DocumentsScreen() {
     return () => {
       active = false;
     };
-  }, [target, identity, projectId, documentId, documentType, attempt]);
+  }, [target, identity, attempt, integrationId, resourceId]);
   usePreventRemove(dirty, ({ data }) =>
     Alert.alert("文档尚未保存", "离开前请确认更改已保存。", [
       { text: "继续编辑", style: "cancel" },
@@ -101,6 +133,7 @@ export function DocumentsScreen() {
   );
   function reload() {
     const reconnect = () => {
+      fileExport.reset();
       setDirty(false);
       setAttempt((value) => value + 1);
     };
@@ -153,6 +186,21 @@ export function DocumentsScreen() {
           injectedJavaScriptBeforeContentLoaded={injectedScript}
           injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
           onLoadEnd={() => webview.current?.injectJavaScript(themeScript)}
+          onNavigationStateChange={({ url, loading }) => {
+            if (!loading) {
+              committedPage.current = url;
+              identityNavigation.current?.committed(url);
+            }
+            if (currentPage.current !== url) fileExport.reset();
+            currentPage.current = url;
+            if (
+              source.workspace &&
+              !isDocumentWorkspaceNavigation(url, target.url)
+            )
+              setDirty(
+                isStandaloneDocumentEditor(url, source.workspace.origins),
+              );
+          }}
           incognito
           sharedCookiesEnabled={false}
           thirdPartyCookiesEnabled={false}
@@ -174,8 +222,11 @@ export function DocumentsScreen() {
             }
             return (
               request.isTopFrame === false ||
-              (source.editorOrigin !== null &&
-                request.url.startsWith(source.editorOrigin + "/")) ||
+              identityNavigation.current?.request(
+                request.url,
+                committedPage.current,
+              ) === true ||
+              isStandaloneDocumentNavigation(request.url, source.workspace) ||
               isDocumentWorkspaceNavigation(request.url, target.url)
             );
           }}
@@ -185,7 +236,8 @@ export function DocumentsScreen() {
               const message = JSON.parse(event.nativeEvent.data);
               if (
                 message.type === "document-dirty" &&
-                typeof message.dirty === "boolean"
+                typeof message.dirty === "boolean" &&
+                isDocumentWorkspaceNavigation(event.nativeEvent.url, target.url)
               )
                 setDirty(message.dirty);
               if (message.type === "document-download-context")
@@ -201,23 +253,37 @@ export function DocumentsScreen() {
               )
                 download(message.url);
               if (message.type === "document-file-export") {
-                const sender = parseWorkspaceExportContext(
-                  {
-                    ...message,
-                    type: "document-download-context",
-                    documentType: message.documentType,
-                  },
-                  event.nativeEvent.url,
-                  target.url,
-                );
+                const sender =
+                  message.standalone === true
+                    ? parseStandaloneExportContext(
+                        message,
+                        event.nativeEvent.url,
+                        currentPage.current,
+                        source.editorOrigin,
+                      )
+                    : parseWorkspaceExportContext(
+                        {
+                          ...message,
+                          type: "document-download-context",
+                          documentType: message.documentType,
+                        },
+                        event.nativeEvent.url,
+                        target.url,
+                      );
                 if (
-                  sender?.documentId === exportContext.current?.documentId &&
+                  (sender?.standalone ||
+                    sender?.documentId === exportContext.current?.documentId) &&
                   ["document", "markdown"].includes(sender?.documentType ?? "")
                 ) {
-                  const context = exportContext.current;
+                  const context = sender?.standalone
+                    ? sender
+                    : exportContext.current;
+                  const page = currentPage.current;
                   const acknowledge = (ok: boolean) => {
                     if (
-                      exportContext.current !== context ||
+                      (sender?.standalone
+                        ? currentPage.current !== page
+                        : exportContext.current !== context) ||
                       !["start", "chunk"].includes(message.phase)
                     )
                       return;
@@ -249,9 +315,15 @@ export function DocumentsScreen() {
               /* Non-document messages have no native capability. */
             }
           }}
-          onError={() => setError("无法连接文档服务，请检查网络后重新连接")}
+          onError={() => {
+            if (!dirty) setError("无法连接文档服务，请检查网络后重新连接");
+          }}
           onHttpError={(event) => {
-            if (event.nativeEvent.statusCode === 401)
+            if (
+              !dirty &&
+              event.nativeEvent.statusCode === 401 &&
+              event.nativeEvent.url === currentPage.current
+            )
               setError("文档登录已过期，请重新连接");
           }}
         />

@@ -6,9 +6,10 @@ import {
   DOCUMENT_EXPORT_CHUNK_BYTES,
 } from "../../shared/document-file-export.ts";
 
-function fixture(autoConfirm = true, format = "doc") {
+function fixture(autoConfirm = true, format = "doc", standalone = false) {
   const posts: { data: any; origin: string }[] = [];
   let message: (event: any) => void = () => {};
+  let nativeAck: (event: any) => void = () => {};
   let clicked = 0,
     serial = 0;
   class TestURL extends URL {
@@ -71,19 +72,43 @@ function fixture(autoConfirm = true, format = "doc") {
     },
   };
   const window = {
-    addEventListener(_type: string, handler: typeof message) {
-      message = handler;
+    ...(standalone
+      ? {
+          ReactNativeWebView: {
+            postMessage(raw: string) {
+              const data = JSON.parse(raw);
+              posts.push({ data, origin: "native" });
+              if (autoConfirm && ["start", "chunk"].includes(data.phase))
+                queueMicrotask(() =>
+                  nativeAck({
+                    detail: {
+                      id: data.id,
+                      index: data.phase === "start" ? -1 : data.index,
+                      ok: true,
+                    },
+                  }),
+                );
+            },
+          },
+        }
+      : {}),
+    addEventListener(type: string, handler: typeof message) {
+      if (type === "magicchat-native-file-export-ack") nativeAck = handler;
+      else message = handler;
     },
   };
+  const standalonePath = "/studio/docs/" + "a".repeat(32);
   runInNewContext(
     documentBlobExportScript("https://docs.example", "https://chat.example"),
     {
       window,
-      parent,
+      parent: standalone ? window : parent,
       location: {
         origin: "https://docs.example",
-        pathname: "/studio/",
-        href: "https://docs.example/studio/?" + format + "=remote-id",
+        pathname: standalone ? standalonePath : "/studio/",
+        href:
+          "https://docs.example" +
+          (standalone ? standalonePath : "/studio/?" + format + "=remote-id"),
       },
       URL: TestURL,
       Blob,
@@ -217,4 +242,32 @@ test("provider Markdown export transfers exact generated UTF-8 bytes", async () 
   );
   assert.equal(f.posts.at(-1)?.data.phase, "end");
   assert.equal(f.clicked, 0);
+});
+
+test("standalone provider exports Markdown and DOCX directly to the native bridge", async () => {
+  for (const extension of ["md", "docx"]) {
+    const f = fixture(true, "doc", true);
+    const bytes =
+      extension === "md"
+        ? Buffer.from("# 中文")
+        : Buffer.from([80, 75, 3, 4, 0]);
+    const anchor = new f.Anchor();
+    anchor.href = f.TestURL.createObjectURL(new Blob([bytes]));
+    anchor.download = "test." + extension;
+    anchor.click();
+    await settle();
+    assert.deepEqual(
+      f.posts.map((x) => x.data.phase),
+      ["start", "chunk", "end"],
+    );
+    const start = f.posts[0].data;
+    assert.equal(start.documentId, "a".repeat(32));
+    assert.equal(start.standalone, true);
+    assert.equal(
+      start.documentType,
+      extension === "md" ? "markdown" : "document",
+    );
+    assert.deepEqual(Buffer.from(f.posts[1].data.base64, "base64"), bytes);
+    assert.equal(f.clicked, 0);
+  }
 });

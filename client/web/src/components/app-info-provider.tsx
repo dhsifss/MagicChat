@@ -30,16 +30,18 @@ export function AppInfoProvider({ children }: { children: ReactNode }) {
           setAppInfo(info)
         }
       } catch {
-        if (!ignore) {
-          setAppInfo(defaultAppInfo)
-        }
+        // Keep the last known capabilities during a temporary network failure.
       }
     }
 
     void loadAppInfo()
+    const timer = window.setInterval(loadAppInfo, 30_000)
+    window.addEventListener("focus", loadAppInfo)
 
     return () => {
       ignore = true
+      window.clearInterval(timer)
+      window.removeEventListener("focus", loadAppInfo)
     }
   }, [])
 

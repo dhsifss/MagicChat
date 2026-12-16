@@ -1,3 +1,4 @@
+import { DocumentModuleGate } from "@/components/document-module-gate"
 import { WebRTC } from "@/features/rtc/web-rtc"
 import { Navigate, Outlet, Route, Routes } from "react-router"
 
@@ -18,11 +19,9 @@ import { ChatPage } from "@/pages/chat-page"
 import { ContactsPage } from "@/pages/contacts-page"
 import { DebugColorsPage } from "@/pages/debug-colors-page"
 import { DocumentsPage } from "@/pages/documents-page"
-import { DocumentPage } from "@/pages/document-page"
 import { LoginPage } from "@/pages/login-page"
 import { ProjectDefaultRedirect } from "@/pages/projects/project-default-redirect"
 import { ProjectDetailLayout } from "@/pages/projects/project-detail-layout"
-import { ProjectDocumentsPage } from "@/pages/projects/project-documents-page"
 import { ProjectEmptyPage } from "@/pages/projects/project-empty-page"
 import { ProjectGoalsPage } from "@/pages/projects/project-goals-page"
 import { ProjectsLayout } from "@/pages/projects/projects-layout"
@@ -56,10 +55,29 @@ export function App() {
           }
         />
         <Route element={<AuthenticatedWorkspace />}>
-          <Route path="/documents" element={<DocumentsPage />} />
+          <Route
+            path="/documents"
+            element={
+              <DocumentModuleGate>
+                <DocumentsPage />
+              </DocumentModuleGate>
+            }
+          />
+          <Route
+            path="/documents/external/:integrationId/:resourceId"
+            element={
+              <DocumentModuleGate>
+                <DocumentsPage />
+              </DocumentModuleGate>
+            }
+          />
           <Route
             path="/documents/:documentType/:documentId"
-            element={<DocumentPage />}
+            element={
+              <DocumentModuleGate>
+                <DocumentsPage />
+              </DocumentModuleGate>
+            }
           />
           <Route
             path="/tasks/:projectId/:taskId?"
@@ -112,7 +130,14 @@ export function App() {
                 <Route index element={<ProjectDefaultRedirect />} />
                 <Route path="tasks" element={<ProjectTasksPage />} />
                 <Route path="goals" element={<ProjectGoalsPage />} />
-                <Route path="documents" element={<ProjectDocumentsPage />} />
+                <Route
+                  path="documents"
+                  element={
+                    <DocumentModuleGate>
+                      <Navigate to="/documents" replace />
+                    </DocumentModuleGate>
+                  }
+                />
                 <Route path="members" element={<ProjectMembersPage />} />
                 <Route path="*" element={<ProjectDefaultRedirect />} />
               </Route>

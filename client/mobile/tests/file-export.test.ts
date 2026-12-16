@@ -276,3 +276,48 @@ test("Markdown exports consume provider bytes with text MIME and allow empty doc
     }
   }
 });
+
+test("standalone exports validate bytes and the account without querying a legacy MagicChat document", async () => {
+  for (const documentType of ["document", "markdown"]) {
+    const f = fixture();
+    const ctx = { documentId, documentType, standalone: true };
+    const bytes =
+      documentType === "document"
+        ? Buffer.from([80, 75, 3, 4, 0])
+        : Buffer.from("# 独立文档");
+    try {
+      await f.send(
+        {
+          phase: "start",
+          name: documentType === "document" ? "test.docx" : "test.md",
+          size: bytes.length,
+        },
+        ctx,
+      );
+      await f.send(
+        { phase: "chunk", index: 0, base64: bytes.toString("base64") },
+        ctx,
+      );
+      await f.send({ phase: "end" }, ctx);
+      assert.equal(f.requests.length, 0);
+      assert.deepEqual(f.files[0].bytes, bytes);
+      assert.equal(f.shares.length, 1);
+    } finally {
+      f.receiver.close();
+    }
+  }
+});
+
+test("leaving a provider page resets a queued export before it can create or share a file", async () => {
+  const f = fixture();
+  try {
+    const ctx = { documentId, documentType: "document", standalone: true };
+    const pending = f.send({ phase: "start", name: "test.docx", size: 5 }, ctx);
+    f.receiver.reset();
+    assert.equal(await pending, false);
+    assert.equal(f.files.length, 0);
+    assert.equal(f.shares.length, 0);
+  } finally {
+    f.receiver.close();
+  }
+});

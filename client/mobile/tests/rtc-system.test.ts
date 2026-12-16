@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
+import * as audioSubscriptions from "../../shared/rtc-subscriptions.ts"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { incomingRTCInvitations } from "../../shared/rtc.ts"
@@ -359,6 +360,7 @@ test("native speaker switch uses SDK output identifiers for each platform", asyn
       exports,
       crypto: { getRandomValues() {} },
       require: (name: string) => {
+        if (name.endsWith("/rtc-subscriptions")) return audioSubscriptions
         if (name === "@/domain/audio/audio-focus") return {}
         if (name === "expo-modules-core")
           return { requireOptionalNativeModule: () => null }

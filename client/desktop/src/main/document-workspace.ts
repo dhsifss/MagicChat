@@ -1,4 +1,15 @@
-import { createHash } from "node:crypto"
+import {
+  parseStandaloneDocuments,
+  isStandaloneDocumentNavigation,
+  documentProviderHeaders,
+  isStandaloneDocumentEditor,
+  isDocumentIdentityLoginAction,
+  standaloneDocumentURL,
+  DocumentIdentityNavigation,
+  isDocumentIdentityNavigation,
+  type StandaloneDocuments,
+} from "../../../shared/standalone-documents"
+import { createHash, randomUUID } from "node:crypto"
 import { WebContentsView, dialog, nativeTheme, session, type BrowserWindow } from "electron"
 import { documentWorkspaceThemeScript, type DocumentTheme } from "../../../shared/document-theme"
 import { documentOfficeThemeScript } from "../../../shared/document-office-theme"
@@ -14,6 +25,7 @@ type Credentials = {
   serverUrl: string
   userId: string
   token: () => Promise<string>
+  workspace: () => Promise<unknown>
 }
 export type WorkspaceBounds = { x: number; y: number; width: number; height: number }
 
@@ -27,11 +39,9 @@ async function loadWorkspacePage(view: WebContentsView, url: string) {
   view.webContents.on("did-navigate", navigated)
   try {
     await view.webContents.loadURL(url)
-    if (status >= 400)
-      throw new Error(`文档页面加载失败（HTTP ${status}），请重新连接`)
+    if (status >= 400) throw new Error(`文档页面加载失败（HTTP ${status}），请重新连接`)
   } finally {
-    if (!view.webContents.isDestroyed())
-      view.webContents.removeListener("did-navigate", navigated)
+    if (!view.webContents.isDestroyed()) view.webContents.removeListener("did-navigate", navigated)
   }
 }
 
@@ -40,6 +50,7 @@ export class DocumentWorkspace {
   private entry: {
     targetId: string
     serverUrl: string
+    standalone: StandaloneDocuments
     view: WebContentsView
     opening: Promise<void>
     attached: boolean
@@ -56,21 +67,46 @@ export class DocumentWorkspace {
     input: DocumentWorkspaceTarget & { bounds: WorkspaceBounds },
   ) {
     const url = documentWorkspaceEntry(credentials.serverUrl, input)
+    const standalone = parseStandaloneDocuments(await credentials.workspace())
+    const providerURL = standaloneDocumentURL(standalone, input)
+    const resourcePath = documentWorkspacePath(input)
     const window = this.getMainWindow()
     if (!window || window.isDestroyed()) throw new Error("主窗口不可用")
     if (this.entry && this.entry.targetId !== credentials.targetId) this.closeAll()
+    if (
+      this.entry &&
+      (this.entry.standalone.url !== standalone.url ||
+        this.entry.standalone.identity_origin !== standalone.identity_origin ||
+        JSON.stringify([...this.entry.standalone.origins].sort()) !==
+          JSON.stringify([...standalone.origins].sort()) ||
+        JSON.stringify([...(this.entry.standalone.integrations ?? [])].sort()) !==
+          JSON.stringify([...(standalone.integrations ?? [])].sort()) ||
+        JSON.stringify(this.entry.standalone.login_providers ?? []) !==
+          JSON.stringify(standalone.login_providers ?? []))
+    ) {
+      if (!this.canClose("文档服务地址已更新，确定重新连接吗？")) {
+        this.layout(credentials.targetId, input.bounds)
+        return null
+      }
+      this.closeAll()
+    }
     if (this.entry) {
       const entry = this.entry
       this.layout(credentials.targetId, input.bounds)
       try {
         await entry.opening
-        const destination = documentWorkspacePath(input)
         const current = new URL(entry.view.webContents.getURL())
-        if (current.pathname + current.search !== destination) {
-          // Keep the account session and protect pending edits when returning home.
-          const opening = loadWorkspacePage(entry.view, new URL(destination, current.origin).href)
-          entry.opening = opening.catch(() => undefined)
-          await opening
+        const destination = new URL(providerURL)
+        const atProvider =
+          current.origin === destination.origin &&
+          current.pathname.replace(/\/$/, "") === destination.pathname.replace(/\/$/, "")
+        const atBootstrap =
+          isDocumentWorkspaceNavigation(current.href, credentials.serverUrl) &&
+          current.pathname === resourcePath
+        if (input.integrationId && !atProvider && !atBootstrap) {
+          if (!this.canClose("请确认当前文档已保存，确定打开另一篇文档吗？")) return null
+          entry.opening = loadWorkspacePage(entry.view, providerURL)
+          await entry.opening
         }
       } catch (error) {
         // Cancelling the editor's beforeunload protection must keep its view.
@@ -82,8 +118,9 @@ export class DocumentWorkspace {
       }
       return null
     }
-    const partition = `documents-${createHash("sha256").update(credentials.serverUrl).update("\0").update(credentials.userId).digest("hex")}`
+    const partition = `documents-${createHash("sha256").update(credentials.serverUrl).update("\0").update(credentials.userId).digest("hex")}-${randomUUID()}`
     const isolated = session.fromPartition(partition)
+    const identityNavigation = new DocumentIdentityNavigation(standalone)
     const serverOrigin = new URL(credentials.serverUrl).origin
     let workspaceOrigin = serverOrigin
     const view = new WebContentsView({
@@ -104,8 +141,53 @@ export class DocumentWorkspace {
           done({ cancel: true })
           return
         }
+        const frame = details.frame
         if (
-          (request.origin === serverOrigin || request.origin === workspaceOrigin) &&
+          frame === view.webContents.mainFrame &&
+          details.resourceType === "mainFrame" &&
+          isDocumentIdentityNavigation(details.url, standalone.identity_origin)
+        ) {
+          // The isolated browser's issuer cookie is needed for authorize,
+          // resume and logout, even when the editor shares this origin.
+          for (const key of Object.keys(details.requestHeaders))
+            if (key.toLowerCase() === "authorization") delete details.requestHeaders[key]
+          done({ requestHeaders: details.requestHeaders })
+          return
+        }
+        if (
+          frame === view.webContents.mainFrame &&
+          details.resourceType === "mainFrame" &&
+          identityNavigation.request(details.url, frame?.url ?? "", details.method)
+        ) {
+          for (const key of Object.keys(details.requestHeaders))
+            if (key.toLowerCase() === "authorization") delete details.requestHeaders[key]
+          if (request.origin !== standalone.identity_origin)
+            details.requestHeaders = documentProviderHeaders(details.requestHeaders)
+          done({ requestHeaders: details.requestHeaders })
+          return
+        }
+        if (
+          frame &&
+          frame === view.webContents.mainFrame &&
+          details.resourceType === "xhr" &&
+          isDocumentIdentityLoginAction(
+            details.url,
+            details.method,
+            frame.url,
+            standalone.identity_origin,
+          )
+        ) {
+          // Interactive login must establish its own cookie and must never see
+          // the native account credential, even when the issuer uses another origin.
+          for (const key of Object.keys(details.requestHeaders))
+            if (key.toLowerCase() === "authorization") delete details.requestHeaders[key]
+          done({ requestHeaders: details.requestHeaders })
+          return
+        }
+        if (
+          (request.origin === serverOrigin ||
+            request.origin === workspaceOrigin ||
+            request.origin === standalone.identity_origin) &&
           request.pathname.startsWith("/api/client/")
         ) {
           const mainFrame = view.webContents.mainFrame
@@ -143,7 +225,16 @@ export class DocumentWorkspace {
           const token = await credentials.token()
           details.requestHeaders.Authorization = `Bearer ${token}`
           details.requestHeaders.Cookie = `user_session=${encodeURIComponent(token)}`
-        } else if (request.origin !== serverOrigin && request.origin !== workspaceOrigin) {
+        } else if (
+          standalone.origins.includes(request.origin) ||
+          identityNavigation.providerRequest(details.url)
+        ) {
+          details.requestHeaders = documentProviderHeaders(details.requestHeaders)
+        } else if (
+          request.origin !== serverOrigin &&
+          request.origin !== workspaceOrigin &&
+          request.origin !== standalone.identity_origin
+        ) {
           for (const key of Object.keys(details.requestHeaders)) {
             if (["authorization", "cookie"].includes(key.toLowerCase()))
               delete details.requestHeaders[key]
@@ -155,13 +246,18 @@ export class DocumentWorkspace {
       }
     })
     isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-    const allow = (url: string) => isDocumentWorkspaceNavigation(url, credentials.serverUrl)
+    const allow = (url: string) =>
+      identityNavigation.request(url, view.webContents.getURL()) ||
+      isDocumentWorkspaceNavigation(url, credentials.serverUrl) ||
+      isStandaloneDocumentNavigation(url, standalone)
     view.webContents.on("will-navigate", (event, url) => {
       if (!allow(url)) event.preventDefault()
     })
+    view.webContents.on("did-navigate", (_event, url) => identityNavigation.committed(url))
     view.webContents.on("will-redirect", (event, url) => {
       if (!allow(url)) event.preventDefault()
-      else workspaceOrigin = new URL(url).origin
+      else if (isDocumentWorkspaceNavigation(url, credentials.serverUrl))
+        workspaceOrigin = new URL(url).origin
     })
     view.webContents.setWindowOpenHandler(({ url }) => {
       if (allow(url)) void view.webContents.loadURL(url).catch(() => undefined)
@@ -184,6 +280,7 @@ export class DocumentWorkspace {
     const entry = {
       targetId: credentials.targetId,
       serverUrl: credentials.serverUrl,
+      standalone,
       view,
       opening: Promise.resolve(),
       attached: false,
@@ -295,13 +392,20 @@ export class DocumentWorkspace {
     entry.attached = true
     return null
   }
-  canClose() {
+  canClose(message = "请确认文档已保存或同步，确定退出吗？") {
     const window = this.getMainWindow()
-    if (!this.entry?.dirty || !window || window.isDestroyed()) return true
+    const entry = this.entry
+    if (!entry || !window || window.isDestroyed() || entry.view.webContents.isDestroyed())
+      return true
+    if (
+      !entry.dirty &&
+      !isStandaloneDocumentEditor(entry.view.webContents.getURL(), entry.standalone.origins)
+    )
+      return true
     return (
       dialog.showMessageBoxSync(window, {
         type: "warning",
-        message: "文档仍有尚未保存的更改，确定退出吗？",
+        message,
         buttons: ["继续编辑", "退出"],
         defaultId: 0,
         cancelId: 0,

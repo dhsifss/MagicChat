@@ -1,4 +1,5 @@
 export type AppInfo = {
+  documentsEnabled?: boolean
   appName: string
   authenticated: boolean
   emailCodeLoginEnabled: boolean

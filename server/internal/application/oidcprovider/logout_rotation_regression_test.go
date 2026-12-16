@@ -129,7 +129,6 @@ func TestLogoutSweepReloadsRegistrationSnapshot(t *testing.T) {
 	}
 	client := state.Clients[0]
 	client.ID = "new-docs"
-	client.IntegrationID = "new-docs"
 	state, err := manager.SaveClient(context.Background(), state.Version, client, true)
 	if err != nil {
 		t.Fatal(err)
@@ -251,7 +250,6 @@ func TestPostgresLogoutSweepSerializesConfigurationChanges(t *testing.T) {
 	}
 	client := state.Clients[0]
 	client.ID = "concurrent-docs"
-	client.IntegrationID = "concurrent-docs"
 	writeDone := make(chan error, 1)
 	go func() { _, err := manager.SaveClient(ctx, state.Version, client, true); writeDone <- err }()
 	select {

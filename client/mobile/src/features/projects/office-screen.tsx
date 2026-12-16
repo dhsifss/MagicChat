@@ -1,3 +1,5 @@
+import { useAuthenticatedSession } from "@/providers/auth-provider"
+import { useDocumentModule } from "@/data/auth/auth-hooks"
 import type { Icon as TablerIcon } from "@tabler/icons-react-native"
 // Tabler exposes per-icon runtime entry points without per-icon declarations.
 // eslint-disable-next-line import/no-unresolved
@@ -42,6 +44,8 @@ const OFFICE_ENTRY_GROUPS = [
 const OFFICE_ROW_HEIGHT = PixelRatio.roundToNearestPixel(60)
 
 export function OfficeScreen() {
+  const session = useAuthenticatedSession()
+  const documentsEnabled = useDocumentModule(session).data?.documentsEnabled === true
   const router = useRouter()
   const toast = useXGUIToast()
   const { colors } = useXGUITheme()
@@ -71,7 +75,7 @@ export function OfficeScreen() {
       elastic
     >
       <View style={styles.groups}>
-        {OFFICE_ENTRY_GROUPS.map((entries) => (
+        {OFFICE_ENTRY_GROUPS.map((group) => group.filter((entry) => entry.key !== "documents" || documentsEnabled)).filter((entries) => entries.length > 0).map((entries) => (
           <View
             key={entries[0]?.key}
             style={{ backgroundColor: colors.background2 }}

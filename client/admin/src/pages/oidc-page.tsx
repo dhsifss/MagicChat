@@ -37,7 +37,6 @@ type Editor = {
 }
 const emptyClient = (): OIDCClient => ({
   client_id: "",
-  integration_id: "",
   name: "",
   disabled: false,
   generation: 0,
@@ -277,8 +276,7 @@ export default function OIDCPage() {
                           </span>
                         </p>
                         <p className="text-sm break-all text-muted-foreground">
-                          Client ID：{client.client_id} · 集成：
-                          {client.integration_id}
+                          Client ID：{client.client_id}
                         </p>
                         <p className="text-xs break-all text-muted-foreground">
                           {client.redirect_uris.join(" · ")}
@@ -458,20 +456,12 @@ export default function OIDCPage() {
                 onChange={(v) => field("name", v)}
                 required
               />
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid gap-4">
                 <EditField
                   label="Client ID"
                   id="oidc-client-id"
                   value={editor.client.client_id}
                   onChange={(v) => field("client_id", v)}
-                  required
-                  readOnly={!editor.create}
-                />
-                <EditField
-                  label="集成 ID"
-                  id="oidc-integration-id"
-                  value={editor.client.integration_id}
-                  onChange={(v) => field("integration_id", v)}
                   required
                   readOnly={!editor.create}
                 />
@@ -488,7 +478,7 @@ export default function OIDCPage() {
                   placeholder="https://docs.example.com/auth/oidc/callback"
                 />
                 <p className="text-xs text-muted-foreground">
-                  每行一个精确 HTTPS 地址。
+                  每行一个精确 HTTP 或 HTTPS 地址。
                 </p>
               </div>
               <div className="grid gap-2">
@@ -513,6 +503,24 @@ export default function OIDCPage() {
                 selected={editor.client.scopes}
                 onToggle={(value) => toggleScope("scopes", value)}
               />
+              <EditField
+                label="通知应用 ID（可选）"
+                id="oidc-notification-app"
+                value={editor.client.notification_app_id ?? ""}
+                onChange={(v) => field("notification_app_id", v)}
+              />
+              <p className="text-xs text-muted-foreground">
+                文档通知以此应用发送并记录操作者；群聊需先添加此应用。此配置不授予文档访问权限。
+              </p>
+              <EditField
+                label="文档通知权限校验地址（可选）"
+                id="oidc-document-access-check"
+                value={editor.client.document_access_check_uri ?? ""}
+                onChange={(v) => field("document_access_check_uri", v)}
+              />
+              <p className="text-xs text-muted-foreground">
+                填写文档服务提供的权限校验接口，可使用独立的内网服务地址。未配置时无法发送文档通知。
+              </p>
               <ScopeFields
                 title="服务访问范围"
                 options={serviceScopeOptions}

@@ -245,6 +245,7 @@ const bridge: DesktopBridge = {
       subscribe(ACCOUNT_DATA_CHANNELS.conversationPresenceChanged, callback),
   },
   auth: {
+    getInfo: (targetId) => ipcRenderer.invoke(AUTH_CHANNELS.getInfo, targetId),
     getServer: () => ipcRenderer.invoke(AUTH_CHANNELS.getServer),
     getServers: () => ipcRenderer.invoke(AUTH_CHANNELS.getServers),
     restoreLastSession: () => ipcRenderer.invoke(AUTH_CHANNELS.restoreLastSession),

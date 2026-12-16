@@ -51,6 +51,7 @@ export const consolePages: ConsolePage[] = [
     icon: <SettingsIcon />,
     children: [
       { path: "/settings", title: "系统设置" },
+      { path: "/settings/modules", title: "功能模块" },
       { path: "/settings/oidc", title: "OIDC 身份服务" },
     ],
   },

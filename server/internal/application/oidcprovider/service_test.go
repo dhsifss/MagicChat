@@ -51,7 +51,7 @@ func setup(t *testing.T) *fixture {
 	}
 	op, _ := rsa.GenerateKey(rand.Reader, 2048)
 	hash, _ := bcrypt.GenerateFromPassword([]byte("test-client-secret"), bcrypt.MinCost)
-	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: op, KeyID: "op-1", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "magicdoc", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, PostLogoutRedirectURIs: []string{"https://docs.example/bye"}, Scopes: []string{"openid", "profile", "email", "directory.users.read"}, ServiceScopes: []string{"identity.sessions.check"}, ClientSecretHash: string(hash)}}}
+	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: op, KeyID: "op-1", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "magicdoc", RedirectURIs: []string{"https://docs.example/callback"}, PostLogoutRedirectURIs: []string{"https://docs.example/bye"}, Scopes: []string{"openid", "profile", "email", "directory.users.read"}, ServiceScopes: []string{"identity.sessions.check"}, ClientSecretHash: string(hash)}}}
 	s, e := New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -400,92 +400,110 @@ func TestLoginResumeCookieAndFreshAuthentication(t *testing.T) {
 	}
 }
 func TestRPLogoutRequiresConfirmationAndRevokesOnlyParent(t *testing.T) {
-	f := setup(t)
-	v := f.exchange(t, f.code(t))
-	q := url.Values{"id_token_hint": {v["id_token"].(string)}, "post_logout_redirect_uri": {"https://docs.example/bye"}, "state": {"logout-state"}}
-	r := httptest.NewRequest("GET", f.s.Config.Issuer+"/oidc/logout?"+q.Encode(), nil)
-	rec := httptest.NewRecorder()
-	f.s.Atomic(func(w http.ResponseWriter, r *http.Request) { f.s.Logout(w, r, f.parent.ID) })(rec, r)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "确认退出") {
-		t.Fatalf("confirmation %d %s", rec.Code, rec.Body.String())
-	}
-	var count int64
-	f.db.Model(&store.UserSession{}).Count(&count)
-	if count != 1 {
-		t.Fatal("GET logged out without confirmation")
-	}
-	ck := rec.Result().Cookies()[0]
-	q.Set("csrf", ck.Value)
-	post := func(origin string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest("POST", f.s.Config.Issuer+"/oidc/logout", strings.NewReader(q.Encode()))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.Header.Set("Origin", origin)
-		r.AddCookie(ck)
-		rec := httptest.NewRecorder()
-		f.s.Atomic(func(w http.ResponseWriter, r *http.Request) { f.s.Logout(w, r, f.parent.ID) })(rec, r)
-		return rec
-	}
-	for _, origin := range []string{"https://evil.example", "null", ""} {
-		if rec := post(origin); rec.Code != 403 {
-			t.Fatalf("logout accepted untrusted origin %q", origin)
-		}
-	}
-	q.Set("state", "tampered-state")
-	if rec := post(f.s.Config.Issuer); rec.Code != 403 {
-		t.Fatal("logout accepted tampered confirmation state")
-	}
-	q.Set("state", "logout-state")
-	rec = post(f.s.Config.Issuer)
-	if rec.Code != 303 || rec.Header().Get("Location") != "https://docs.example/bye?state=logout-state" {
-		t.Fatalf("logout %d %s", rec.Code, rec.Body.String())
-	}
-	if rec := f.userinfo(v["access_token"].(string)); rec.Code != 401 {
-		t.Fatal("logout retained access")
+	for _, scheme := range []string{"https", "http"} {
+		t.Run(scheme, func(t *testing.T) {
+			f := setup(t)
+			f.s.Config.Clients[0].PostLogoutRedirectURIs = []string{scheme + "://docs.example/bye"}
+			v := f.exchange(t, f.code(t))
+			q := url.Values{"id_token_hint": {v["id_token"].(string)}, "post_logout_redirect_uri": {scheme + "://docs.example/bye"}, "state": {"logout-state"}}
+			r := httptest.NewRequest("GET", f.s.Config.Issuer+"/oidc/logout?"+q.Encode(), nil)
+			rec := httptest.NewRecorder()
+			f.s.Atomic(func(w http.ResponseWriter, r *http.Request) { f.s.Logout(w, r, f.parent.ID) })(rec, r)
+			if rec.Code != 200 || !strings.Contains(rec.Body.String(), "确认退出") {
+				t.Fatalf("confirmation %d %s", rec.Code, rec.Body.String())
+			}
+			var count int64
+			f.db.Model(&store.UserSession{}).Count(&count)
+			if count != 1 {
+				t.Fatal("GET logged out without confirmation")
+			}
+			ck := rec.Result().Cookies()[0]
+			q.Set("csrf", ck.Value)
+			post := func(origin string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest("POST", f.s.Config.Issuer+"/oidc/logout", strings.NewReader(q.Encode()))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				r.Header.Set("Origin", origin)
+				r.AddCookie(ck)
+				rec := httptest.NewRecorder()
+				f.s.Atomic(func(w http.ResponseWriter, r *http.Request) { f.s.Logout(w, r, f.parent.ID) })(rec, r)
+				return rec
+			}
+			for _, origin := range []string{"https://evil.example", "null", ""} {
+				if rec := post(origin); rec.Code != 403 {
+					t.Fatalf("logout accepted untrusted origin %q", origin)
+				}
+			}
+			q.Set("state", "tampered-state")
+			if rec := post(f.s.Config.Issuer); rec.Code != 403 {
+				t.Fatal("logout accepted tampered confirmation state")
+			}
+			q.Set("state", "logout-state")
+			rec = post(f.s.Config.Issuer)
+			if rec.Code != 303 || rec.Header().Get("Location") != scheme+"://docs.example/bye?state=logout-state" {
+				t.Fatalf("logout %d %s", rec.Code, rec.Body.String())
+			}
+			if rec := f.userinfo(v["access_token"].(string)); rec.Code != 401 {
+				t.Fatal("logout retained access")
+			}
+		})
 	}
 }
 func TestBackchannelLogoutRetriesAndSigns(t *testing.T) {
-	f := setup(t)
-	calls := 0
-	endpoint := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		_ = r.ParseForm()
-		token := r.PostForm.Get("logout_token")
-		claims := jwtv5.MapClaims{}
-		_, e := jwtv5.ParseWithClaims(token, claims, func(t *jwtv5.Token) (any, error) { return f.s.Config.SigningKeys[0].Public().Key, nil }, jwtv5.WithValidMethods([]string{"RS256"}), jwtv5.WithIssuer(f.s.Config.Issuer), jwtv5.WithAudience("magicdoc"))
-		if e != nil {
-			t.Errorf("logout token: %v", e)
-		}
-		if claims["sid"] != f.s.SID("magicdoc", f.parent.ID) || claims["nonce"] != nil || claims["events"] == nil {
-			t.Error("invalid logout claims")
-		}
-		if calls == 1 {
-			w.WriteHeader(503)
-		}
-	}))
-	defer endpoint.Close()
-	f.s.Config.Clients[0].BackchannelLogoutURI = endpoint.URL
-	_ = f.exchange(t, f.code(t))
-	_ = f.db.Delete(&f.parent).Error
-	// Supply the trusted test CA without changing production TLS validation.
-	oldTransport := http.DefaultTransport
-	http.DefaultTransport = endpoint.Client().Transport
-	t.Cleanup(func() { http.DefaultTransport = oldTransport })
-	f.s.SweepLogout(context.Background())
-	if calls != 1 {
-		t.Fatalf("calls %d", calls)
-	}
-	f.s.SweepLogout(context.Background())
-	if calls != 1 {
-		t.Fatal("retry lease ignored")
-	}
-	f.db.Model(&store.OIDCRecord{}).Where("kind = ?", "logout-notice").Update("available_at", time.Now().Add(-time.Second))
-	f.s.SweepLogout(context.Background())
-	if calls != 2 {
-		t.Fatal("failed notification not retried")
-	}
-	f.s.SweepLogout(context.Background())
-	if calls != 2 {
-		t.Fatal("successful notification repeated")
+	for _, scheme := range []string{"https", "http"} {
+		t.Run(scheme, func(t *testing.T) {
+			f := setup(t)
+			calls := 0
+			newServer := httptest.NewTLSServer
+			if scheme == "http" {
+				newServer = httptest.NewServer
+			}
+			endpoint := newServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				_ = r.ParseForm()
+				token := r.PostForm.Get("logout_token")
+				claims := jwtv5.MapClaims{}
+				_, e := jwtv5.ParseWithClaims(token, claims, func(t *jwtv5.Token) (any, error) { return f.s.Config.SigningKeys[0].Public().Key, nil }, jwtv5.WithValidMethods([]string{"RS256"}), jwtv5.WithIssuer(f.s.Config.Issuer), jwtv5.WithAudience("magicdoc"))
+				if e != nil {
+					t.Errorf("logout token: %v", e)
+				}
+				if claims["sid"] != f.s.SID("magicdoc", f.parent.ID) || claims["nonce"] != nil || claims["events"] == nil {
+					t.Error("invalid logout claims")
+				}
+				if calls == 1 {
+					w.WriteHeader(503)
+				}
+			}))
+			defer endpoint.Close()
+			f.s.Config.Clients[0].BackchannelLogoutURI = endpoint.URL
+			if err := f.s.Config.Validate(); err != nil {
+				t.Fatal(err)
+			}
+			_ = f.exchange(t, f.code(t))
+			_ = f.db.Delete(&f.parent).Error
+			// Supply the trusted test CA without changing production TLS validation.
+			if scheme == "https" {
+				oldTransport := http.DefaultTransport
+				http.DefaultTransport = endpoint.Client().Transport
+				t.Cleanup(func() { http.DefaultTransport = oldTransport })
+			}
+			f.s.SweepLogout(context.Background())
+			if calls != 1 {
+				t.Fatalf("calls %d", calls)
+			}
+			f.s.SweepLogout(context.Background())
+			if calls != 1 {
+				t.Fatal("retry lease ignored")
+			}
+			f.db.Model(&store.OIDCRecord{}).Where("kind = ?", "logout-notice").Update("available_at", time.Now().Add(-time.Second))
+			f.s.SweepLogout(context.Background())
+			if calls != 2 {
+				t.Fatal("failed notification not retried")
+			}
+			f.s.SweepLogout(context.Background())
+			if calls != 2 {
+				t.Fatal("successful notification repeated")
+			}
+		})
 	}
 }
 

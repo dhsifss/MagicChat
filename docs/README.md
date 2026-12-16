@@ -19,10 +19,14 @@
 
 | 文档 | 查什么 |
 | --- | --- |
-| [MagicDoc接入、迁移与验收](documents/integration.md) | 当前配置、旧文档迁移、原生富文本修复、自动／人工检查及限制 |
+| [MagicDoc接入、迁移与验收](documents/integration.md) | 当前模块配置、身份接入、迁移方向与发布边界 |
 | [客户端文档工作区](documents/clients.md) | 各客户端打开、分享、导出与账号隔离行为 |
 | [OIDC身份服务配置](documents/oidc-provider.md) | 已实现的 Provider、Client ID / Secret 配置及接口 |
-| [OIDC与文档授权设计](documents/oidc-design.md) | Provider 已实现；MagicDoc 统一身份与 ACL 集成仍待落地 |
+| [OIDC与文档授权设计](documents/oidc-design.md) | 身份、文档权限、关系租约、通知与迁移的职责边界 |
+| [集成 API](documents/integration-api.md) | 目录、批量会话/群关系、通知及错误契约 |
+| [通知反向权限校验](documents/document-notification-protocol.md) | 专用签名请求、权限反查及接入要求 |
+| [契约与性能验证](documents/magicdoc-contract-verification.md) | 实现范围、本机压测、复测方法与未测边界 |
+| [升级迁移方案](documents/upgrade-migration-feasibility.md) | 来源盘点、DOCX/Markdown 转换、归属与权限恢复及接收端前提 |
 | [离线迁移工具](../document-server/README.md) | 旧协作状态解码和格式转换工具 |
 
 ## 服务端（server/）

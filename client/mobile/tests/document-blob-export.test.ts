@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
-import { parseWorkspaceExportContext } from "@/domain/document-workspace-export";
+import {
+  parseWorkspaceExportContext,
+  parseStandaloneExportContext,
+} from "@/domain/document-workspace-export";
 import { isDocumentWorkspaceNavigation } from "../../shared/document-workspace.ts";
 import { documentBlobExportScript } from "../../shared/document-file-export.ts";
 
@@ -54,7 +57,8 @@ function screenFixture(
   );
   const component = ast.statements.find(
     (node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === "DocumentsScreen",
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === "DocumentWorkspaceScreen",
   );
   assert.ok(component);
   const code = ts.transpileModule(
@@ -239,4 +243,45 @@ test("native Word acknowledgement waits for file consumption and reports storage
     assert.equal(acknowledgement.index, 4);
     assert.equal(acknowledgement.ok, !fail);
   }
+});
+
+test("standalone exports require the configured provider and current top-level document", () => {
+  const page = editorOrigin + "/studio/docs/" + "a".repeat(32);
+  const item = {
+    standalone: true,
+    pageUrl: page,
+    documentId: "a".repeat(32),
+    documentType: "document",
+  };
+  assert.deepEqual(
+    parseStandaloneExportContext(item, editorOrigin, page, editorOrigin),
+    { documentId: item.documentId, documentType: "document", standalone: true },
+  );
+  assert.equal(
+    parseStandaloneExportContext(
+      item,
+      "https://other.example",
+      page,
+      editorOrigin,
+    ),
+    null,
+  );
+  assert.equal(
+    parseStandaloneExportContext(
+      item,
+      page,
+      editorOrigin + "/studio/docs/" + "b".repeat(32),
+      editorOrigin,
+    ),
+    null,
+  );
+  assert.equal(
+    parseStandaloneExportContext(
+      { ...item, documentId: "b".repeat(32) },
+      page,
+      page,
+      editorOrigin,
+    ),
+    null,
+  );
 });

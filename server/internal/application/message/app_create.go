@@ -8,6 +8,7 @@ import (
 	appapp "app/internal/application/app"
 	conversationapp "app/internal/application/conversation"
 	"app/internal/application/conversationaccess"
+	"app/internal/application/directmessagepolicy"
 	"app/internal/store"
 
 	"github.com/google/uuid"
@@ -38,6 +39,33 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 		}
 		if err := lockAppMessageSend(tx, cmd.AppID); err != nil {
 			return err
+		}
+		var actor store.User
+		if cmd.ActorID != "" {
+			if err := tx.First(&actor, "id = ? AND status = ?", cmd.ActorID, store.UserStatusActive).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errConversationAccessDenied
+				}
+				return err
+			}
+			if cmd.TargetUserID != "" {
+				if s.directMessaging != nil {
+					if err := s.directMessaging.Require(tx, cmd.ActorID, cmd.TargetUserID); err != nil {
+						if errors.Is(err, directmessagepolicy.ErrFriendshipRequired) || errors.Is(err, directmessagepolicy.ErrRecipientUnavailable) {
+							return errDirectMessageUnavailable
+						}
+						return err
+					}
+				}
+			} else {
+				access, err := loadUserConversationAccess(tx, cmd.ConversationID, cmd.ActorID, true)
+				if err != nil {
+					return err
+				}
+				if err := s.ensureUserConversationSendable(tx, access, cmd.ActorID, 0, time.Now().UTC()); err != nil {
+					return err
+				}
+			}
 		}
 		now, err := s.appMessageSendTime(tx)
 		if err != nil {
@@ -117,6 +145,12 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 			SenderType: store.MessageSenderTypeApp, SenderID: &cmd.AppID, ClientMessageID: &cmd.ClientMessageID,
 			ReplyToMessageID: replyToMessageID, Body: finalBody, Summary: summary, CreatedAt: now, UpdatedAt: now,
 		}
+		if cmd.ActorID != "" {
+			kind := store.MessageSenderTypeUser
+			message.DelegatedByType = &kind
+			message.DelegatedByID = &cmd.ActorID
+			message.DelegatedByName = actor.Name
+		}
 		if err := tx.Create(&message).Error; err != nil {
 			return err
 		}
@@ -146,9 +180,22 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 	}
 	converted := newAppCreateResultMessage(message)
 	if created && s.notifications != nil {
-		s.notifications.PublishSharedMessageCreated(ctx, memberUserIDs, converted)
-		s.notifications.PublishMembersMentioned(ctx, mentionedUserIDs, message.ConversationID, message.Seq)
-		s.notifications.PublishMembersChoiceReceived(ctx, choiceUserIDs, message.ConversationID, message.Seq)
+		publishContext := ctx
+		if cmd.AfterCommit != nil {
+			// The request may disconnect after commit. The durable message still
+			// needs to reach the normal realtime and push pipeline.
+			publishContext = context.WithoutCancel(ctx)
+		}
+		publish := func() {
+			s.notifications.PublishSharedMessageCreated(publishContext, memberUserIDs, converted)
+			s.notifications.PublishMembersMentioned(publishContext, mentionedUserIDs, message.ConversationID, message.Seq)
+			s.notifications.PublishMembersChoiceReceived(publishContext, choiceUserIDs, message.ConversationID, message.Seq)
+		}
+		if cmd.AfterCommit != nil {
+			cmd.AfterCommit(publish)
+		} else {
+			publish()
+		}
 	}
 	return CreateResult{Created: created, Message: converted}, nil
 }

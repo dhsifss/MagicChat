@@ -1,0 +1,110 @@
+# OIDC 集成 API
+
+这些接口由接入方后端调用，地址前缀为 MagicChat 的公开 origin + /integrations/v1。请求使用 Authorization: Bearer 及 OIDC Access Token，不接受 ID Token、MagicChat Cookie 或原生登录令牌代替。
+
+返回 JSON 为接口自身对象，不使用 /api/client 的 success/data 包装。接口不缓存；带浏览器 Origin 或 Sec-Fetch-Site 的新集成接口请求返回 403。目录、项目关系检查与文档通知共享每客户端、每操作者每分钟 120 次的数据库配额（机器项目检查以客户端为单位）。sessions/check 与 memberships/check 共享每进程、每客户端每秒 200 批、突发 200 批的独立配额，避免持有同一条限流数据库行锁；超限返回 429 与 Retry-After。sessions/check 保持原有响应契约。
+
+## 权限与端点
+
+| 方法与路径 | Token 类型 | scope |
+| --- | --- | --- |
+| GET /users | 用户 | directory.users.read |
+| GET /groups | 用户 | directory.groups.read |
+| GET /projects | 用户 | directory.groups.read；客户端还需获批服务范围 directory.projects.check |
+| POST /memberships/check | 服务 | directory.memberships.check |
+| POST /project-relationships/check | 服务 | directory.projects.check |
+| POST /sessions/check | 服务 | identity.sessions.check |
+| POST /document-notifications | 用户 | messages.documents.send |
+
+用户 Token 来自授权码流程。服务 Token 通过 /oidc/token 的 client_credentials 获取，沿用 HTTP Basic Client ID + Client Secret 认证及 audience=magicchat-integrations。两类 Token 不能互换。每次使用都核对当前客户端批准；用户委托还校验账号与父登录。
+
+## 目录分页
+
+三个 GET 端点均接受 query、limit、cursor：
+
+- query：可选，按名称忽略大小写搜索，用户还支持按完整登录账号（邮箱）精确匹配，不返回邮箱和手机号。
+- ids：仅用户和群组，最多 100 个重复参数，例如 ids=u1&ids=u2，和 query 互斥；不可见项省略。
+- fields=id,member：群组轻量枚举，可和 ids 或 query 一起使用。
+- limit：默认 50，范围 1–100。
+- cursor：上次返回的 next_cursor；为空表示第一页。
+
+按稳定 UUID 升序分页，每页重新执行权限检查。删除、退群等并发变化可能使页内容变化；不返回全局总数。游标签名绑定客户端、批准版本、操作者、目录、筛选和页大小；调用方不应自行解释 cursor。
+
+用户目录遵守现有“组织通讯录/好友通讯录”模式，只返回启用账号：
+
+    {"items":[{"sub":"用户UUID","name":"张三","avatar":"https://chat.example/avatar.webp","active":true,"can_share":true,"can_notify":true}],"next_cursor":""}
+
+sub 与 OIDC userinfo 一致。接口不返回邮箱、手机号、密码摘要或登录凭据。
+
+群组目录只列当前用户所属且已启用集成的有效群组：
+
+    {"items":[{"id":"群聊UUID","name":"产品讨论","avatar":"","member":true,"can_share":true,"can_notify":true}],"next_cursor":""}
+
+管理员在 OIDC 客户端配置 notification_app_id；群聊添加该应用后才视为启用该集成。应用停用或移出群聊会从结果中移除此群。群组禁止发言时 can_notify 为 false；不据此取消已有文档授权。以上字段是分享/通知候选能力，不是具体文档的 ACL。
+
+项目候选是可选的兼容关系查询，仅返回当前项目负责人或当前关联群聊成员可访问的非个人项目：
+
+    {"projects":[{"project_id":"项目UUID","name":"官网改版"}],"next_cursor":""}
+
+项目查询不新建、不绑定文档，也不授予项目成员任何 MagicDoc 权限。独立文档工作台无需调用此接口。
+
+## 群组与项目关系检查
+
+群组检查不要求先遍历目录：MagicDoc 直接提供相关群聊 ID，MagicChat 只检查该客户端登记的会话及已启用集成的群组。项目检查仍要求先用用户 Token 查询 /projects，所得候选有效十分钟。
+
+然后使用同一客户端的服务 Token，携带 OIDC ID Token 中的 sub/sid：
+
+    {"checks":[{"subject":"用户UUID","sid":"该客户端OIDC sid","group_id":"群聊UUID"}]}
+
+每次 1–100 项，拒绝未知字段、混用对象类型或无效 UUID。群组结果按 subject、sid、group_id 匹配。项目检查将 group_id 替换为 project_id，并保留原 checks/active 响应。
+
+    {"items":[{"subject":"用户UUID","sid":"该客户端OIDC sid","group_id":"群聊UUID","member":true,"valid_until":"2026-12-16T03:00:05Z"}],"valid_until":"2026-12-16T03:00:05Z"}
+
+- 会话与群成员检查按批读取当前登记、父登录、账号及成员关系，不使用目录枚举时缓存的结果，SQL 次数不随条目数增长。可选项目检查仍逐项解析父登录及项目候选，不能套用群成员批量性能结论。
+- 群组还要求登记应用当前仍启用且在群中。
+- 未登记、其他客户端、项目候选过期、已退出登录、已停用账号、不存在/无权限的对象统一返回 active/member=false，不揭露原因。
+- 有效租约最长为本次开始时间后五秒，且不超过父登录截止时间。调用方应采用每项 valid_until，并结合本地请求开始时间约束，不用响应延迟延长租约。
+- 项目响应的 relation_version 只标识这次观测，不能作为单调版本、持久权限或无限缓存依据。
+- 此接口只检查当前用户和群组/项目的关系事实，不创建文档绑定，不实现旧设计中的 purpose=create/attach/access 资源状态机。具体文档归属和权限仍由文档服务判断。
+
+## 文档通知
+
+后台在 OIDC 客户端中配置 `notification_app_id` 和 `document_access_check_uri`。通知应用须已启用，群聊须添加该应用。权限校验地址由管理员登记，可独立于浏览器回调使用内网后端的 HTTP/HTTPS 精确接口地址；未配置、不可用或返回不可信结果时，拒绝新发送。
+
+`integration_id` 直接使用 OIDC Client ID，不新增第二个集成 ID 配置项。推荐请求：
+
+```json
+{"integration_id":"magicdoc","resource_id":"d1","operation_key":"share-01","targets":[{"type":"user","id":"用户UUID"},{"type":"group","id":"群聊UUID"}]}
+```
+
+请求使用用户 Access Token；`targets` 为 1–100 项，目标类型为 user/group，ID 为 UUID。重复目标去重、按类型和 ID 排序后计算摘要。资源 ID 为 1–128 位字母、数字、下划线或连字符，首位为字母或数字。`operation_key` 为 1–128 位可打印 ASCII，不含空白；接入方应生成随机唯一值。可选兼容头 `Idempotency-Key` 必须等于 `operation_key`。
+
+返回 HTTP 200，逐目标表示投递结果：
+
+```json
+{"sent":1,"results":[{"type":"user","id":"用户UUID","status":"sent","message_id":"消息UUID","retryable":false},{"type":"group","id":"群聊UUID","status":"failed","code":"group_muted","retryable":false}]}
+```
+
+- `sent` 统计这次操作中成功入库的去重目标总数，包含重试前已成功的目标；不承诺已读。
+- 同一客户端、操作者和操作键绑定规范化请求摘要；仅调整目标顺序或重复次数视为相同请求。同键更改资源、目标或切换新旧请求格式返回 409 `idempotency_conflict`。反查失败也保留操作键绑定。
+- 成功目标返回原消息 ID；永久失败保留原结果；只重新发送 `retryable=true` 的目标。临时失败可能带 `retry_after` 秒数，响应头 `Retry-After` 取最短可重试等待时间。
+- 永久错误包含 `group_muted`、`target_unavailable`、`delivery_rejected`；临时错误包含 `rate_limited`、`temporarily_unavailable`。调用方保留已授予的文档权限并单独呈现通知结果。
+- 幂等回执在数据库保存至少 30 天，不随用户 Token、授权撤销或进程重启清除。操作回执自身承担跨实例互斥，不把不同用户的分享串在同一个客户端锁上。
+- 每个目标仍由现有消息服务重查操作者、应用、群发言、私聊/好友/拉黑及接收授权策略。单目标失败回滚自己的消息写入，其他目标继续；消息与结果回执一起提交。外层事务失败时不推送。
+- 只有待重新发送的目标存在时才反查 MagicDoc。反查包含完整规范化目标集、操作者及 sid；MagicDoc 必须确认通知权限和这些目标的文档授权仍有效。全部已有最终结果的重试只读取回执，但仍验证当前用户委托。
+
+标题和格式来自受认证的 MagicDoc 反查，不接受新请求中的任意标题或 URL。卡片由主站生成 `/documents/external/{client_id}/{resource_id}`，Web、桌面、移动端通过当前文档模块配置打开指定文档；未登记、停用或换到其他提供方的集成无法解析。转发沿用普通卡片消息，不新增文档授权，打开时仍由 MagicDoc 校验 ACL。
+
+反向协议的精确认证、请求和响应见[文档通知反向权限校验](document-notification-protocol.md)。MagicChat 的适配器与模拟服务验证已实现；MagicDoc 的公开交付清单没有承诺已部署此反向接口，仍需其服务支持后联调。未联调时不配置地址，避免误启发送。
+
+旧单目标请求 `target_type/target_id/resource_id/title/url` 和 `Idempotency-Key` 继续兼容旧响应与幂等语义。旧 URL 仍须匹配已登记来源及精确资源路径，但生成卡片时统一使用主站资源入口，标题从可信反查取得。新接入使用上面的批量格式。
+
+实时发布在提交后执行，HTTP 写回失败不抑制投递。进程在提交后崩溃可能漏掉即时推送，客户端后续同步仍能取到已保存的消息；同键重试不会重复创建消息。
+
+## 错误与上线
+
+主要状态：400 参数错误；401 无效、过期或类型错误的 Token；403 缺少 scope 或来源/目标/资源 origin 不允许；409 幂等冲突；429 超限；503 未启用、通知应用/反查未配置、反查不可用或身份存储暂时故障。500 表示无法可靠读取/写入状态，调用方不得据此使用过期成员缓存放行。集成错误返回 code 与 request_id，同时保留 error 字段。
+
+集成状态和幂等回执复用 oidc_records。升级需应用现有数据库迁移，包括 00070 的模块配置字段和 00071 的批量查询索引；无需另建通知 ACL 表。过期速率记录与项目候选在请求时清理；候选到期后不可再使用。通知回执不按 Token 到期时间清理。
+
+实现验证覆盖 SQLite 下的权限、目录隔离、分页、批量范围、退群/退出失效、幂等冲突和事务回滚，以及实际消息服务的操作者审计和提交后投递。环境、复测命令及实测结果见[契约与性能验证](magicdoc-contract-verification.md)。

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { oidcProxyHeaders } from "./oidc-proxy"
 
-const target = "https://chat.example:1443"
+const target = "https://10.10.6.234:1443"
 describe("OIDC development proxy provenance", () => {
   it.each(["localhost", "127.0.0.1", "[::1]"])(
     "adapts the same-origin local page on %s",
@@ -29,6 +29,32 @@ describe("OIDC development proxy provenance", () => {
         target
       )?.origin
     ).toBe(target)
+  })
+  it("adapts the configured LAN hostname without trusting other LAN addresses", () => {
+    const target = "https://10.10.6.234:1443"
+    const headers = {
+      host: "10.10.6.234:20060",
+      origin: "http://10.10.6.234:20060",
+      referer: "http://10.10.6.234:20060/settings/oidc",
+    }
+    // Browsers can omit Fetch Metadata over plain HTTP on a LAN address.
+    expect(oidcProxyHeaders(headers, target)).toEqual({
+      origin: target,
+      referer: `${target}/`,
+    })
+    for (const untrusted of [
+      {
+        ...headers,
+        host: "10.10.6.235:20060",
+        origin: "http://10.10.6.235:20060",
+      },
+      { ...headers, origin: "http://10.10.6.235:20060" },
+      { ...headers, referer: "https://evil.example/" },
+      { ...headers, "sec-fetch-site": "cross-site" },
+      { ...headers, origin: "http://10.10.6.234:20061" },
+    ]) {
+      expect(oidcProxyHeaders(untrusted, target)).toBeUndefined()
+    }
   })
   it.each([
     { host: "localhost:20060", origin: "https://evil.example" },
@@ -107,7 +133,8 @@ describe("Vite OIDC proxy integration", () => {
       method: string,
       path: string,
       origin: string,
-      site = "same-origin"
+      site = "same-origin",
+      host = "localhost:20060"
     ) =>
       new Promise<Record<string, string>>((resolve, reject) => {
         const req = request(
@@ -117,7 +144,7 @@ describe("Vite OIDC proxy integration", () => {
             method,
             path,
             headers: {
-              Host: "localhost:20060",
+              Host: host,
               Origin: origin,
               Referer: `${origin}/settings/oidc`,
               "Sec-Fetch-Site": site,
@@ -160,6 +187,15 @@ describe("Vite OIDC proxy integration", () => {
           referer: `${target}/`,
           method,
         })
+        expect(
+          await send(
+            method,
+            path,
+            "http://10.10.6.234:20060",
+            "",
+            "10.10.6.234:20060"
+          )
+        ).toEqual({ origin: target, referer: `${target}/`, method })
       }
       expect(
         (

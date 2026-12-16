@@ -45,7 +45,11 @@ import { cn } from "@/lib/utils"
 
 export type AppSection = "chat" | "contacts" | "projects" | "goals" | "documents" | "drive"
 
-export function SectionPlaceholder({ section }: { section: Exclude<AppSection, "chat" | "documents"> }) {
+export function SectionPlaceholder({
+  section,
+}: {
+  section: Exclude<AppSection, "chat" | "documents">
+}) {
   const label = {
     contacts: "通讯录",
     projects: "项目管理",
@@ -65,6 +69,7 @@ export function SectionPlaceholder({ section }: { section: Exclude<AppSection, "
 }
 
 export function AppRail({
+  documentsEnabled = false,
   targetId,
   serverUrl,
   userId,
@@ -83,6 +88,7 @@ export function AppRail({
   onThemeChange,
   onCatalogChange,
 }: {
+  documentsEnabled?: boolean
   targetId: string
   serverUrl: string
   userId: string
@@ -142,41 +148,43 @@ export function AppRail({
         />
 
         <nav className="flex flex-1 flex-col gap-2" aria-label="主导航">
-          {navigationItems.map((item) => {
-            const active = activeSection === item.id
-            return (
-              <Tooltip key={item.id}>
-                <TooltipTrigger asChild>
-                  <BeButton
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      "relative rounded-full hover:bg-foreground/10",
-                      active &&
-                        "bg-xgui-brand text-background hover:bg-xgui-brand hover:text-background",
-                    )}
-                    aria-label={
-                      item.id === "chat" && hasUnreadMessages ? "聊天，有未读消息" : item.label
-                    }
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => onSectionChange(item.id)}
-                  >
-                    <HugeiconsIcon icon={item.icon} aria-hidden />
-                    {item.id === "chat" && hasUnreadMessages && (
-                      <AvatarBadge
-                        className="pointer-events-none top-0.5 right-0.5 bottom-auto size-2! bg-xgui-destructive"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </BeButton>
-                </TooltipTrigger>
-                <TooltipContent side="right" sideOffset={8}>
-                  {item.label}
-                </TooltipContent>
-              </Tooltip>
-            )
-          })}
+          {navigationItems
+            .filter((item) => item.id !== "documents" || documentsEnabled)
+            .map((item) => {
+              const active = activeSection === item.id
+              return (
+                <Tooltip key={item.id}>
+                  <TooltipTrigger asChild>
+                    <BeButton
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className={cn(
+                        "relative rounded-full hover:bg-foreground/10",
+                        active &&
+                          "bg-xgui-brand text-background hover:bg-xgui-brand hover:text-background",
+                      )}
+                      aria-label={
+                        item.id === "chat" && hasUnreadMessages ? "聊天，有未读消息" : item.label
+                      }
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => onSectionChange(item.id)}
+                    >
+                      <HugeiconsIcon icon={item.icon} aria-hidden />
+                      {item.id === "chat" && hasUnreadMessages && (
+                        <AvatarBadge
+                          className="pointer-events-none top-0.5 right-0.5 bottom-auto size-2! bg-xgui-destructive"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </BeButton>
+                  </TooltipTrigger>
+                  <TooltipContent side="right" sideOffset={8}>
+                    {item.label}
+                  </TooltipContent>
+                </Tooltip>
+              )
+            })}
         </nav>
 
         <Tooltip>

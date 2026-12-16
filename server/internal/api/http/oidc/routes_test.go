@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -50,7 +51,7 @@ func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
 	}
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	secretHash, _ := bcrypt.GenerateFromPassword([]byte("test-client-secret"), bcrypt.MinCost)
-	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, ClientSecretHash: string(secretHash)}}}
+	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, ClientSecretHash: string(secretHash)}}}
 	provider, e := oidcprovider.New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -142,7 +143,7 @@ func TestManagedRoutesUseLiveDatabaseConfiguration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := config.OIDCClient{ID: "docs", IntegrationID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}}
+	client := config.OIDCClient{ID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}}
 	state, err = manager.SaveClient(context.Background(), state.Version, client, true)
 	if err != nil {
 		t.Fatal(err)
@@ -172,5 +173,54 @@ func TestManagedRoutesUseLiveDatabaseConfiguration(t *testing.T) {
 	}
 	if rec := get("/oidc/jwks"); rec.Code != 200 {
 		t.Fatal("disabling login hid verification keys needed by logout")
+	}
+}
+
+func TestIntegrationRoutesAreRegisteredAndRequireBearerTokens(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	hash, _ := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid"}, ClientSecretHash: string(hash)}}}
+	provider, err := oidcprovider.New(db, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := echo.New()
+	Register(router, provider, authenticator{db: db})
+	for _, endpoint := range []struct{ method, path string }{
+		{"GET", "/integrations/v1/users"}, {"GET", "/integrations/v1/groups"}, {"GET", "/integrations/v1/projects"},
+		{"POST", "/integrations/v1/memberships/check"}, {"POST", "/integrations/v1/project-relationships/check"}, {"POST", "/integrations/v1/document-notifications"},
+	} {
+		r := httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader("{}"))
+		r.AddCookie(&http.Cookie{Name: "user_session", Value: "not-an-oidc-token"})
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		if w.Code != 401 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s: %d %s", endpoint.method, endpoint.path, w.Code, w.Body.String())
+		}
+	}
+}
+
+type disconnectedWriter struct{ *httptest.ResponseRecorder }
+
+func (w disconnectedWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestCommittedNotificationPublishesWhenHTTPWriteFails(t *testing.T) {
+	rec := httptest.NewRecorder()
+	rec.WriteHeader(http.StatusCreated)
+	_, _ = rec.WriteString("{}")
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/integrations/v1/document-notifications", nil), disconnectedWriter{httptest.NewRecorder()})
+	published := 0
+	if err := writeCommittedResponse(c, rec, []func(){func() { published++ }}); err != io.ErrClosedPipe {
+		t.Fatalf("write result %v", err)
+	}
+	if published != 1 {
+		t.Fatalf("published %d times", published)
 	}
 }

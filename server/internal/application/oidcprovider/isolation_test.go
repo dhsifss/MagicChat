@@ -16,7 +16,6 @@ func TestCrossClientRefreshCannotRevokeVictimFamily(t *testing.T) {
 	next := tokens(t, f.post(t, "/oidc/token", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}}))
 	other := f.s.Config.Clients[0]
 	other.ID = "other"
-	other.IntegrationID = "other"
 	f.s.Config.Clients = append(f.s.Config.Clients, other)
 	v := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {initial["refresh_token"].(string)}}
 	r := httptest.NewRequest("POST", f.s.Config.Issuer+"/oidc/token", strings.NewReader(v.Encode()))

@@ -824,6 +824,8 @@ void app.whenReady().then(async () => {
       projectId: input.projectId as string | undefined,
       documentId: input.documentId as string | undefined,
       documentType: input.documentType as string | undefined,
+      integrationId: input.integrationId as string | undefined,
+      resourceId: input.resourceId as string | undefined,
     }
     documentWorkspacePath(target)
     if (!isRecord(input.bounds)) throw new AuthFailure("invalid_request", "文档区域尺寸无效")

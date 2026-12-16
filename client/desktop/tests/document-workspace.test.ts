@@ -66,3 +66,24 @@ test("document navigation rejects other servers, executable URLs and path inject
   assert.throws(() => documentWorkspacePath({ documentId: "../chat", documentType: "pdf" }))
   assert.throws(() => documentWorkspacePath({ documentId: id, documentType: "html" }))
 })
+
+test("external document cards retain integration identity and reject injected paths", () => {
+  const document = { integrationId: "magicdoc", resourceId: "d1" }
+  const path = "/documents/external/magicdoc/d1"
+  assert.deepEqual(parseDocumentLink(path), document)
+  assert.equal(documentWorkspacePath(document), path)
+  assert.equal(
+    new URL(documentWorkspaceEntry("https://chat.example", document)).searchParams.get("path"),
+    path,
+  )
+  for (const bad of ["../chat", "d1?token=secret", "d1#x", "d1/other", "", "x".repeat(129)])
+    assert.throws(() => documentWorkspacePath({ ...document, resourceId: bad }))
+  for (const path of [
+    "/documents/external/../d1",
+    "/documents/external/%2fother/d1",
+    "/documents/external/magicdoc/d1?token=x",
+    "/documents/external/%00/d1",
+  ])
+    assert.equal(parseDocumentLink(path), null)
+  assert.throws(() => documentWorkspacePath({ ...document, documentId: id }))
+})

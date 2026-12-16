@@ -19,6 +19,10 @@ export function useAppInfoQuery(server: ServerTarget, enabled = true) {
   })
 }
 
+export function useDocumentModule(server: ServerTarget) {
+  return useQuery({ ...appInfoQueryOptions(server), refetchInterval: 30_000 })
+}
+
 export function useCachedAppInfo(server: ServerTarget) {
   return useQuery({
     ...appInfoQueryOptions(server),

@@ -15,6 +15,7 @@ import (
 
 type DocumentAPI struct {
 	documents document.ClientService
+	resolve   func(context.Context) (document.ClientService, error)
 }
 
 type documentOptionalString struct {
@@ -81,19 +82,36 @@ type deleteDocumentResponse struct {
 	DeletedCount int64  `json:"deleted_count"`
 }
 
-func NewDocumentAPI(documents document.ClientService) *DocumentAPI {
-	return &DocumentAPI{documents: documents}
+func NewDocumentAPI(documents document.ClientService, resolve ...func(context.Context) (document.ClientService, error)) *DocumentAPI {
+	a := &DocumentAPI{documents: documents}
+	if len(resolve) > 0 {
+		a.resolve = resolve[0]
+	}
+	return a
+}
+func (a *DocumentAPI) handler(method func(*DocumentAPI, echo.Context) error) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		current := *a
+		if a.resolve != nil {
+			service, err := a.resolve(c.Request().Context())
+			if err != nil {
+				return writeFailure(c, 503, "service_unavailable", "无法读取文档服务配置")
+			}
+			current.documents = service
+		}
+		return method(&current, c)
+	}
 }
 
 func (a *DocumentAPI) RegisterRoutes(group *echo.Group) {
-	group.GET("/projects/:project_id/documents", a.list)
-	group.POST("/projects/:project_id/documents", a.create)
+	group.GET("/projects/:project_id/documents", a.handler((*DocumentAPI).list))
+	group.POST("/projects/:project_id/documents", a.handler((*DocumentAPI).create))
 	group.GET("/documents/formats", func(c echo.Context) error { return writeSuccess(c, 200, document.OfficeFormats()) })
-	group.POST("/projects/:project_id/documents/import", a.importFile)
-	group.GET("/documents/:document_id", a.get)
-	group.PATCH("/documents/:document_id", a.update)
-	group.POST("/documents/:document_id/move", a.move)
-	group.DELETE("/documents/:document_id", a.delete)
+	group.POST("/projects/:project_id/documents/import", a.handler((*DocumentAPI).importFile))
+	group.GET("/documents/:document_id", a.handler((*DocumentAPI).get))
+	group.PATCH("/documents/:document_id", a.handler((*DocumentAPI).update))
+	group.POST("/documents/:document_id/move", a.handler((*DocumentAPI).move))
+	group.DELETE("/documents/:document_id", a.handler((*DocumentAPI).delete))
 }
 
 // list godoc

@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/go-jose/go-jose/v3"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -18,11 +20,12 @@ type OIDCConfig struct {
 	Clients     []OIDCClient      `json:"clients"`
 }
 type OIDCClient struct {
+	NotificationAppID      string   `json:"notification_app_id,omitempty"`
+	DocumentAccessCheckURI string   `json:"document_access_check_uri,omitempty"`
 	Name                   string   `json:"name"`
 	Disabled               bool     `json:"disabled"`
 	Generation             int64    `json:"generation"`
 	ID                     string   `json:"client_id"`
-	IntegrationID          string   `json:"integration_id"`
 	RedirectURIs           []string `json:"redirect_uris"`
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
 	BackchannelLogoutURI   string   `json:"backchannel_logout_uri"`
@@ -63,23 +66,35 @@ func (c *OIDCConfig) Validate() error {
 		}
 	}
 	ids := map[string]bool{}
-	integrations := map[string]bool{}
 	for _, cl := range c.Clients {
-		if cl.ID == "" || cl.IntegrationID == "" || ids[cl.ID] || integrations[cl.IntegrationID] || len(cl.RedirectURIs) == 0 {
-			return fmt.Errorf("客户端 ID、集成 ID 和回调地址不能为空，且客户端及集成 ID 不可重复")
+		if cl.NotificationAppID != "" {
+			id, err := uuid.Parse(cl.NotificationAppID)
+			if err != nil || id.String() != cl.NotificationAppID {
+				return fmt.Errorf("通知应用 ID 必须是 UUID")
+			}
+		}
+		if cl.ID == "" || ids[cl.ID] || len(cl.RedirectURIs) == 0 {
+			return fmt.Errorf("客户端 ID 和回调地址不能为空，且客户端 ID 不可重复")
 		}
 		if !oidcHasScope(cl.Scopes, "openid") {
 			return fmt.Errorf("用户访问范围必须包含 openid")
 		}
 		ids[cl.ID] = true
-		integrations[cl.IntegrationID] = true
 		for _, u := range append(append([]string{}, cl.RedirectURIs...), cl.PostLogoutRedirectURIs...) {
-			if !oidcHTTPS(u, false) {
-				return fmt.Errorf("回调地址必须是精确的 HTTPS 地址，不能包含凭据或片段")
+			if !oidcClientURL(u) {
+				return fmt.Errorf("回调地址必须是精确的 HTTP 或 HTTPS 地址，不能包含通配符、凭据或片段")
 			}
 		}
-		if cl.BackchannelLogoutURI != "" && !oidcHTTPS(cl.BackchannelLogoutURI, false) {
-			return fmt.Errorf("退出通知地址必须是有效的 HTTPS 地址")
+		if cl.BackchannelLogoutURI != "" && !oidcClientURL(cl.BackchannelLogoutURI) {
+			return fmt.Errorf("退出通知地址必须是精确的 HTTP 或 HTTPS 地址，不能包含通配符、凭据或片段")
+		}
+		if cl.DocumentAccessCheckURI != "" {
+			check, err := url.Parse(cl.DocumentAccessCheckURI)
+			// The operator can register a private backend endpoint independently
+			// of the browser callback origin. Assertions are bound to this exact URI.
+			if err != nil || len(cl.DocumentAccessCheckURI) > 2048 || !oidcClientURL(cl.DocumentAccessCheckURI) || check.RawQuery != "" || check.Path == "" || check.Path == "/" {
+				return fmt.Errorf("文档权限校验地址必须是精确的 HTTP 或 HTTPS 接口，不能包含凭据、通配符、查询参数或片段")
+			}
 		}
 		// Legacy registrations remain visible but cannot authenticate until reset.
 		if cl.ClientSecretHash != "" {
@@ -107,6 +122,11 @@ var oidcServiceScopes = map[string]bool{"identity.sessions.check": true, "direct
 func oidcHTTPS(raw string, origin bool) bool {
 	u, e := url.Parse(raw)
 	return e == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == "" && !u.ForceQuery && (!origin || (u.Path == "" && u.RawQuery == ""))
+}
+
+func oidcClientURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "*#") && !u.ForceQuery
 }
 
 func oidcHasScope(scopes []string, scope string) bool {

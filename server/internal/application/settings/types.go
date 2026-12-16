@@ -25,6 +25,7 @@ type PublicProvider struct {
 }
 
 type PublicInfo struct {
+	DocumentsEnabled      bool
 	Settings              Settings
 	Providers             []PublicProvider
 	EmailCodeLoginEnabled bool

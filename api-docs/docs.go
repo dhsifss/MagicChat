@@ -8223,7 +8223,7 @@ const docTemplate = `{
                         "CookieAuth": []
                     }
                 ],
-                "description": "在项目根目录或指定父目录下创建富文本文档、Markdown 文档或目录；document_type 省略时默认为 document。",
+                "description": "在项目根目录或指定父目录下创建文字文档、电子表格、演示文稿、Markdown 文档或目录；document_type 省略时默认为 document。",
                 "consumes": [
                     "application/json"
                 ],
@@ -11313,7 +11313,11 @@ const docTemplate = `{
                     "type": "string",
                     "enum": [
                         "document",
-                        "markdown"
+                        "markdown",
+                        "spreadsheet",
+                        "presentation",
+                        "pdf",
+                        "diagram"
                     ],
                     "x-nullable": true
                 },
@@ -11615,6 +11619,12 @@ const docTemplate = `{
         "client.documentResponse": {
             "type": "object",
             "properties": {
+                "content_engine": {
+                    "type": "string"
+                },
+                "content_epoch": {
+                    "type": "integer"
+                },
                 "contributor_count": {
                     "type": "integer"
                 },
@@ -11634,6 +11644,12 @@ const docTemplate = `{
                     "type": "string",
                     "x-nullable": true
                 },
+                "external_service": {
+                    "type": "boolean"
+                },
+                "file_type": {
+                    "type": "string"
+                },
                 "id": {
                     "type": "string"
                 },
@@ -11644,6 +11660,12 @@ const docTemplate = `{
                         "folder"
                     ]
                 },
+                "metadata_version": {
+                    "type": "integer"
+                },
+                "original_file_type": {
+                    "type": "string"
+                },
                 "parent_id": {
                     "type": "string",
                     "x-nullable": true
@@ -11653,6 +11675,9 @@ const docTemplate = `{
                 },
                 "schema_version": {
                     "type": "integer"
+                },
+                "shared_only": {
+                    "type": "boolean"
                 },
                 "sort_order": {
                     "type": "integer"
@@ -11901,6 +11926,9 @@ const docTemplate = `{
                 "authenticated": {
                     "type": "boolean",
                     "example": false
+                },
+                "documents_enabled": {
+                    "type": "boolean"
                 },
                 "email_code_login_enabled": {
                     "type": "boolean",
@@ -12874,6 +12902,12 @@ const docTemplate = `{
                 },
                 "message_id": {
                     "type": "string"
+                },
+                "rtc_invitation_id": {
+                    "type": "string"
+                },
+                "rtc_session_id": {
+                    "type": "string"
                 }
             }
         },
@@ -12935,6 +12969,9 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "platform": {
+                    "type": "string"
+                },
+                "rtc_device_id": {
                     "type": "string"
                 },
                 "send_token": {
@@ -13421,6 +13458,9 @@ const docTemplate = `{
         "client.updateDocumentRequest": {
             "type": "object",
             "properties": {
+                "expected_version": {
+                    "type": "integer"
+                },
                 "parent_id": {
                     "type": "string",
                     "x-nullable": true

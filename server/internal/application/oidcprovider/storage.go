@@ -45,6 +45,13 @@ type Storage struct {
 	Config *config.OIDCConfig
 }
 
+// Keep transient storage failures distinguishable from withdrawn credentials,
+// including when Fosite wraps them in an unauthorized protocol error.
+type providerStorageError struct{ cause error }
+
+func (e *providerStorageError) Error() string { return "identity storage unavailable" }
+func (e *providerStorageError) Unwrap() error { return e.cause }
+
 func (s *Storage) db(ctx context.Context) *gorm.DB {
 	if tx, ok := ctx.Value(transactionKey{}).(*gorm.DB); ok {
 		return tx
@@ -98,14 +105,14 @@ func (s *Storage) get(ctx context.Context, kind, key string) (fosite.Requester, 
 		if errors.Is(e, gorm.ErrRecordNotFound) {
 			return nil, fosite.ErrNotFound
 		}
-		return nil, e
+		return nil, &providerStorageError{e}
 	}
 	if expected, ok := ctx.Value(clientKey{}).(string); ok && expected != row.ClientID {
 		return nil, fosite.ErrNotFound
 	}
 	r := &fosite.Request{Client: &fosite.DefaultOpenIDConnectClient{DefaultClient: &fosite.DefaultClient{}}, Session: newSession()}
 	if e := json.Unmarshal([]byte(row.Payload), r); e != nil {
-		return nil, e
+		return nil, &providerStorageError{e}
 	}
 	current, e := s.GetClient(ctx, row.ClientID)
 	if e != nil {
@@ -124,7 +131,10 @@ func (s *Storage) get(ctx context.Context, kind, key string) (fosite.Requester, 
 	sess := r.Session.(*Session)
 	if sess.ParentID != "" {
 		if _, _, e := s.Parent(ctx, sess.ParentID, sess.Subject); e != nil {
-			return nil, fosite.ErrNotFound
+			if errors.Is(e, fosite.ErrLoginRequired) || errors.Is(e, fosite.ErrNotFound) {
+				return nil, fosite.ErrNotFound
+			}
+			return nil, &providerStorageError{e}
 		}
 	}
 	reg, _ := s.Registration(row.ClientID)

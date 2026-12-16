@@ -37,7 +37,6 @@ function state(version: number): OIDCSettings {
     clients: [
       {
         client_id: "docs",
-        integration_id: "docs",
         name: "MagicDoc",
         disabled: false,
         generation: 1,
@@ -54,6 +53,27 @@ function state(version: number): OIDCSettings {
 afterEach(cleanup)
 beforeEach(() => {
   vi.resetAllMocks()
+})
+
+it("saves the document access-check endpoint in the existing client editor", async () => {
+  api.getOIDCSettings.mockResolvedValue(state(1))
+  api.saveOIDCClient.mockResolvedValue(state(2))
+  render(<OIDCPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+  fireEvent.change(screen.getByLabelText("文档通知权限校验地址（可选）"), {
+    target: { value: "https://docs.example/access-check" },
+  })
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await waitFor(() =>
+    expect(api.saveOIDCClient).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        client_id: "docs",
+        document_access_check_uri: "https://docs.example/access-check",
+      }),
+      false
+    )
+  )
 })
 
 const scenarios = [
@@ -192,11 +212,13 @@ describe("OIDC client secrets", () => {
     fireEvent.click(await screen.findByRole("button", { name: /添加客户端/ }))
     const editor = within(await screen.findByRole("dialog"))
     expect(editor.queryByLabelText("客户端公钥（JWKS）")).toBeNull()
+    expect(editor.queryByLabelText("集成 ID")).toBeNull()
     for (const [label, value] of [
       ["名称", "New Docs"],
       ["Client ID", "new-docs"],
-      ["集成 ID", "new-docs"],
-      ["登录回调地址", "https://docs.example/callback"],
+      ["登录回调地址", "http://10.10.4.141:18084/studio/auth/callback"],
+      ["退出后回调地址（可选）", "http://10.10.4.141:18084/studio/login"],
+      ["退出通知地址（可选）", "http://10.10.4.141:18084/auth/logout-notice"],
     ]) {
       fireEvent.change(editor.getByLabelText(label), { target: { value } })
     }
@@ -204,9 +226,17 @@ describe("OIDC client secrets", () => {
     await waitFor(() =>
       expect(api.saveOIDCClient).toHaveBeenCalledWith(
         1,
-        expect.objectContaining({ client_id: "new-docs" }),
+        expect.objectContaining({
+          client_id: "new-docs",
+          redirect_uris: ["http://10.10.4.141:18084/studio/auth/callback"],
+          post_logout_redirect_uris: ["http://10.10.4.141:18084/studio/login"],
+          backchannel_logout_uri: "http://10.10.4.141:18084/auth/logout-notice",
+        }),
         true
       )
+    )
+    expect(api.saveOIDCClient.mock.calls[0][1]).not.toHaveProperty(
+      "integration_id"
     )
     await screen.findByRole("heading", { name: "保存 Client Secret" })
     expect(
@@ -252,4 +282,26 @@ describe("OIDC client secrets", () => {
       (screen.getByLabelText("Client Secret") as HTMLInputElement).value
     ).toBe("replacement-secret")
   })
+})
+
+it("saves the registered notification app for document scopes", async () => {
+  api.getOIDCSettings.mockResolvedValue(state(1))
+  api.saveOIDCClient.mockResolvedValue(state(2))
+  render(<OIDCPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+  fireEvent.change(screen.getByLabelText("通知应用 ID（可选）"), {
+    target: { value: "f9168c5e-ceb2-4faa-b6bf-329bf39fa1e4" },
+  })
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "保存" })
+  )
+  await waitFor(() =>
+    expect(api.saveOIDCClient).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        notification_app_id: "f9168c5e-ceb2-4faa-b6bf-329bf39fa1e4",
+      }),
+      false
+    )
+  )
 })

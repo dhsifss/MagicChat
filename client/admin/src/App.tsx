@@ -11,6 +11,7 @@ import MembersPage from "@/pages/members-page"
 import ReportsPage from "@/pages/reports-page"
 import OIDCPage from "@/pages/oidc-page"
 import SettingsPage from "@/pages/settings-page"
+import ModulesPage from "@/pages/modules-page"
 
 export function App() {
   const [authenticated, setAuthenticated] = useState(() => isAuthenticated())
@@ -40,6 +41,7 @@ export function App() {
         <Route element={<AppsPage />} path="apps" />
         <Route element={<ReportsPage />} path="reports" />
         <Route element={<SettingsPage />} path="settings" />
+        <Route element={<ModulesPage />} path="settings/modules" />
         <Route element={<OIDCPage />} path="settings/oidc" />
       </Route>
       <Route

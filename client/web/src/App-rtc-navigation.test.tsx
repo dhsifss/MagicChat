@@ -9,6 +9,8 @@ import userEvent from "@testing-library/user-event"
 import { afterEach, expect, it, vi } from "vitest"
 import { Link, MemoryRouter, Outlet } from "react-router"
 import { App } from "./App"
+import { AppInfoContext } from "@/lib/app-info-context"
+import { defaultAppInfo } from "@/lib/app-info"
 import { RTCButtons } from "./features/rtc/rtc-provider"
 import type { RTCSession } from "../../shared/rtc"
 
@@ -41,7 +43,7 @@ vi.mock("@/lib/realtime-context", () => ({
   useRealtime: () => ({ subscribeRealtimeEvent: () => () => {} }),
 }))
 vi.mock("@/components/app-info-provider", () => ({
-  AppInfoProvider: ({ children }: { children: React.ReactNode }) => children,
+  AppInfoProvider: ({ children }: { children: React.ReactNode }) => <AppInfoContext.Provider value={{ ...defaultAppInfo, documentsEnabled: true, setAuthenticated: () => {} }}>{children}</AppInfoContext.Provider>,
 }))
 vi.mock("@/components/client-data-provider", () => ({
   ClientDataProvider: ({ children }: { children: React.ReactNode }) => children,
@@ -95,6 +97,7 @@ vi.mock("@/pages/documents-page", () => ({
     <>
       <h1>文档主页</h1>
       <Link to="/documents/document/doc-a">打开文档</Link>
+      <Link to="/tasks/project-a/task-a">打开任务</Link>
     </>
   ),
 }))
@@ -151,7 +154,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it("keeps a connected RTC runtime across chat, document list, document content and tasks", async () => {
+it("keeps a connected RTC runtime across chat, standalone document entry, legacy links and tasks", async () => {
   // Give the real RTCWindowHost an independent document with a usable Window.
   popupFrame = document.createElement("iframe")
   document.body.append(popupFrame)
@@ -258,7 +261,7 @@ it("keeps a connected RTC runtime across chat, document list, document content a
   const before = media.disconnect.mock.calls.length
   for (const [link, heading] of [
     ["文档", "文档主页"],
-    ["打开文档", "文档内容"],
+    ["打开文档", "文档主页"],
     ["打开任务", "任务内容"],
     ["回到聊天", "聊天页"],
   ]) {

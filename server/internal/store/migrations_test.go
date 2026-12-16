@@ -82,6 +82,8 @@ func TestMigrationDirectoryContainsExpectedMigrations(t *testing.T) {
 		"00067_extend_rtc_invitations.sql",
 		"00068_oidc_provider.sql",
 		"00069_oidc_settings.sql",
+		"00070_document_module_settings.sql",
+		"00071_oidc_parent_batch_index.sql",
 	}
 	if len(matches) != len(want) {
 		t.Fatalf("migration file count = %d, want %d: %v", len(matches), len(want), matches)

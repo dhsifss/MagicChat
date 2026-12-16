@@ -1,124 +1,82 @@
 import { useEffect, useState } from "react"
-import { useLocation, useSearchParams } from "react-router"
-import { ProjectDocumentsTab } from "@/components/projects/project-documents-tab"
+import { Link, useParams } from "react-router"
 import { ClientDocumentTitle } from "@/components/client-document-title"
-import { useClientData } from "@/lib/client-data-context"
 import { Button } from "@/components/ui/button"
-import { OfficeImportButton } from "@/components/documents/office-import-button"
 import {
-  getClientProject,
-  type ClientProjectSummary,
-} from "@/lib/project-data-api"
+  parseStandaloneDocuments,
+  standaloneDocumentURL,
+} from "../../../shared/standalone-documents"
 
 export function DocumentsPage() {
-  const {
-    personalProject,
-    projects,
-    projectsNextCursor,
-    projectsLoadingMore,
-    loadMoreProjects,
-  } = useClientData()
-  const [params, setParams] = useSearchParams()
-  const location = useLocation()
-  const requestedId = params.get("project_id") ?? ""
-  const listedOptions = [
-    ...(personalProject ? [personalProject] : []),
-    ...projects,
-  ]
-  const listedProject = listedOptions.find(
-    (project) => project.id === requestedId
-  )
-  const [resolution, setResolution] = useState<{
-    key: string
-    project?: ClientProjectSummary
-    error?: string
-  }>()
-  const [retry, setRetry] = useState(0)
-  const requestKey = JSON.stringify([location.key, requestedId, retry])
-
+  const { integrationId, resourceId } = useParams()
+  const [error, setError] = useState("")
+  const [attempt, setAttempt] = useState(0)
+  const [url, setURL] = useState("")
   useEffect(() => {
-    if (!requestedId || listedProject) return
-    let cancelled = false
-    void getClientProject(requestedId).then(
-      (project) => {
-        if (!cancelled) setResolution({ key: requestKey, project })
-      },
-      (error: unknown) => {
-        if (!cancelled) {
-          setResolution({
-            key: requestKey,
-            error: error instanceof Error ? error.message : "加载项目失败",
-          })
+    const controller = new AbortController()
+    setError("")
+    setURL("")
+    void fetch("/api/client/documents/workspace", {
+      credentials: "include",
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        const payload = await response.json()
+        if (!response.ok || !payload.success)
+          throw new Error(payload.error?.message ?? "加载文档服务失败")
+        const workspace = parseStandaloneDocuments(payload.data)
+        const destination = standaloneDocumentURL(workspace, {
+          integrationId,
+          resourceId,
+        })
+        if (controller.signal.aborted) return
+        setURL(destination)
+        // Native hosts keep the provider in their isolated document view. Browsers
+        // open a separate workspace so active MagicChat calls remain connected.
+        const host = window as Window & {
+          documentHost?: unknown
+          ReactNativeWebView?: unknown
         }
-      }
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [requestedId, listedProject, requestKey])
-
-  const resolved = resolution?.key === requestKey ? resolution : undefined
-  const project = requestedId
-    ? (listedProject ?? resolved?.project)
-    : listedOptions[0]
-  const projectId = project?.id
-  const options =
-    project && !listedOptions.some((option) => option.id === project.id)
-      ? [...listedOptions, project]
-      : listedOptions
-  const error = !project && requestedId ? resolved?.error : undefined
+        if (host.documentHost || host.ReactNativeWebView)
+          window.location.replace(destination)
+        else window.open(destination, "_blank", "noopener,noreferrer")
+      })
+      .catch((reason) => {
+        if (!controller.signal.aborted)
+          setError(reason instanceof Error ? reason.message : "打开文档失败")
+      })
+    return () => controller.abort()
+  }, [attempt, integrationId, resourceId])
   return (
-    <main className="flex h-svh min-w-0 flex-col overflow-hidden bg-background p-3 sm:p-5">
+    <main className="flex h-svh min-w-0 flex-col items-center justify-center gap-3 bg-background p-5">
       <ClientDocumentTitle title="文档" disableMessageAlert />
-      <header className="mb-4 flex flex-wrap items-center gap-3">
-        <h1 className="text-lg font-semibold">文档</h1>
-        <select
-          aria-label="选择文档项目"
-          className="max-w-64 min-w-0 rounded-md border bg-background px-3 py-2 text-sm"
-          value={requestedId || projectId || ""}
-          onChange={(event) => {
-            setParams({ project_id: event.target.value })
-          }}
-        >
-          {!project && (
-            <option value={requestedId} disabled>
-              {error ? "项目加载失败" : "正在加载项目…"}
-            </option>
-          )}
-          {options.map((project) => (
-            <option key={project.id} value={project.id}>
-              {project.isPersonal ? "我的文档" : project.name}
-            </option>
-          ))}
-        </select>
-        {projectsNextCursor && (
+      {error ? (
+        <>
+          <p role="alert">{error}</p>
           <Button
-            variant="outline"
-            disabled={projectsLoadingMore}
-            onClick={() => void loadMoreProjects()}
+            onClick={() => {
+              setError("")
+              setAttempt((value) => value + 1)
+            }}
           >
-            加载更多项目
+            重试
           </Button>
-        )}
-        {projectId && <OfficeImportButton projectId={projectId} />}
-      </header>
-      <div className="min-h-0 flex-1 overflow-auto">
-        {projectId ? (
-          <ProjectDocumentsTab key={projectId} projectId={projectId} />
-        ) : error ? (
-          <div role="alert">
-            <p>{error}</p>
-            <Button
-              variant="outline"
-              onClick={() => setRetry((value) => value + 1)}
-            >
-              重试
-            </Button>
-          </div>
-        ) : (
-          <p role="status">正在加载项目…</p>
-        )}
-      </div>
+        </>
+      ) : (
+        <>
+          <p role="status">
+            {url ? "文档由 MagicDoc 管理" : "正在打开 MagicDoc…"}
+          </p>
+          {url && (
+            <a href={url} target="_blank" rel="noopener noreferrer">
+              打开文档工作台
+            </a>
+          )}
+        </>
+      )}
+      <Link to="/chat" className="text-sm text-muted-foreground">
+        返回聊天
+      </Link>
     </main>
   )
 }

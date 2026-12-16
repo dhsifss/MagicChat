@@ -1,8 +1,8 @@
 import type { IncomingHttpHeaders } from "node:http"
 import type { ProxyOptions } from "vite"
 
-// Only the local Vite page may have its provenance translated to the backend
-// admin origin. Untrusted origins retain their headers and fail server checks.
+// Only the Vite page on loopback or the configured admin hostname may have its
+// provenance translated. Untrusted origins retain their headers and fail checks.
 export function oidcProxyHeaders(
   headers: IncomingHttpHeaders,
   adminOrigin: string
@@ -12,10 +12,14 @@ export function oidcProxyHeaders(
   const origin = headers.origin
   const referer = headers.referer
   try {
+    const target = new URL(adminOrigin)
+    if (target.protocol !== "https:" || target.origin !== adminOrigin) return
     const source = new URL(origin ?? referer ?? "")
     if (
       source.protocol !== "http:" ||
-      !["localhost", "127.0.0.1", "[::1]"].includes(source.hostname) ||
+      !["localhost", "127.0.0.1", "[::1]", target.hostname].includes(
+        source.hostname
+      ) ||
       source.port !== "20060" ||
       source.host !== headers.host ||
       source.username ||
@@ -24,8 +28,6 @@ export function oidcProxyHeaders(
     )
       return
     if (referer && new URL(referer).origin !== source.origin) return
-    const target = new URL(adminOrigin)
-    if (target.protocol !== "https:" || target.origin !== adminOrigin) return
     return { origin: target.origin, referer: `${target.origin}/` }
   } catch {
     return

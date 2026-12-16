@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"app/internal/config"
@@ -29,10 +31,11 @@ import (
 const Audience = "magicchat-integrations"
 
 type Service struct {
-	Storage *Storage
-	OAuth   fosite.OAuth2Provider
-	Config  *config.OIDCConfig
-	secret  []byte
+	Storage       *Storage
+	OAuth         fosite.OAuth2Provider
+	Config        *config.OIDCConfig
+	secret        []byte
+	renewalLimits sync.Map
 }
 
 func newProvider(db *gorm.DB, cfg *config.OIDCConfig) (*Service, error) {
@@ -42,6 +45,22 @@ func newProvider(db *gorm.DB, cfg *config.OIDCConfig) (*Service, error) {
 	secret, _ := hex.DecodeString(cfg.TokenSecret)
 	s := &Service{Storage: &Storage{DB: db, Config: cfg}, Config: cfg, secret: secret}
 	fc := &fosite.Config{GlobalSecret: secret, IDTokenIssuer: cfg.Issuer, TokenURL: cfg.Issuer + "/oidc/token", AccessTokenLifespan: 5 * time.Minute, AuthorizeCodeLifespan: time.Minute, IDTokenLifespan: 5 * time.Minute, RefreshTokenLifespan: 24 * time.Hour, RefreshTokenScopes: []string{}, EnforcePKCE: true, ScopeStrategy: fosite.ExactScopeStrategy, SendDebugMessagesToClients: false}
+	// Operators may register HTTP callbacks. Fosite must allow their exact URLs
+	// when issuing codes; Authorize also checks the requesting client's own list.
+	fc.RedirectSecureChecker = func(_ context.Context, target *url.URL) bool {
+		if target == nil {
+			return false
+		}
+		for _, client := range cfg.Clients {
+			for _, raw := range client.RedirectURIs {
+				registered, err := url.Parse(raw)
+				if err == nil && registered.String() == target.String() {
+					return true
+				}
+			}
+		}
+		return false
+	}
 	signer := newSigningKeyRing(cfg)
 	s.OAuth = compose.Compose(fc, s.Storage, &compose.CommonStrategy{CoreStrategy: compose.NewOAuth2HMACStrategy(fc), OpenIDConnectTokenStrategy: &openid.DefaultStrategy{Signer: signer, Config: fc}, Signer: signer}, compose.OAuth2AuthorizeExplicitFactory, compose.OAuth2ClientCredentialsGrantFactory, compose.OAuth2RefreshTokenGrantFactory, compose.OpenIDConnectExplicitFactory, compose.OpenIDConnectRefreshFactory, compose.OAuth2TokenIntrospectionFactory, compose.OAuth2TokenRevocationFactory, compose.OAuth2PKCEFactory)
 	return s, nil
@@ -75,7 +94,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func fail(w http.ResponseWriter, status int, code string) {
-	writeJSON(w, status, map[string]string{"error": code})
+	payload := map[string]string{"error": code}
+	if id := w.Header().Get("X-Request-ID"); id != "" {
+		payload["code"] = code
+		payload["request_id"] = id
+	}
+	writeJSON(w, status, payload)
 }
 func (s *Service) Discovery(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
@@ -249,6 +273,10 @@ func (s *Service) Revoke(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) Authenticate(ctx context.Context, token string, scope string, user bool) (fosite.AccessRequester, error) {
 	use, req, e := s.OAuth.IntrospectToken(ctx, token, fosite.AccessToken, newSession(), scope)
+	var storageErr *providerStorageError
+	if errors.As(e, &storageErr) {
+		return nil, storageErr
+	}
 	if e != nil || use != fosite.AccessToken || req == nil || !req.GetGrantedAudience().Has(Audience) {
 		return nil, fosite.ErrRequestUnauthorized
 	}

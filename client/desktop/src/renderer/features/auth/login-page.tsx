@@ -209,32 +209,33 @@ export function LoginPage({
     return (
       <>
         <DesktopRTC targetId={connection?.targetId ?? ""} userId={connection?.user?.id ?? ""}>
-        <ChatPage
-          targetId={connection?.targetId ?? ""}
-          serverUrl={connection?.server.url ?? ""}
-          userId={connection?.user?.id ?? ""}
-          userName={connection?.user?.nickname?.trim() || connection?.user?.name || "我"}
-          onUserUpdated={acceptUser}
-          userEmail={connection?.user?.email ?? ""}
-          organizationName={connection?.info.organizationName ?? "通讯录"}
-          resolvedTheme={resolvedTheme}
-          theme={theme}
-          catalog={catalog}
-          isPreview={isPreview}
-          onThemeChange={onThemeChange}
-          onSignOut={handleSignOut}
-          onRequestQuit={() => setQuitOpen(true)}
-          onCatalogChange={acceptCatalog}
-          onRefresh={() => {
-            setRefreshingAll(true)
-            setScreen("signing-in")
-          }}
-          notificationTarget={
-            notificationTarget?.targetId === connection?.targetId ? notificationTarget : null
-          }
-          onNotificationHandled={() => setNotificationTarget(null)}
-        />
-        {traySettingsDialog}
+          <ChatPage
+            documentsEnabled={connection?.info.documentsEnabled === true}
+            targetId={connection?.targetId ?? ""}
+            serverUrl={connection?.server.url ?? ""}
+            userId={connection?.user?.id ?? ""}
+            userName={connection?.user?.nickname?.trim() || connection?.user?.name || "我"}
+            onUserUpdated={acceptUser}
+            userEmail={connection?.user?.email ?? ""}
+            organizationName={connection?.info.organizationName ?? "通讯录"}
+            resolvedTheme={resolvedTheme}
+            theme={theme}
+            catalog={catalog}
+            isPreview={isPreview}
+            onThemeChange={onThemeChange}
+            onSignOut={handleSignOut}
+            onRequestQuit={() => setQuitOpen(true)}
+            onCatalogChange={acceptCatalog}
+            onRefresh={() => {
+              setRefreshingAll(true)
+              setScreen("signing-in")
+            }}
+            notificationTarget={
+              notificationTarget?.targetId === connection?.targetId ? notificationTarget : null
+            }
+            onNotificationHandled={() => setNotificationTarget(null)}
+          />
+          {traySettingsDialog}
         </DesktopRTC>
         {quitConfirmDialog}
       </>

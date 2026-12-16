@@ -17,6 +17,7 @@ export default defineConfig(({ mode }) => {
       host: "0.0.0.0",
       port: 20060,
       strictPort: true,
+      allowedHosts: [new URL(adminOrigin).hostname],
       proxy: {
         "/api": {
           changeOrigin: true,
