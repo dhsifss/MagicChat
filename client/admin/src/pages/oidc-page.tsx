@@ -503,24 +503,6 @@ export default function OIDCPage() {
                 selected={editor.client.scopes}
                 onToggle={(value) => toggleScope("scopes", value)}
               />
-              <EditField
-                label="通知应用 ID（可选）"
-                id="oidc-notification-app"
-                value={editor.client.notification_app_id ?? ""}
-                onChange={(v) => field("notification_app_id", v)}
-              />
-              <p className="text-xs text-muted-foreground">
-                文档通知以此应用发送并记录操作者；群聊需先添加此应用。此配置不授予文档访问权限。
-              </p>
-              <EditField
-                label="文档通知权限校验地址（可选）"
-                id="oidc-document-access-check"
-                value={editor.client.document_access_check_uri ?? ""}
-                onChange={(v) => field("document_access_check_uri", v)}
-              />
-              <p className="text-xs text-muted-foreground">
-                填写文档服务提供的权限校验接口，可使用独立的内网服务地址。未配置时无法发送文档通知。
-              </p>
               <ScopeFields
                 title="服务访问范围"
                 options={serviceScopeOptions}

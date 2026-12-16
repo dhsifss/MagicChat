@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"app/internal/config"
+
 	"github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite/token/jwt"
 )

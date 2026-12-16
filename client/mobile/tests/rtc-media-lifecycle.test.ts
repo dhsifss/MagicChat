@@ -1,6 +1,6 @@
-import { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions } from "../../shared/rtc-subscriptions.ts"
+import { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions } from "@chaitin/magicmeet/rtc-subscriptions"
 import assert from "node:assert/strict"
-import { RTCAudioPlayback } from "../../shared/rtc-audio-playback.ts"
+import { RTCAudioPlayback } from "@chaitin/magicmeet/rtc-audio-playback"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
@@ -10,7 +10,7 @@ import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
-} from "../../shared/rtc-media-recovery.ts"
+} from "@chaitin/magicmeet/rtc-media-recovery"
 
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve()
@@ -94,11 +94,14 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
     crypto: { getRandomValues() {} },
     document: { body: { append(element: any) { audioElements.push(element) } } },
     require: (name: string) => {
-      if (name.endsWith("shared/rtc-audio-playback")) return { RTCAudioPlayback }
-      if (name.endsWith("shared/rtc-subscriptions"))
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
+      if (name.endsWith("magicmeet/rtc-audio-playback")) return { RTCAudioPlayback }
+      if (name.endsWith("magicmeet/rtc-subscriptions"))
         return { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions }
       if (name === "@/domain/audio/audio-focus") return { audioFocus: focus }
-      if (name.endsWith("shared/rtc-media-recovery"))
+      if (name.endsWith("magicmeet/rtc-media-recovery"))
         return { rtcMediaFailure, rtcSDKConnectOptions, rtcSDKReconnectPolicy }
       if (name === "expo-modules-core")
         return { requireOptionalNativeModule: () => nativeSystem }

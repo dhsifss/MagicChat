@@ -1,21 +1,17 @@
 package oidc
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 
 	"app/internal/application/account"
 	"app/internal/application/oidcprovider"
+
 	"github.com/labstack/echo/v4"
 )
 
@@ -119,6 +115,7 @@ func register(router *echo.Echo, accounts account.SessionAuthenticator, run exec
 		router.Add(method, "/oidc/userinfo", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.Userinfo }))
 		router.Add(method, "/oidc/logout", withSession(func(s *oidcprovider.Service) func(http.ResponseWriter, *http.Request, string) { return s.Logout }))
 	}
+	router.POST("/oidc/native-code", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.Atomic(s.NativeCode) }))
 	router.POST("/oidc/native-session", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.Atomic(s.NativeSession) }))
 	router.POST("/api/client/auth/oidc-bootstrap", func(c echo.Context) error {
 		r := c.Request()
@@ -145,65 +142,22 @@ func register(router *echo.Echo, accounts account.SessionAuthenticator, run exec
 	router.GET("/integrations/v1/users", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.DirectoryUsers }))
 	router.GET("/integrations/v1/groups", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.DirectoryGroups }))
 	router.GET("/integrations/v1/projects", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.DirectoryProjects }))
+	router.POST("/integrations/v1/relationships/check", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.RelationshipsCheck }))
 	router.POST("/integrations/v1/memberships/check", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.MembershipsCheck }))
 	router.POST("/integrations/v1/project-relationships/check", plain(func(s *oidcprovider.Service) http.HandlerFunc { return s.ProjectRelationshipsCheck }))
-	router.POST("/integrations/v1/document-notifications", func(c echo.Context) error {
-		raw, err := io.ReadAll(http.MaxBytesReader(c.Response(), c.Request().Body, 32<<10))
-		if err != nil {
-			return providerError(c, 400, "invalid_request")
-		}
-		// First commit only authentication/quota and the normalized operation
-		// reservation. Capture the reverse request instead of doing network IO
-		// while a provider transaction owns a database connection.
-		preflight := httptest.NewRecorder()
-		firstRequest := c.Request().Clone(c.Request().Context())
-		firstRequest.Body = io.NopCloser(bytes.NewReader(raw))
-		var verifier *oidcprovider.Service
-		var requested *oidcprovider.DocumentAccessRequest
-		preflightDeps := integrations
-		preflightDeps.VerifyDocument = nil
-		preflightDeps.PrepareDocumentCheck = func(input oidcprovider.DocumentAccessRequest) {
-			requested = &input
-		}
-		if err := run(router.NewContext(firstRequest, preflight), func(s *oidcprovider.Service, inner echo.Context) error {
-			verifier = s
-			s.DocumentNotifications(inner.Response(), inner.Request(), preflightDeps)
-			return nil
-		}); err != nil {
-			return err
-		}
-		if requested == nil || preflight.Code != http.StatusAccepted {
-			return writeCommittedResponse(c, preflight, nil)
-		}
-		checkStarted := time.Now().UTC()
-		ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
-		access, checkErr := verifier.VerifyNotificationDocument(ctx, *requested, integrations)
-		cancel()
-		if access.ValidUntil.After(checkStarted.Add(5 * time.Second)) {
-			access.ValidUntil = checkStarted.Add(5 * time.Second)
-		}
-		encoded, _ := json.Marshal(requested)
-		deliveryDeps := integrations
-		deliveryDeps.PrepareDocumentCheck = nil
-		deliveryDeps.VerifyDocument = nil
-		deliveryDeps.CheckDocument = func(_ context.Context, input oidcprovider.DocumentAccessRequest) (oidcprovider.DocumentAccessResult, error) {
-			actual, _ := json.Marshal(input)
-			if !bytes.Equal(encoded, actual) {
-				return oidcprovider.DocumentAccessResult{}, fmt.Errorf("document check binding changed")
-			}
-			return access, checkErr
-		}
-		continuation := oidcprovider.ContinueDocumentNotificationRequest(c.Request(), preflight.Header().Get("X-Request-ID"))
-		continuation.Body = io.NopCloser(bytes.NewReader(raw))
-		c.SetRequest(continuation)
-		var afterCommit func()
+	notificationHandler := func(c echo.Context) error {
+		var publish func()
 		return run(c, func(s *oidcprovider.Service, c echo.Context) error {
-			afterCommit = s.DocumentNotifications(c.Response(), c.Request(), deliveryDeps)
+			publish = s.Notifications(c.Response(), c.Request(), integrations)
 			return nil
 		}, func() {
-			if afterCommit != nil {
-				afterCommit()
+			if publish != nil {
+				publish()
 			}
 		})
-	})
+	}
+	router.POST("/integrations/v1/conversations/direct", plain(func(s *oidcprovider.Service) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { s.OpenDirect(w, r, integrations) }
+	}))
+	router.POST("/integrations/v1/notifications", notificationHandler)
 }

@@ -1,8 +1,6 @@
 import { adminFetch } from "@/lib/auth"
 
 export type OIDCClient = {
-  notification_app_id?: string
-  document_access_check_uri?: string
   client_id: string
   name: string
   disabled: boolean
@@ -115,9 +113,12 @@ export const userScopeOptions = [
   ["directory.users.read", "用户目录"],
   ["directory.groups.read", "群组目录"],
   ["messages.documents.send", "文档通知"],
+["messages.notifications.send", "发送通知消息"],
 ] as const
 export const serviceScopeOptions = [
   ["identity.sessions.check", "登录状态检查"],
   ["directory.memberships.check", "成员关系检查"],
+["directory.relationships.check", "聊天关系事实检查"],
+["notifications.events.send", "投递服务通知事件"],
   ["directory.projects.check", "项目关系检查"],
 ] as const

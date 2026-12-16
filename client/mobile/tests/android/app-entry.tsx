@@ -22,6 +22,20 @@ const observe = (data: Record<string, unknown>) => fetch(base + "/__rtc-mobile/o
 // Observe actual SDK connections and RTP stats. No business or media operation
 // is synthesized, and no samples or media credentials leave the SDK.
 const intervals = new WeakMap<Room, ReturnType<typeof setInterval>>()
+const connect = Room.prototype.connect
+Room.prototype.connect = async function (url, token, options) {
+  let origin = "invalid"
+  try { origin = new URL(url).origin } catch {}
+  void observe({ event: "connect-attempt", origin })
+  try { return await connect.call(this, url, token, options) }
+  catch (error) {
+    const failure = error as Error & { code?: number; reason?: number }
+    // Replace the credential even in SDK messages which include their URL.
+    const message = String(failure.message).split(token).join("[redacted]").slice(0, 400)
+    void observe({ event: "connect-error", name: failure.name, code: failure.code, reason: failure.reason, message })
+    throw error
+  }
+}
 const emit = Room.prototype.emit as (...args: any[]) => boolean
 Room.prototype.emit = function (event: any, ...args: any[]) {
   const result = emit.call(this, event, ...args)

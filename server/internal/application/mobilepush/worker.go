@@ -66,7 +66,14 @@ func (s *Service) RunWorker(ctx context.Context) {
 func (s *Service) runRTCWorker(ctx context.Context) {
 	ticker := time.NewTicker(workerPollInterval)
 	defer ticker.Stop()
+	cleanupAt := time.Time{}
 	for ctx.Err() == nil {
+		if now := s.now().UTC(); !now.Before(cleanupAt) {
+			if err := s.cleanupRTCNotifications(ctx, 500); err != nil && ctx.Err() == nil {
+				slog.Error("retain RTC notification history", "error", err)
+			}
+			cleanupAt = now.Add(time.Minute)
+		}
 		processed, err := s.DispatchRTCBatch(ctx, workerBatchSize)
 		if err != nil && ctx.Err() == nil {
 			slog.Error("dispatch RTC notifications", "error", err)

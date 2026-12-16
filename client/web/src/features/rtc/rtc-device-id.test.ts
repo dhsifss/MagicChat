@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { rtcDeviceID, rtcRingDeviceID } from "../../../../shared/rtc-device-id"
+import { rtcDeviceID, rtcRingDeviceID } from "@chaitin/magicmeet/rtc-device-id"
 
 const first = "11111111-1111-4111-8111-111111111111"
 const second = "22222222-2222-4222-8222-222222222222"

@@ -26,19 +26,18 @@ func TestOIDCRegistrationValidation(t *testing.T) {
 		t.Fatal(e)
 	}
 	for name, change := range map[string]func(*OIDCConfig){
-		"invalid notification app": func(c *OIDCConfig) { c.Clients[0].NotificationAppID = "bad-id" },
-		"http issuer":              func(c *OIDCConfig) { c.Issuer = "http://chat.example" },
-		"issuer path":              func(c *OIDCConfig) { c.Issuer += "/path" },
-		"short secret":             func(c *OIDCConfig) { c.TokenSecret = "ab" },
-		"no private signer":        func(c *OIDCConfig) { c.SigningKeys[0] = c.SigningKeys[0].Public() },
-		"duplicate signer kid":     func(c *OIDCConfig) { c.SigningKeys = append(c.SigningKeys, c.SigningKeys[0].Public()) },
-		"plaintext client secret":  func(c *OIDCConfig) { c.Clients[0].ClientSecretHash = "plaintext-secret" },
-		"duplicate client":         func(c *OIDCConfig) { c.Clients = append(c.Clients, c.Clients[0]) },
-		"callback fragment":        func(c *OIDCConfig) { c.Clients[0].RedirectURIs[0] += "#fragment" },
-		"callback credentials":     func(c *OIDCConfig) { c.Clients[0].RedirectURIs[0] = "https://user:password@docs.example/callback" },
-		"invalid backchannel":      func(c *OIDCConfig) { c.Clients[0].BackchannelLogoutURI = "ftp://docs.example/logout" },
-		"offline delegation":       func(c *OIDCConfig) { c.Clients[0].Scopes = append(c.Clients[0].Scopes, "offline_access") },
-		"user machine scope":       func(c *OIDCConfig) { c.Clients[0].ServiceScopes = append(c.Clients[0].ServiceScopes, "profile") },
+		"http issuer":             func(c *OIDCConfig) { c.Issuer = "http://chat.example" },
+		"issuer path":             func(c *OIDCConfig) { c.Issuer += "/path" },
+		"short secret":            func(c *OIDCConfig) { c.TokenSecret = "ab" },
+		"no private signer":       func(c *OIDCConfig) { c.SigningKeys[0] = c.SigningKeys[0].Public() },
+		"duplicate signer kid":    func(c *OIDCConfig) { c.SigningKeys = append(c.SigningKeys, c.SigningKeys[0].Public()) },
+		"plaintext client secret": func(c *OIDCConfig) { c.Clients[0].ClientSecretHash = "plaintext-secret" },
+		"duplicate client":        func(c *OIDCConfig) { c.Clients = append(c.Clients, c.Clients[0]) },
+		"callback fragment":       func(c *OIDCConfig) { c.Clients[0].RedirectURIs[0] += "#fragment" },
+		"callback credentials":    func(c *OIDCConfig) { c.Clients[0].RedirectURIs[0] = "https://user:password@docs.example/callback" },
+		"invalid backchannel":     func(c *OIDCConfig) { c.Clients[0].BackchannelLogoutURI = "ftp://docs.example/logout" },
+		"offline delegation":      func(c *OIDCConfig) { c.Clients[0].Scopes = append(c.Clients[0].Scopes, "offline_access") },
+		"user machine scope":      func(c *OIDCConfig) { c.Clients[0].ServiceScopes = append(c.Clients[0].ServiceScopes, "profile") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			data, _ := json.Marshal(cfg)
@@ -107,23 +106,6 @@ func TestOIDCClientURLs(t *testing.T) {
 			if err := cfg.Validate(); err == nil {
 				t.Errorf("accepted invalid %s endpoint %q", field, raw)
 			}
-		}
-	}
-}
-
-func TestDocumentAccessCheckRequiresAnExactOperatorRegisteredEndpoint(t *testing.T) {
-	cfg := validOIDC(t)
-	cfg.Clients[0].RedirectURIs = []string{"http://docs.internal:8080/studio/auth/callback", "https://docs.example/callback"}
-	for _, raw := range []string{"http://docs.internal:8080/integrations/access-check", "https://docs.example/access-check", "http://private-backend.internal:9000/access-check"} {
-		cfg.Clients[0].DocumentAccessCheckURI = raw
-		if err := cfg.Validate(); err != nil {
-			t.Fatalf("valid reverse endpoint %q: %v", raw, err)
-		}
-	}
-	for _, raw := range []string{"//docs.example/access-check", "http://:9000/access-check", "https://user@docs.example/access-check", "https://docs.example/", "https://docs.example/access-check?token=secret", "https://docs.example/access-check#fragment", "ftp://docs.example/access-check"} {
-		cfg.Clients[0].DocumentAccessCheckURI = raw
-		if err := cfg.Validate(); err == nil {
-			t.Fatalf("unregistered reverse endpoint accepted: %q", raw)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"app/internal/store"
+
 	"gorm.io/gorm"
 )
 

@@ -15,8 +15,40 @@ afterEach(() => {
   cleanup()
   vi.resetAllMocks()
 })
+
+it("configures meetings without changing the document module", async () => {
+  const initial = {
+    document_service_url: "https://docs.test",
+    document_public_url: "",
+    meeting_public_url: "",
+  }
+  request
+    .mockResolvedValueOnce(initial)
+    .mockImplementation(async (value) => value)
+  render(<ModulesPage />)
+  const input = await screen.findByLabelText("会议服务地址")
+  await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false))
+  fireEvent.change(input, { target: { value: "https://meet.test" } })
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith({
+      ...initial,
+      meeting_public_url: "https://meet.test",
+    })
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull()
+  )
+  fireEvent.change(input, { target: { value: "" } })
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await waitFor(() => expect(request).toHaveBeenLastCalledWith(initial))
+})
 it("saves HTTP addresses and explicitly clears the module", async () => {
-  const initial = { document_service_url: "", document_public_url: "" }
+  const initial = {
+    document_service_url: "",
+    document_public_url: "",
+    meeting_public_url: "",
+  }
   request
     .mockResolvedValueOnce(initial)
     .mockImplementation(async (value) => value)
@@ -35,11 +67,11 @@ it("saves HTTP addresses and explicitly clears the module", async () => {
   )
   await waitFor(() =>
     expect(
-      (screen.getByRole("button", { name: "清空" }) as HTMLButtonElement)
+      (screen.getByRole("button", { name: "清空全部" }) as HTMLButtonElement)
         .disabled
     ).toBe(false)
   )
-  fireEvent.click(screen.getByRole("button", { name: "清空" }))
+  fireEvent.click(screen.getByRole("button", { name: "清空全部" }))
   fireEvent.click(screen.getByRole("button", { name: "保存" }))
   await waitFor(() => expect(request).toHaveBeenLastCalledWith(initial))
 })

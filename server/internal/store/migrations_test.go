@@ -84,6 +84,13 @@ func TestMigrationDirectoryContainsExpectedMigrations(t *testing.T) {
 		"00069_oidc_settings.sql",
 		"00070_document_module_settings.sql",
 		"00071_oidc_parent_batch_index.sql",
+		"00072_rtc_integration.sql",
+		"00073_rtc_integration_events.sql",
+		"00074_retire_local_rtc.sql",
+		"00075_retire_rtc_preferences.sql",
+		"00076_notification_self_threads.sql",
+		"00077_notification_delivery_metadata.sql",
+		"00078_meeting_module_settings.sql",
 	}
 	if len(matches) != len(want) {
 		t.Fatalf("migration file count = %d, want %d: %v", len(matches), len(want), matches)

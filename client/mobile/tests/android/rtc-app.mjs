@@ -67,7 +67,8 @@ function tapLabel(xml, label) {
   assert.ok(bounds)
   shell("input", "tap", String(Math.floor((Number(bounds[1]) + Number(bounds[3])) / 2)), String(Math.floor((Number(bounds[2]) + Number(bounds[4])) / 2)))
 }
-let installed = false, reversed = false
+let installed = false
+const reversedPorts = []
 try {
   if (process.env.RTC_ANDROID_APP_BUILD !== "false") {
     execFileSync(process.execPath, [path.join(path.dirname(require.resolve("typescript/package.json")), "bin/tsc"),
@@ -80,9 +81,15 @@ try {
     assert.equal(code, 0, "native application build failed")
   }
   const mappings = run("reverse", "--list")
-  if (!mappings.includes(`tcp:${port} tcp:${port}`)) {
-    assert.ok(!mappings.includes(`tcp:${port} `), "fixture reverse port is already owned")
-    run("reverse", `tcp:${port}`, `tcp:${port}`); reversed = true
+  const mediaPort = ready.media_url ? new URL(ready.media_url).port : ""
+  const ports = [...new Set([port, mediaPort, ...(process.env.RTC_ANDROID_REVERSE_PORTS ?? "").split(",")].filter(Boolean))]
+  for (const value of ports) {
+    assert.match(value, /^\d{1,5}$/, "only explicit TCP ports can be reversed")
+    assert.ok(Number(value) > 0 && Number(value) <= 65535)
+    if (!mappings.includes(`tcp:${value} tcp:${value}`)) {
+      assert.ok(!mappings.includes(`tcp:${value} `), "fixture reverse port is already owned")
+      run("reverse", `tcp:${value}`, `tcp:${value}`); reversedPorts.push(value)
+    }
   }
   run("install", "-t", path.join(root, "android/app/build/outputs/apk/rtcE2e/app-rtcE2e.apk"))
   installed = true
@@ -99,7 +106,7 @@ try {
   // The emulator's wall clock can lag the host by a fraction of a second.
   // Preserve the server deadline and wait for a valid remaining native TTL.
   await until(() => Number(payload.call_expires_at) <= Number(shell("date", "+%s").trim()) * 1000 + 29000,
-    "payload remaining TTL fits the native 30-second contract", 5000)
+    "payload remaining TTL fits the native 30-second contract", 15000)
   assert.ok(command("incoming", payload).includes("incoming-dispatched"), "native receiver authenticated the current build nonce")
   await until(() => command("probe").includes("incoming=true"), "production incoming notification")
   assert.notEqual(shell("pidof", packageID).trim(), originalPID, "native receiver runs after actual process death")
@@ -125,9 +132,14 @@ try {
   }, "business lease and SFU cleanup", 20000)
   await until(() => command("probe").includes("incoming=false,ongoing=false"), "native call notifications released")
   console.log(`PASS full native application: persisted login, process death, notification answer, authenticated route, production UI, bidirectional SDK RTP (native received ${inbound}, caller received ${status.receivedPackets}) and hangup cleanup`)
+} catch (error) {
+  // This fixture exposes only lifecycle states and packet counters, so a failed
+  // run leaves enough evidence to distinguish identity, transport and UI faults.
+  try { console.error("Native fixture outcomes: " + JSON.stringify(await api("/status"))) } catch {}
+  throw error
 } finally {
   if (installed) { try { shell("am", "force-stop", packageID) } catch {}; run("uninstall", packageID) }
-  if (reversed) { try { run("reverse", "--remove", `tcp:${port}`) } catch {} }
+  for (const value of reversedPorts) { try { run("reverse", "--remove", `tcp:${value}`) } catch {} }
   try { shell("rm", "-f", uiPath) } catch {}
   try { await api("/stop", {}) } catch {}
 }

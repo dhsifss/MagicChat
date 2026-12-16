@@ -1,5 +1,4 @@
 import { File } from "expo-file-system"
-import * as MediaLibrary from "expo-media-library"
 import { Platform } from "react-native"
 
 import type { ResolvedResource } from "@/core/resource-models"
@@ -21,6 +20,9 @@ export async function saveImageToMediaLibrary(resource: ResolvedResource) {
     throw new Error("缓存图片不存在，请重新下载")
   }
 
+  // This native module defines classes unavailable during Web SSR. Load it only
+  // after the platform and local-file checks, when saving on a native device.
+  const MediaLibrary = await import("expo-media-library")
   const currentPermission = await MediaLibrary.getPermissionsAsync(true)
   const permission = currentPermission.granted
     ? currentPermission

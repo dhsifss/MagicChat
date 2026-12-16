@@ -447,7 +447,7 @@ type DirectConversation struct {
 	Conversation   Conversation `gorm:"constraint:OnDelete:CASCADE;"`
 	UserLowID      string       `gorm:"type:uuid;not null;uniqueIndex:direct_conversations_user_pair_unique,priority:1"`
 	UserLow        User         `gorm:"foreignKey:UserLowID;constraint:OnDelete:RESTRICT;"`
-	UserHighID     string       `gorm:"type:uuid;not null;uniqueIndex:direct_conversations_user_pair_unique,priority:2;check:direct_conversations_user_order_check,user_low_id < user_high_id"`
+	UserHighID     string       `gorm:"type:uuid;not null;uniqueIndex:direct_conversations_user_pair_unique,priority:2;check:direct_conversations_user_order_check,user_low_id <= user_high_id"`
 	UserHigh       User         `gorm:"foreignKey:UserHighID;constraint:OnDelete:RESTRICT;"`
 	CreatedAt      time.Time    `gorm:"not null"`
 }
@@ -680,6 +680,7 @@ func (AppEventAck) TableName() string {
 }
 
 type AppSettings struct {
+	MeetingPublicURL             *string
 	DocumentServiceURL           *string
 	DocumentPublicURL            *string
 	ID                           int       `gorm:"primaryKey"`

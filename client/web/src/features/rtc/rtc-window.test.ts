@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest"
 import {
   RTCWindowHost,
   type RTCWindowMode,
-} from "../../../../shared/rtc-window"
+} from "@chaitin/magicmeet/rtc-window"
 
 const hosts: RTCWindowHost[] = []
 function makeChild() {

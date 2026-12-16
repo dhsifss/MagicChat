@@ -15,8 +15,12 @@ class LayoutMatrixPolicy(unittest.TestCase):
             folder = Path(tmp)
             snapshot = folder/'source-snapshot/client/shared'
             snapshot.mkdir(parents=True)
-            for name in ['rtc-browser-media.ts', 'rtc-subscriptions.ts']:
-                (snapshot/name).write_bytes((report.ROOT/'client/shared'/name).read_bytes())
+            # Historical report fixtures are self-contained; current hosts consume
+            # a versioned package and no longer ship a client/shared source tree.
+            capture = chr(10).join('"'+q+'": { width: 640, height: 360, frameRate: 15 }' for q in ['360p','720p'])
+            publish = 'maxFramerate: 15, maxFramerate: 15, maxFramerate: 5, width: 320, height: 180, frameRate: 5'
+            (snapshot/'rtc-browser-media.ts').write_text(capture)
+            (snapshot/'rtc-subscriptions.ts').write_text(publish)
             (folder/'manifest.json').write_text(json.dumps({'target_video_fps':15, 'thumbnail_video_fps':5, 'completed':True, 'results':[{'exit_code':0}]}))
             (folder/'browser').mkdir()
             (folder/'browser/layout-validation.json').write_text(json.dumps({'main':100,'matchingMain':matching,'thumbnail':100 if members>2 else 0,'matchingThumbnail':100 if members>2 else 0}))

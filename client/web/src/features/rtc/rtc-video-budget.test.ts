@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import { RemoteTrackPublication, Track, TrackEvent } from "livekit-client"
-import { rtcCameraPublishOptions } from "../../../../shared/rtc-subscriptions"
+import { rtcCameraPublishOptions } from "@chaitin/magicmeet/rtc-subscriptions"
 
 it("the installed SDK preserves the grid quality cap with adaptive stream on a large display", () => {
   const pub = new RemoteTrackPublication(

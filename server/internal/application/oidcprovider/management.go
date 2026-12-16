@@ -18,6 +18,7 @@ import (
 
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/go-jose/go-jose/v3"
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -268,8 +269,6 @@ func (m *Manager) SetEnabled(ctx context.Context, version int64, enabled bool) (
 func normalizeClient(c config.OIDCClient) config.OIDCClient {
 	c.ID = strings.TrimSpace(c.ID)
 	c.Name = strings.TrimSpace(c.Name)
-	c.NotificationAppID = strings.TrimSpace(c.NotificationAppID)
-	c.DocumentAccessCheckURI = strings.TrimSpace(c.DocumentAccessCheckURI)
 	if c.Name == "" {
 		c.Name = c.ID
 	}
@@ -291,12 +290,6 @@ func normalizeClient(c config.OIDCClient) config.OIDCClient {
 }
 func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OIDCClient, create bool) (ManagementState, error) {
 	input = normalizeClient(input)
-	if input.NotificationAppID != "" {
-		id, err := uuid.Parse(input.NotificationAppID)
-		if err != nil || id.String() != input.NotificationAppID {
-			return ManagementState{}, invalid("通知应用 ID 必须是 UUID")
-		}
-	}
 	if len(input.ID) > 120 || len(input.Name) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 {
 		return ManagementState{}, invalid("客户端标识或回调地址数量无效")
 	}
@@ -319,15 +312,6 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 			return ErrClientNotFound
 		}
 		input.SecretConfigured = false
-		if input.NotificationAppID != "" {
-			var count int64
-			if err := tx.Model(&store.App{}).Where("id = ? AND enabled = ?", input.NotificationAppID, true).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != 1 {
-				return invalid("通知应用不存在或未启用")
-			}
-		}
 		if index < 0 {
 			var err error
 			secret, input.ClientSecretHash, err = generateClientSecret()

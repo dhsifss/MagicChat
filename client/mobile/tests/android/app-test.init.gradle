@@ -28,7 +28,12 @@ gradle.projectsEvaluated {
   if (app == null) return
   app.tasks.named('createBundleRtcE2eJsAndAssets').configure {
     entryFile.set(new File(app.rootDir.parentFile, 'tests/android/app-entry.tsx'))
+    inputs.property('rtcFixtureURL', System.getenv('EXPO_PUBLIC_RTC_E2E_URL') ?: '')
+    inputs.property('rtcFixtureNonce', System.getenv('EXPO_PUBLIC_RTC_E2E_NONCE') ?: '')
   }
+  // Metro's transform cache also contains inlined EXPO_PUBLIC literals. A new
+  // isolated fixture must not reuse the previous server URL or build nonce.
+  app.extensions.getByName('react').extraPackagerArgs.add('--reset-cache')
   def certificate = System.getenv('RTC_MOBILE_TEST_CERT')
   if (!certificate) throw new GradleException('RTC_MOBILE_TEST_CERT required')
   app.tasks.register('copyRtcTestCertificate', Copy) {

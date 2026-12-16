@@ -1,5 +1,6 @@
-import { rtcMainVideo, rtcVideoSource } from "../../../../shared/rtc-subscriptions";
-import type { RTCSession } from "../../../../shared/rtc";
+import {participantID} from "@chaitin/magicmeet/participant"
+import { rtcMainVideo, rtcVideoSource } from "@chaitin/magicmeet/rtc-subscriptions";
+import type { RTCSession } from "@chaitin/magicmeet";
 import { XGUIButton } from "@/xgui";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
@@ -86,7 +87,7 @@ export function RTCMediaView({
                   {session?.members.find((m) =>
                     session.connections.some(
                       (c) =>
-                        c.identity === p.identity && c.user_id === m.user_id,
+                        c.identity === p.identity && participantID(c)===participantID(m),
                     ),
                   )?.name ||
                     p.name ||

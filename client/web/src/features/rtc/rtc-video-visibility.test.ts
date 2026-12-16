@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { observeRTCVideoVisibility } from "../../../../shared/rtc-video-visibility";
+import { observeRTCVideoVisibility } from "@chaitin/magicmeet/rtc-video-visibility";
 import { RemoteTrackPublication, Track, TrackEvent } from "livekit-client";
 
 it("uses the video owner's visibility and retains its subscription across pause/resume", () => {

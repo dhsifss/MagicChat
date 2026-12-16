@@ -1,4 +1,4 @@
-import { normalizeRTCReference } from "../../../../shared/rtc-record"
+import { normalizeRTCReference } from "@chaitin/magicmeet/rtc-record"
 import { ClientDataRequestError, normalizeVisibility } from "./core"
 import { normalizeChartMessageBody } from "./chart-message-normalizer"
 import type {

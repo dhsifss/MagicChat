@@ -17,6 +17,7 @@ import (
 
 	"app/internal/auth"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"

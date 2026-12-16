@@ -13,6 +13,7 @@ import (
 
 	"app/internal/auth"
 	"app/internal/store"
+
 	jwtv5 "github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/ory/fosite"

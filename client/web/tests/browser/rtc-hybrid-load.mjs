@@ -343,6 +343,13 @@ try {
     const speakers = new Set(audioEvents.filter(event => event.event === "speakers").flatMap(event => event.speakers ?? []))
     assert.equal(speakers.size, members-1, "not every remote publisher was discovered as an active speaker")
     const audible = new Set(samples.flatMap(sample => (sample.audioSubscriptions ?? []).filter(pub => pub.speaking && pub.desired && pub.subscribed).map(pub => pub.identity)))
+    // A subscription can complete just before a speaker stops, between the
+    // 1 Hz getStats samples. Record that real overlap at SDK events too.
+    // Only count overlaps in this steady window, never earlier warmup events.
+    for (const event of audioEvents) {
+      if (event.utc >= samples[0].utc && event.utc <= samples.at(-1).utc)
+        for (const identity of event.subscribedSpeakers ?? []) audible.add(identity)
+    }
     assert.equal(audible.size, members-1, "not every remote speaker gained an audio subscription")
     for (const bot of after.bots) {
       const old = before.bots.find(row => row.bot === bot.bot)

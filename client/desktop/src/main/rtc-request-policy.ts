@@ -24,12 +24,13 @@ function isMeetingPagePath(path: string) {
 }
 const routes = {
   GET: new RegExp(
-    `^/rtc/(?:capabilities|preferences|sessions/active(?:\\?offset=\\d+)?|sessions/${uuid})$`,
+    `^/rtc/(?:launch|capabilities|preferences|sessions/active(?:\\?offset=\\d+)?|sessions/${uuid}(?:/share-link)?)$`,
   ),
   POST: new RegExp(
-    `^(?:/rtc/sessions|${session}/(?:join|takeover|leave|end|invitations|participants/${uuid}/request-microphone|microphone-request/respond)|/rtc/invitations/${uuid}/(?:accept|reject))$`,
+    `^(?:/rtc/sessions|${session}/(?:join|takeover|leave|end|invitations|share-link|participants/${uuid}/request-microphone|microphone-request/respond)|/rtc/invitations/${uuid}/(?:accept|reject))$`,
   ),
-  PATCH: new RegExp(`^(?:/rtc/preferences|${session}(?:/participants/${uuid})?)$`),
+  PATCH: new RegExp(`^(?:/rtc/preferences|${session}(?:/participants/${uuid}|/share-link)?)$`),
+  DELETE: new RegExp(`^${session}/share-link$`),
 }
 
 /** Renderer requests stay within the RTC API of the authenticated target. */

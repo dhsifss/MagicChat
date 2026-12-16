@@ -1,4 +1,4 @@
-import { normalizeRTCReference } from "../../../../shared/rtc-record.ts"
+import { normalizeRTCReference } from "@chaitin/magicmeet/rtc-record"
 import type {
   DesktopMessage,
   DesktopMessageBody,

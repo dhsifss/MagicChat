@@ -1,8 +1,10 @@
 package httpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,7 +35,7 @@ import (
 	"app/internal/application/oidcprovider"
 	projectapp "app/internal/application/project"
 	reportapp "app/internal/application/report"
-	"app/internal/application/rtc"
+	"app/internal/application/rtcintegration"
 	searchapp "app/internal/application/search"
 	settingsapp "app/internal/application/settings"
 	taskapp "app/internal/application/task"
@@ -42,9 +44,9 @@ import (
 	"app/internal/config"
 	externalauthinfra "app/internal/infrastructure/externalauth"
 	"app/internal/infrastructure/filestorage"
-	livekitinfra "app/internal/infrastructure/livekit"
 	mailinfra "app/internal/infrastructure/mail"
 	searchinfra "app/internal/infrastructure/search"
+	contracts "app/internal/meetingprotocol"
 	"app/internal/realtime"
 	"app/internal/store"
 
@@ -54,7 +56,6 @@ import (
 )
 
 type Server struct {
-	rtc                 *rtc.Service
 	db                  *gorm.DB
 	cfg                 config.Config
 	accounts            *account.Service
@@ -172,7 +173,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	})
 	server.adminApps = adminapi.NewAppAPI(server.apps)
 	server.clientApps = clientapi.NewAppAPI(server.apps)
-	server.settings = settingsapp.NewService(settingsapp.Dependencies{DB: db, Notifications: server, DocumentDefaults: cfg.MagicDoc})
+	server.settings = settingsapp.NewService(settingsapp.Dependencies{DB: db, Notifications: server, DocumentDefaults: cfg.MagicDoc, MeetingDefaults: config.MagicMeetConfig{PublicURL: cfg.MagicMeet.PublicURL, Enabled: cfg.RTC.Enabled}})
 	server.adminSettings = adminapi.NewSettingsAPI(server.settings)
 	server.adminPasswordLogin = adminapi.NewPasswordLoginSettingsAPI(server.settings)
 	server.accounts = account.NewService(account.Dependencies{
@@ -229,13 +230,6 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 		DB: db, Projects: server.projects,
 	})
 	directMessaging := directmessagepolicy.New(server.settings)
-	if cfg.RTC.APISecret != "" {
-		var err error
-		server.rtc, err = rtc.New(db, cfg.RTC, livekitinfra.New(cfg.RTC), directMessaging)
-		if err != nil {
-			panic(err)
-		}
-	}
 	server.conversations = conversationapp.NewService(conversationapp.Dependencies{
 		AppEvents:       server,
 		AppEventLocker:  &server.appEventMu,
@@ -319,7 +313,8 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	}
 	var mobilePushErr error
 	server.mobilePush, mobilePushErr = mobilepushapp.NewService(mobilepushapp.Dependencies{
-		DB: db, Cipher: pushCipher, Gateway: pushGateway, Enabled: cfg.Push.Enabled, RTCEnabled: server.rtc != nil, RTCMaxDeliveries: cfg.RTC.MaxNotificationDeliveries,
+		// Drain trusted notification intents even when the client entry is hidden.
+		DB: db, Cipher: pushCipher, Gateway: pushGateway, Enabled: cfg.Push.Enabled, RTCEnabled: true, RTCMaxDeliveries: cfg.RTC.MaxNotificationDeliveries,
 	})
 	if mobilePushErr != nil {
 		panic(mobilePushErr)
@@ -337,20 +332,51 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	router.HidePort = true
 	oidcManager := oidcprovider.NewManager(db, cfg.Server.ClientOrigin())
 	oidcapi.RegisterManaged(router, oidcManager, server.accounts, oidcprovider.IntegrationDependencies{
+		OpenDirect: func(ctx context.Context, tx *gorm.DB, actor, target string) (string, error) {
+			service := conversationapp.NewService(conversationapp.Dependencies{DB: tx, DirectMessaging: directMessaging})
+			opened, err := service.CreateDirect(ctx, conversationapp.CreateDirectCommand{Actor: conversationapp.Actor{ID: actor}, UserID: target})
+			if err != nil {
+				switch conversationapp.ErrorCodeOf(err) {
+				case conversationapp.CodeInvalidRequest, conversationapp.CodeForbidden, conversationapp.CodeDirectMessageUnavailable, conversationapp.CodeDirectFriendshipRequired:
+					return "", &messageapp.Error{Code: messageapp.CodeForbidden, Message: "目标用户不可用", Cause: err}
+				}
+			}
+			return opened.Conversation.ID, err
+		},
+		ReceiveEvent: func(ctx context.Context, tx *gorm.DB, client string, raw json.RawMessage) error {
+			var event contracts.Event
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&event); err != nil {
+				return err
+			}
+			if event.IntegrationID != client {
+				return errors.New("event client mismatch")
+			}
+			receiver := rtcintegration.EventReceiver{DB: tx, IntegrationID: client, WriteMessage: server.messages.CreateIntegrationNotification}
+			err := receiver.Receive(ctx, event)
+			if err != nil {
+				server.db.Logger.Warn(ctx, "notification event receive: %v", err)
+			}
+			return err
+		},
 		SendNotification: func(ctx context.Context, tx *gorm.DB, cmd oidcprovider.NotificationCommand) (oidcprovider.NotificationResult, func(), error) {
 			var body struct{ Title string }
 			if err := json.Unmarshal(cmd.Body, &body); err != nil {
 				return oidcprovider.NotificationResult{}, nil, err
 			}
-			result, publish, err := server.messages.CreateIntegrationNotification(ctx, tx, messageapp.CreateAsAppCommand{
-				AppID: cmd.AppID, ActorID: cmd.ActorID, Body: cmd.Body, ClientMessageID: cmd.IdempotencyKey, ConversationID: cmd.ConversationID, TargetUserID: cmd.TargetUserID,
-				Finalize: messageapp.FinalizeDocumentNotification(body.Title),
+			result, publish, err := server.messages.CreateIntegrationNotification(ctx, tx, messageapp.IntegrationNotificationCommand{
+				ClientID: cmd.ClientID, ActorID: cmd.ActorID, Body: cmd.Body, ClientMessageID: cmd.IdempotencyKey, ConversationID: cmd.ConversationID, TargetUserID: cmd.TargetUserID,
+				Finalize: notificationFinalizer(cmd, body.Title),
 			})
 			return oidcprovider.NotificationResult{MessageID: result.Message.ID, ConversationID: result.Message.ConversationID, Created: result.Created}, publish, err
 		},
 	})
 	if workerContext != nil {
 		go oidcManager.RunWorker(workerContext)
+		if err := server.startNotificationEvents(workerContext); err != nil {
+			panic(err)
+		}
 	}
 
 	router.GET("/healthz", func(c echo.Context) error {
@@ -368,11 +394,6 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	server.clientInfo.RegisterPublicRoutes(router)
 	router.GET("/api/app/ws", server.appWebSocket)
 
-	router.GET("/api/client/rtc/livekit/rtc", server.rtcSignal)
-	router.GET("/api/client/rtc/livekit/rtc/validate", server.rtcSignal)
-	router.GET("/api/client/rtc/livekit/rtc/v1", server.rtcSignal)
-	router.GET("/api/client/rtc/livekit/rtc/v1/validate", server.rtcSignal)
-	router.POST("/api/client/rtc/livekit/webhook", server.rtcWebhook)
 	client := router.Group("/api/client", server.clientAccounts.RequireSession)
 	server.clientAccounts.RegisterProtectedRoutes(client)
 	clientDeactivation.RegisterRoutes(client)
@@ -390,7 +411,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	clientapi.NewEntitySyncAPI(server.entitySync).RegisterRoutes(client)
 	server.clientMessages.RegisterRoutes(client)
 	server.clientPush.RegisterRoutes(client)
-	clientapi.NewRTCAPI(server.rtc, cfg.RTC.Enabled).RegisterRoutes(client)
+	clientapi.RegisterRTCLaunch(client, server.settings)
 	server.clientSearch.RegisterRoutes(client)
 	client.GET("/ws", server.clientWebSocket)
 	client.GET("/asr/realtime", server.clientASRWebSocket)
@@ -410,11 +431,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 		go server.runEntityChangeWorker(workerContext)
 		go server.tasks.RunReminderWorker(workerContext)
 		go server.mobilePush.RunWorker(workerContext)
-		if server.rtc != nil {
-			go server.rtc.Run(workerContext)
-			go server.rtc.RunMaintenance(workerContext)
-			go server.runRTCEvents(workerContext)
-		}
+
 	}
 	return router, server.accounts
 }
@@ -477,4 +494,11 @@ func findDirContaining(relativeDir string, requiredFile string) (string, bool) {
 		}
 		dir = parent
 	}
+}
+
+func notificationFinalizer(cmd oidcprovider.NotificationCommand, title string) messageapp.FinalizeBody {
+	if cmd.MessageType != "" && cmd.MessageType != "document" {
+		return nil
+	}
+	return messageapp.FinalizeDocumentNotification(title)
 }

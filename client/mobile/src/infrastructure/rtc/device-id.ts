@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage"
 import * as Crypto from "expo-crypto"
 import { Platform } from "react-native"
-import { rtcDeviceID } from "../../../../shared/rtc-device-id"
+import { rtcDeviceID } from "@chaitin/magicmeet/rtc-device-id"
 
 let pending: Promise<string> | undefined
 const key = "magicchat.rtc.ring-device.v1"

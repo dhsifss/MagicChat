@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import test, { type TestContext } from "node:test"
@@ -7,12 +7,14 @@ import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { ApiRequestError } from "@/data/api-client"
 import { AccountAuthRuntime } from "@/data/auth/account-auth-runtime"
-import { installAccountAuthRuntime } from "@/data/auth/account-runtime-registry"
-import { createAccountRecord, createAccountStore } from "@/data/auth/account-store"
+import { createMeetingSession } from "../src/infrastructure/rtc/meeting-session.ts"
+import { meetingOrigin } from "../src/infrastructure/rtc/meeting-origin.ts"
+import { installAccountAuthRuntime, getAccountAuthRuntime } from "@/data/auth/account-runtime-registry"
+import { createAccountRecord, createAccountStore, createAccountId } from "@/data/auth/account-store"
 import { createProtectedApiClient } from "@/data/protected-api-client"
 import { resolvePrivatePushRoute } from "@/notifications/push-private-server-api"
 import { parsePushNotificationData } from "@/notifications/push-types"
-import { RTCController, incomingRTCInvitations, type RTCSession } from "../../shared/rtc.ts"
+import { RTCController, incomingRTCInvitations, type RTCSession } from "@chaitin/magicmeet"
 
 // Exercise the production Provider's effects and closures without rendering its
 // UI. Auth storage adapters, native event delivery, SDK media and server replies
@@ -44,7 +46,7 @@ class Storage {
   async deleteItem(key: string) { this.values.delete(key) }
 }
 
-async function harness(t: TestContext, options: { expiredAccess?: boolean; deniedMicrophone?: boolean; lostAcceptanceResponse?: boolean; platform?: "ios" | "android"; meetingStatus?: "open" | "active" } = {}) {
+async function harness(t: TestContext, options: { expiredAccess?: boolean; deniedMicrophone?: boolean; lostAcceptanceResponse?: boolean; platform?: "ios" | "android"; meetingStatus?: "open" | "active"; unconfigured?: boolean; retainLeftConnection?: boolean } = {}) {
   const invitation = randomUUID(), sessionID = randomUUID(), connectionID = randomUUID()
   const ringDevice = randomUUID()
   const requests: { path: string; headers: Record<string, any>; body: any }[] = []
@@ -58,6 +60,8 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
   const mounted: (() => void)[] = []
   let auth: AccountAuthRuntime | undefined
   let token = "restored-access-token"
+  let configured = !options.unconfigured
+  let meetingURL: string | undefined
   let snapshot: RTCSession = {
     id: sessionID, conversation_id: randomUUID(), kind: options.meetingStatus ? "meeting" : "call", media_mode: "audio",
     status: options.meetingStatus ?? "ringing", version: 1, created_by: "caller", locked: false, end_reason: "",
@@ -71,19 +75,25 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
     try {
       let raw = ""
       for await (const chunk of request) raw += chunk
-      const body = raw ? JSON.parse(raw) : undefined
+      const body = raw ? (request.headers["content-type"]?.includes("application/x-www-form-urlencoded")?Object.fromEntries(new URLSearchParams(raw)):JSON.parse(raw)) : undefined
       const path = request.url!
       requests.push({ path, headers: request.headers, body })
       const send = (data: unknown, status = 200) => {
         response.writeHead(status, { "Content-Type": "application/json" })
-        response.end(JSON.stringify(status === 200 ? { success: true, data } : { success: false, error: { code: "route_unavailable" } }))
+        response.end(JSON.stringify(path.startsWith("/api/v1/")||path==="/oidc/native-code"||path.endsWith("/oidc-bootstrap")?(status===200?data:{error:"route_unavailable"}):status===200?{success:true,data}:{success:false,error:{code:"route_unavailable"}}))
       }
       if (path === "/api/client/auth/native/refresh") {
         assert.equal(body.refresh_token, "restored-refresh-token")
         token = "rotated-access-token"
         return send({ token, expires_at: future, refresh_token: "rotated-refresh-token", refresh_expires_at: future, refresh_absolute_expires_at: future })
       }
-      assert.equal(request.headers.authorization, `Bearer ${token}`)
+      if(path==="/api/v1/native/login")return send({transaction:"transaction",authorize_url:`http://${request.headers.host}/oidc/authorize?state=state`})
+      if(path==="/oidc/native-code")return send({code:"code",state:"state"})
+      if(path==="/api/v1/native/session")return send({token:"meeting-token",expires_at:future,auth_session_id:"auth",principal:{id:"callee-principal",user_id:"callee"}})
+      if(path==="/api/v1/native/logout")return send({ok:true})
+      if(path==="/api/client/rtc/launch")return send({url:configured?(meetingURL??`http://${request.headers.host}`):"",enabled:configured})
+      if(path==="/api/client/auth/oidc-bootstrap")return send({code:"bootstrap",consume_url:`http://${request.headers.host}/oidc/native-session`})
+      assert.equal(request.headers.authorization,path.startsWith("/api/v1/")?"Bearer meeting-token":`Bearer ${token}`)
       if (path === "/api/client/push/routes/resolve") {
         assert.equal(request.method, "POST")
         assert.equal(body.route_token, "opaque-route-with-at-least-32-characters")
@@ -93,12 +103,12 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
       assert.ok(request.headers["x-rtc-device-id"])
       assert.equal(request.headers["x-rtc-ring-device-id"], ringDevice)
       snapshot = { ...snapshot, server_time: new Date().toISOString() }
-      if (path === "/api/client/rtc/capabilities") return send({ enabled: true, available: true })
-      if (path === "/api/client/rtc/preferences") return send({ receive_calls: "members", do_not_disturb: false, device_ring_enabled: true })
-      if (path.startsWith("/api/client/rtc/sessions/active")) return send({ sessions: [snapshot], next_offset: 0 })
-      if (path === `/api/client/rtc/sessions/${sessionID}`) return send(snapshot)
+      if (path === "/api/v1/capabilities") return send({ enabled: true, available: true })
+      if (path === "/api/v1/preferences") return send({ receive_calls: "members", do_not_disturb: false, device_ring_enabled: true })
+      if (path.startsWith("/api/v1/meetings/active")) return send({ sessions: [snapshot], next_offset: 0 })
+      if (path === `/api/v1/meetings/${sessionID}`) return send(snapshot)
       assert.ok(request.headers["idempotency-key"], "business writes carry an idempotency key")
-      if (path === `/api/client/rtc/invitations/${invitation}/accept`) {
+      if (path === `/api/v1/invitations/${invitation}/accept`) {
         assert.equal(request.method, "POST")
         events.push("accept")
         snapshot = { ...snapshot, version: 2, status: options.meetingStatus ?? "connecting", allowed_actions: ["join", "leave", "end"], invitations: snapshot.invitations.map(i => ({ ...i, status: "accepted" })) }
@@ -106,7 +116,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
           return response.destroy()
         return send(snapshot)
       }
-      if (path === `/api/client/rtc/sessions/${sessionID}/join`) {
+      if (path === `/api/v1/meetings/${sessionID}/join`) {
         assert.equal(request.method, "POST")
         events.push("join")
         if (joinGate) await joinGate.promise
@@ -119,11 +129,13 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
           livekit_url: "wss://isolated-sfu.invalid", token: "short-lived-media-credential", expires_at: new Date(Date.now() + 20000).toISOString(),
           credential_status: "issued", media_policy: { sources: ["microphone"], can_subscribe: true, permission_version: 1 } })
       }
-      if (path === `/api/client/rtc/sessions/${sessionID}/end` || path === `/api/client/rtc/sessions/${sessionID}/leave`) {
+      if (path === `/api/v1/meetings/${sessionID}/end` || path === `/api/v1/meetings/${sessionID}/leave`) {
         assert.equal(request.method, "POST")
         events.push("hangup")
+        const left = options.retainLeftConnection && snapshot.connection
+          ? {...snapshot.connection,status:"left",connection_phase:"left" as const} : null
         snapshot = { ...snapshot, version: 4, status: snapshot.kind === "call" ? "ended" : snapshot.status,
-          connection: null, connections: [], allowed_actions: [] }
+          connection: left, connections: left ? [left] : [], allowed_actions: [] }
         return send(snapshot)
       }
       throw new Error(`unexpected request ${path}`)
@@ -176,9 +188,12 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
   } }
   const exportsSystem: any = {}
   runInNewContext(systemSource, { exports: exportsSystem, Date, require: (name: string) => {
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
     if (name === "expo-modules-core") return { requireOptionalNativeModule: () => native }
     if (name === "react-native") return { Platform: { OS: options.platform ?? "android" }, AppState: appState }
-    if (name.endsWith("shared/rtc")) return { incomingRTCInvitations }
+    if (name.endsWith("magicmeet")) return { incomingRTCInvitations }
     throw new Error(name)
   } })
   function mount() {
@@ -200,12 +215,27 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
       screen: async () => {},
     }
     const jsx = (type: unknown, props: any) => ({ type, props })
-    runInNewContext(providerSource, { exports, Date, require: (name: string) => {
+    runInNewContext(providerSource, { exports, fetch, Response, Date, setInterval, clearInterval, require: (name: string) => {
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
       if (name === "react") return {
         createContext: () => ({ Provider: "Provider" }), useMemo: (fn: () => unknown) => fn(),
+        useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
         useEffect: (fn: () => void | (() => void)) => { effects.push(fn) },
       }
+      if(name==="@/infrastructure/rtc/meeting-origin")return {meetingOrigin}
+      if(name==="@/infrastructure/rtc/meeting-session")return {createMeetingSession:(options:any)=>createMeetingSession({...options,fetcher:async(...args:Parameters<typeof fetch>)=>{try{
+        const url = new URL(String(args[0]))
+        if (url.origin === "https://replacement.test") {
+          const destination = new URL(url.pathname + url.search, target.url)
+          return await fetch(destination, args[1])
+        }
+        return await fetch(...args)
+      }finally{settled.push(new URL(String(args[0])).pathname)}}})}
+      if(name==="@/data/auth/account-runtime-registry")return {getAccountAuthRuntime}
+      if(name==="@/data/auth/account-store")return {createAccountId}
       if (name === "@/data/api-client") return { ApiRequestError }
       if (name === "@/notifications/push-private-server-api") return { resolvePrivatePushRoute: async (...args: Parameters<typeof resolvePrivatePushRoute>) => {
         try { return await resolvePrivatePushRoute(...args) }
@@ -221,28 +251,30 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
         } }
       } }
       if (name === "./rtc-system") return exportsSystem
-      if (name.endsWith("shared/rtc")) return { RTCController, incomingRTCInvitations }
+      if (name.endsWith("magicmeet")) return { RTCController, incomingRTCInvitations }
       if (name === "expo-notifications") return { addNotificationReceivedListener: () => ({ remove() {} }) }
       if (name === "@/realtime/realtime-context") return { useRealtime: () => ({ subscribeRTC: () => () => {} }) }
       if (name === "@/providers/auth-provider") return { useAuth: () => ({ generation: 7 }), useAuthenticatedSession: () => target }
       if (name === "@/infrastructure/rtc/device-id") return { createRTCDeviceID: randomUUID, getRTCRingDeviceID: async () => ringDevice }
       if (name === "./rtc-media") return { MobileRTCMedia: class { constructor() { return media } } }
-      if (name === "expo-crypto") return { randomUUID }
+      if(name==="expo-crypto")return {randomUUID,CryptoDigestAlgorithm:{SHA256:"sha256"},CryptoEncoding:{BASE64:"base64"},digestStringAsync:async(_:string,value:string)=>createHash("sha256").update(value).digest("base64")}
       if (name === "react-native") return { AppState: appState }
       if (["expo-router", "lucide-react-native", "@/components/buttons/compact-icon-button", "@/components/mi-sans-text", "@/xgui", "./rtc-media-view"].includes(name)) return {}
       throw new Error(name)
     } })
     const tree = exports.MobileRTCProvider({ children: null })
-    const runtime = tree.props.value as { controller: RTCController }
+    const runtime = tree.props.value as { controller: RTCController; module: {getSnapshot: () => {enabled: boolean; url: string}}; transport: {origin: string} }
     const cleanup = effects.map(effect => effect()).filter((fn): fn is () => void => typeof fn === "function")
     let stopped = false
     const stop = () => { if (!stopped) { stopped = true; cleanup.reverse().forEach(fn => fn()) } }
     mounted.push(stop)
-    return { controller: runtime.controller, stop }
+    return { controller: runtime.controller, module: runtime.module, get origin() {return runtime.transport.origin}, stop }
   }
   return {
     mount, requests, events, consumed, ended, cleared, syncs, settled, auth, restoredStore, account, target, delegation, invitation,
     get pending() { return pending },
+    clearPending() { pending = null },
+    configureMeetings(enabled: boolean, url?: string) { configured = enabled; meetingURL = url },
     changeEvent(patch: Record<string, unknown>) { pending = { ...pending, ...patch } },
     route(status: number, uuid = invitation) { routeStatus = status; routeInvitation = uuid },
     holdRoute() { routeGate = gate(); return routeGate },
@@ -514,4 +546,50 @@ test("a route response received after the original incoming deadline cannot acce
   assert.equal(h.count("/accept"), 0)
   assert.equal(h.count("/join"), 0)
   assert.ok(h.ended.includes(h.invitation))
+})
+
+
+test("unconfigured meetings skip automatic login and become available after admin configuration", async t => {
+  const h = await harness(t, {unconfigured: true})
+  h.clearPending()
+  const app = h.mount()
+  await app.controller.refresh()
+  assert.equal(app.module.getSnapshot().enabled, false)
+  assert.equal(app.controller.getSnapshot().enabled, false)
+  assert.equal(h.count("/api/v1/native/login"), 0)
+  assert.equal(h.count("/api/v1/meetings"), 0)
+  h.configureMeetings(true)
+  h.wake()
+  await until(() => app.module.getSnapshot().enabled && app.controller.getSnapshot().enabled, "admin configuration enables meetings without remount")
+  assert.equal(h.count("/api/v1/native/login"), 1)
+})
+
+test("clearing meeting configuration preserves an established call and its hangup path", async t => {
+  const h = await harness(t)
+  const app = h.mount()
+  await until(() => h.events.includes("media-connect"), "call connects")
+  const disconnects = h.events.filter(e => e === "media-disconnect").length
+  h.configureMeetings(false)
+  h.wake()
+  await until(() => !app.module.getSnapshot().enabled, "admin clear hides module actions")
+  assert.equal(h.events.filter(e => e === "media-disconnect").length, disconnects)
+  await app.controller.leave(true)
+  assert.equal(h.count("/end"), 1)
+  assert.equal(app.controller.getSnapshot().mediaActive, false)
+})
+
+
+test("configuration rebinding resumes after leaving a retained terminal connection", async t => {
+  const h = await harness(t, {meetingStatus:"active",retainLeftConnection:true})
+  const app = h.mount()
+  await until(() => h.events.includes("media-connect"), "original meeting connects")
+  h.configureMeetings(true,"https://replacement.test")
+  h.wake()
+  await until(() => app.module.getSnapshot().url === "https://replacement.test", "new launcher observed")
+  assert.equal(app.origin, h.target.url,"active call keeps its original service")
+  await app.controller.leave()
+  assert.equal(app.controller.getSnapshot().selected?.connection?.connection_phase,"left")
+  h.wake()
+  await until(() => app.origin === "https://replacement.test", "a retained left connection must not block rebinding")
+  assert.equal(h.count("/api/v1/native/logout"),1)
 })

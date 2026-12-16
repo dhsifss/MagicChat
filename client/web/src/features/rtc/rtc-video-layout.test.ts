@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { applyRTCSubscriptions, rtcMainVideo } from "../../../../shared/rtc-subscriptions";
+import { applyRTCSubscriptions, rtcMainVideo } from "@chaitin/magicmeet/rtc-subscriptions";
 
 function participant(identity: string, camera = true, share = false) {
   const publication = (source: string, isMuted: boolean) => ({

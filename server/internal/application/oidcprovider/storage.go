@@ -9,6 +9,7 @@ import (
 	"app/internal/auth"
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/handler/openid"

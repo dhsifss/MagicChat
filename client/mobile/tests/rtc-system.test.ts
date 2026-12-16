@@ -1,10 +1,10 @@
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
-import * as audioSubscriptions from "../../shared/rtc-subscriptions.ts"
+import * as audioSubscriptions from "@chaitin/magicmeet/rtc-subscriptions"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
-import { incomingRTCInvitations } from "../../shared/rtc.ts"
+import { incomingRTCInvitations } from "@chaitin/magicmeet"
 
 const bridgeSource = await readFile(
   new URL("../src/features/rtc/rtc-system.ts", import.meta.url),
@@ -131,6 +131,10 @@ function harness(resolvePush?: (event: any) => Promise<string | null>) {
       }
     },
     require: (name: string) => {
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
+      if(name==="@chaitin/magicmeet/rtc-subscriptions")return {RTCAudioSubscriptions:class{}}
       if (name === "@/domain/audio/audio-focus") return {}
       if (name === "expo-modules-core")
         return { requireOptionalNativeModule: () => native }
@@ -139,7 +143,7 @@ function harness(resolvePush?: (event: any) => Promise<string | null>) {
           Platform: { OS: "android" },
           AppState: { addEventListener: () => ({ remove() {} }) },
         }
-      if (name.endsWith("shared/rtc"))
+      if (name.endsWith("magicmeet"))
         return {
           incomingRTCInvitations,
         }
@@ -360,8 +364,11 @@ test("native speaker switch uses SDK output identifiers for each platform", asyn
       exports,
       crypto: { getRandomValues() {} },
       require: (name: string) => {
-        if (name.endsWith("/rtc-subscriptions")) return audioSubscriptions
-        if (name === "@/domain/audio/audio-focus") return {}
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
+        if(name==="@chaitin/magicmeet/rtc-subscriptions")return audioSubscriptions
+      if (name === "@/domain/audio/audio-focus") return {}
         if (name === "expo-modules-core")
           return { requireOptionalNativeModule: () => null }
         if (name === "@livekit/react-native")
@@ -1103,3 +1110,19 @@ test("older close completion cannot discard a newer failed close for the same in
   assert.equal(h.syncs.filter((args) => args[3] === "ended").length, 3)
   stop()
 })
+
+  for (const outgoing of [true, false]) {
+    test("principal-based system call shows the other account for " + (outgoing ? "outgoing" : "incoming"), async () => {
+      const h = harness()
+      const current = h.state.selected as any
+      const me = {principal_id:"principal-me",user_id:"me",name:"My Name"}
+      const other = {principal_id:"principal-other",user_id:"other",name:"Other Name"}
+      current.created_by = outgoing ? (me.principal_id ?? me.user_id) : (other.principal_id ?? other.user_id)
+      current.members = [me, other]
+      current.participants = [{principal_id:me.principal_id}, {principal_id:other.principal_id}]
+      const stop = h.start()
+      await settle()
+      assert.equal(h.syncs.at(-1)?.[2], "Other Name")
+      stop()
+    })
+  }

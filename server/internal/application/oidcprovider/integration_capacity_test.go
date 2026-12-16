@@ -19,6 +19,7 @@ import (
 
 	"app/internal/auth"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -86,7 +87,6 @@ func TestIntegrationCapacity(t *testing.T) {
 		for _, member := range []store.ConversationMember{
 			{ConversationID: group, MemberType: store.ConversationMemberTypeUser, MemberID: f.user.ID, Role: "member"},
 			{ConversationID: group, MemberType: store.ConversationMemberTypeUser, MemberID: f.other.ID, Role: "member"},
-			{ConversationID: group, MemberType: store.ConversationMemberTypeApp, MemberID: f.app.ID, Role: "member"},
 		} {
 			if err := f.db.Where("conversation_id = ? AND member_type = ? AND member_id = ?", member.ConversationID, member.MemberType, member.MemberID).FirstOrCreate(&member).Error; err != nil {
 				t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 
 type Dependencies struct {
 	DocumentDefaults config.MagicDocConfig
+	MeetingDefaults  config.MagicMeetConfig
 	DB               *gorm.DB
 	Now              func() time.Time
 	Notifications    Notifications
@@ -23,6 +24,7 @@ type Dependencies struct {
 
 type Service struct {
 	documentDefaults config.MagicDocConfig
+	meetingDefaults  config.MagicMeetConfig
 	db               *gorm.DB
 	now              func() time.Time
 	notifications    Notifications
@@ -33,7 +35,7 @@ func NewService(deps Dependencies) *Service {
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
 	}
-	return &Service{db: deps.DB, now: now, notifications: deps.Notifications, documentDefaults: deps.DocumentDefaults}
+	return &Service{db: deps.DB, now: now, notifications: deps.Notifications, documentDefaults: deps.DocumentDefaults, meetingDefaults: deps.MeetingDefaults}
 }
 
 func (s *Service) ContactDirectoryMode(ctx context.Context) (string, error) {

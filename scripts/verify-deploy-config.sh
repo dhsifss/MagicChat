@@ -322,6 +322,20 @@ assert_contains "deploy/caddy/Caddyfile" 'not path /assets/* /version.json'
 
 assert_not_contains "compose.yml" "magicdoc-editor:"
 assert_not_contains "compose.yml" "document-server:"
+assert_not_exists "document-server"
+assert_not_exists "scripts/migrate-external-documents.py"
+assert_file "tools/document-migration/README.md"
+assert_file "tools/document-migration/src/export-cli.ts"
+assert_contains ".github/workflows/docker.yml" "working-directory: tools/document-migration"
+assert_contains ".github/workflows/docker.yml" "tools/document-migration/pnpm-lock.yaml"
+assert_file ".gitmodules"
+assert_contains ".gitmodules" "path = vendor/magicmeet"
+assert_contains "deploy/caddy/Dockerfile" "COPY vendor/magicmeet/packages/client/"
+assert_contains ".github/workflows/docker.yml" "submodules: recursive"
+assert_contains ".github/workflows/desktop.yml" "submodules: recursive"
+assert_contains ".github/workflows/desktop-release.yml" "submodules: recursive"
+assert_not_exists "client/packages"
+assert_not_exists "scripts/install-meet-client.py"
 assert_contains "compose.yml" 'MAGICDOC_URL: ${MAGICDOC_URL:-}'
 assert_contains "deploy/caddy/Caddyfile" 'reverse_proxy {$MAGICDOC_URL:http://magicdoc.invalid}'
 assert_contains "deploy/caddy/Caddyfile" "frame-ancestors 'self' https://"

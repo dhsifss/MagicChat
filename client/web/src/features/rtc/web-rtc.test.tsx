@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
-import type { RTCTransport } from "../../../../shared/rtc"
+import type { RTCTransport } from "@chaitin/magicmeet"
 import { WebRTC } from "./web-rtc"
 
 const h = vi.hoisted(() => ({ request: undefined as RTCTransport | undefined }))
@@ -47,10 +47,5 @@ it("renders the authenticated shell on HTTP origins while RTC is disabled", asyn
   expect(screen.getByText("Authenticated chat")).toBeVisible()
   expect(await h.request!("/rtc/capabilities")).toEqual({ enabled: false })
   const init = (fetcher.mock.calls as unknown as [string, RequestInit][])[0][1]
-  const headers = new Headers(init.headers)
-  const device = headers.get("X-RTC-Device-ID")
-  const ring = headers.get("X-RTC-Ring-Device-ID")
-  expect(device).toMatch(/^[a-f0-9-]{36}$/)
-  expect(ring).toMatch(/^[a-f0-9-]{36}$/)
-  expect(device).not.toBe(ring)
+  expect(init.credentials).toBe("include")
 })

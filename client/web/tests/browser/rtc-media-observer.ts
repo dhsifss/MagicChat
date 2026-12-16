@@ -1,4 +1,4 @@
-import { BrowserRTCMedia } from "../../../shared/rtc-browser-media"
+import { BrowserRTCMedia } from "@chaitin/magicmeet/rtc-browser-media"
 import { Room, RoomEvent, Track } from "livekit-client"
 
 // Test-only observations over real device and peer APIs. Never imported by the
@@ -10,7 +10,7 @@ export function observeRTCMedia() {
   const rooms: Room[] = []
   const observedAdapters = new WeakSet<BrowserRTCMedia>()
   const mediaDiagnostics = { speakerEvents: 0, snapshotNotifications: 0 }
-  const audioEvents: {utc: string; event: string; identity?: string; speakers?: string[]}[] = []
+  const audioEvents: {utc: string; event: string; identity?: string; speakers?: string[]; subscribedSpeakers?: string[]}[] = []
   const originalConnect = BrowserRTCMedia.prototype.connect
   BrowserRTCMedia.prototype.connect = async function (...args) {
     if (!observedAdapters.has(this)) {
@@ -20,13 +20,17 @@ export function observeRTCMedia() {
     await originalConnect.apply(this, args)
     const room = this.room!
     rooms.push(room)
+    const subscribedSpeakers = () => room.activeSpeakers.filter(p =>
+      [...(room.remoteParticipants.get(p.identity)?.audioTrackPublications.values() ?? [])].some(pub =>
+        pub.source === Track.Source.Microphone && pub.isDesired && pub.isSubscribed
+      )).map(p => p.identity)
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
       mediaDiagnostics.speakerEvents++
-      audioEvents.push({ utc: new Date().toISOString(), event: "speakers", speakers: speakers.filter(p => !p.isLocal).map(p => p.identity) })
+      audioEvents.push({ utc: new Date().toISOString(), event: "speakers", speakers: speakers.filter(p => !p.isLocal).map(p => p.identity), subscribedSpeakers: subscribedSpeakers() })
     })
     room.on(RoomEvent.TrackSubscribed, (track, _publication, peer) => {
       if (track.kind === Track.Kind.Audio)
-        audioEvents.push({utc: new Date().toISOString(), event: "audio-subscribed", identity: peer.identity})
+        audioEvents.push({utc: new Date().toISOString(), event: "audio-subscribed", identity: peer.identity, subscribedSpeakers: subscribedSpeakers()})
     })
     room.on(RoomEvent.TrackUnsubscribed, (track, _publication, peer) => {
       if (track.kind === Track.Kind.Audio)

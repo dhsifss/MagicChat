@@ -98,7 +98,8 @@ func newTestDatabaseLogger(t *testing.T) gormlogger.Interface {
 }
 
 func migrateTestSchema(db *gorm.DB) error {
-	if err := db.AutoMigrate(
+	if err := db.AutoMigrate(&store.RTCIntegrationEvent{},
+		&store.RTCNotificationDelivery{},
 		&store.ClientEntityChange{},
 		&store.User{},
 		&store.AdminSession{},

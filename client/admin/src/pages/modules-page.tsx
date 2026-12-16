@@ -25,6 +25,7 @@ export default function ModulesPage() {
   const [form, setForm] = useState<ModuleSettings>({
     document_service_url: "",
     document_public_url: "",
+    meeting_public_url: "",
   })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -72,11 +73,12 @@ export default function ModulesPage() {
       <div className="flex min-w-0 flex-col gap-4">
         <Card className={getSettingsCardClassName()}>
           <CardHeader>
-            <CardTitle>文档服务</CardTitle>
+            <CardTitle>功能模块</CardTitle>
           </CardHeader>
           <CardContent>
             <form onSubmit={save} className="flex min-w-0 flex-col gap-6">
               <FieldGroup className="gap-4">
+                <h3 className="font-medium">文档服务</h3>
                 <FieldDescription>
                   配置独立部署的 MagicDoc
                   服务。地址留空时，客户端隐藏文档入口，已有文档数据保留。
@@ -118,6 +120,32 @@ export default function ModulesPage() {
                   </FieldDescription>
                 </Field>
               </FieldGroup>
+              <FieldGroup className="gap-4">
+                <h3 className="font-medium">会议服务</h3>
+                <FieldDescription>
+                  配置独立部署的 MagicMeet
+                  客户端访问地址。留空时，客户端隐藏通话、会议及来电设置入口，已有会议记录保留。
+                </FieldDescription>
+                <Field>
+                  <FieldLabel htmlFor="meeting-public-url">
+                    会议服务地址
+                  </FieldLabel>
+                  <Input
+                    id="meeting-public-url"
+                    type="url"
+                    placeholder="https://meet.example.com"
+                    value={form.meeting_public_url}
+                    disabled={loading || saving || !saved}
+                    onChange={(e) =>
+                      setForm({ ...form, meeting_public_url: e.target.value })
+                    }
+                  />
+                  <FieldDescription>
+                    使用 HTTPS，仅填写协议、主机和端口。本机测试允许 HTTP
+                    localhost 或 127.0.0.1。
+                  </FieldDescription>
+                </Field>
+              </FieldGroup>
               {error && (
                 <p role="alert" className="text-sm text-destructive">
                   {error}
@@ -131,16 +159,19 @@ export default function ModulesPage() {
                     loading ||
                     saving ||
                     !saved ||
-                    (!form.document_service_url && !form.document_public_url)
+                    (!form.document_service_url &&
+                      !form.document_public_url &&
+                      !form.meeting_public_url)
                   }
                   onClick={() =>
                     setForm({
                       document_service_url: "",
                       document_public_url: "",
+                      meeting_public_url: "",
                     })
                   }
                 >
-                  清空
+                  清空全部
                 </Button>
                 {saved && changed && (
                   <Button type="submit" disabled={loading || saving}>

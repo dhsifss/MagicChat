@@ -1,72 +1,59 @@
 package client
 
 import (
-	"app/internal/application/account"
-	"app/internal/application/rtc"
+	settingsapp "app/internal/application/settings"
+	"app/internal/config"
+	"app/internal/store"
+	"context"
+	"encoding/json"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/labstack/echo/v4"
 )
 
-func TestRTCDeviceHeadersKeepAuthenticatedAccountAndMediaIdentity(t *testing.T) {
+func TestRTCLaunchHasNoNativeCommandOrMediaProxy(t *testing.T) {
 	e := echo.New()
-	a := &RTCAPI{}
-	for _, ring := range []string{"", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "invalid/device"} {
-		req := httptest.NewRequest("GET", "/rtc/preferences?user_id=other", nil)
-		req.Header.Set("X-RTC-Device-ID", "renderer-runtime")
-		req.Header.Set("X-RTC-Ring-Device-ID", ring)
-		c := e.NewContext(req, httptest.NewRecorder())
-		if _, err := a.actor(c); err == nil {
-			t.Fatal("device header bypassed authentication")
-		}
-		c.Set(currentSessionKey, account.AuthenticatedSession{ID: "login", Account: account.Account{ID: "authenticated-user"}})
-		actor, err := a.actor(c)
-		if ring == "invalid/device" {
-			if err == nil {
-				t.Fatal("invalid device preference header accepted")
-			}
-			continue
-		}
-		if err != nil || actor.UserID != "authenticated-user" || actor.LoginSessionID != "login" || actor.DeviceID != "renderer-runtime" || actor.RingDeviceID != strings.ToLower(ring) {
-			t.Fatal("device preferences changed authenticated or media identity", actor, err)
-		}
-	}
-}
-
-func TestRTCRejectionRetryHeadersAndMessages(t *testing.T) {
-	for _, tc := range []struct {
-		code    string
-		status  int
-		message string
-	}{
-		{"deployment_capacity_reached", 503, "通话服务容量已满"},
-		{"control_plane_overloaded", 503, "通话服务正在处理积压"},
-		{"rate_limited", 429, "呼叫过于频繁"},
-	} {
-		t.Run(tc.code, func(t *testing.T) {
-			e := echo.New()
-			req := httptest.NewRequest("POST", "/rtc/sessions", nil)
-			rec := httptest.NewRecorder()
-			if err := rtcError(e.NewContext(req, rec), &rtc.Error{Code: tc.code, Status: tc.status}); err != nil {
-				t.Fatal(err)
-			}
-			if rec.Code != tc.status || rec.Header().Get("Retry-After") != "1" || !strings.Contains(rec.Body.String(), tc.message) {
-				t.Fatalf("incorrect rejection: %d %s", rec.Code, rec.Body.String())
-			}
-		})
-	}
-}
-
-func TestRTCRateLimitReturnsCalculatedRetryTime(t *testing.T) {
-	e := echo.New()
-	req := httptest.NewRequest("POST", "/rtc/sessions", nil)
-	rec := httptest.NewRecorder()
-	if err := rtcError(e.NewContext(req, rec), &rtc.Error{Code: "rate_limited", Status: 429, RetryAfter: 8}); err != nil {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.Header().Get("Retry-After") != "8" || !strings.Contains(rec.Body.String(), "8 秒后重试") {
-		t.Fatal("missing retry time", rec.Body.String())
+	if err := db.AutoMigrate(&store.AppSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	service := settingsapp.NewService(settingsapp.Dependencies{DB: db, MeetingDefaults: config.MagicMeetConfig{PublicURL: "https://meet.test", Enabled: true}})
+	RegisterRTCLaunch(e.Group(""), service)
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, httptest.NewRequest("GET", "/rtc/launch", nil))
+	var v struct {
+		Data struct {
+			URL     string
+			Enabled bool
+		}
+	}
+	if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Data.URL != "https://meet.test" || !v.Data.Enabled {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, address := range []string{"", "https://another.test"} {
+		if _, err := service.UpdateModules(context.Background(), settingsapp.ModuleSettings{MeetingPublicURL: address}); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest("GET", "/rtc/launch", nil))
+		if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Data.URL != address || v.Data.Enabled != (address != "") {
+			t.Fatal(w.Code, w.Body.String())
+		}
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("launch response is cacheable")
+		}
+	}
+	for _, path := range []string{"/rtc/preferences", "/rtc/capabilities", "/rtc/sessions/active", "/rtc/sessions/id", "/rtc/livekit/rtc"} {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 404 {
+			t.Fatal("obsolete route exists", path, w.Code)
+		}
 	}
 }

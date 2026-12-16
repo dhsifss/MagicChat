@@ -53,7 +53,7 @@
 ## 开发文档
 
 - [文档目录](docs/README.md)
-- [语音与视频会议压测指南](docs/rtc/load-testing.md)与[最新全量结果](docs/rtc/results.md)
+- [音视频宿主接入](docs/rtc/design.md)与[宿主验收](docs/rtc/testing.md)
 - [第三方应用接入开发指南](APPLICATION_DEVELOPMENT.md)
 - [独立 MagicDoc 接入与数据迁移](docs/documents/integration.md)
 - [消息分区设计](docs/server/message-partitions.md)

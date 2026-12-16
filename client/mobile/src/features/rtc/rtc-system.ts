@@ -1,3 +1,4 @@
+import {participantID, participantMatches} from "@chaitin/magicmeet/participant"
 import {
   requireOptionalNativeModule,
   type EventSubscription,
@@ -8,7 +9,7 @@ import {
   type RTCController,
   type RTCSession,
   type RTCState,
-} from "../../../../shared/rtc"
+} from "@chaitin/magicmeet"
 
 export type CallAction = {
   scope: string
@@ -352,14 +353,18 @@ function systemCallUUID(session: RTCSession, ringing: boolean, now: number) {
   )
 }
 function callerName(session: RTCSession, user: string) {
-  const id =
-    session.kind === "call"
-      ? session.created_by === user
-        ? session.participants.find((p) => p.user_id !== user)?.user_id
-        : session.created_by
-      : session.created_by
+  const creator = session.members.find((member) => participantMatches(member, session.created_by))
+    ?? session.participants.find((participant) => participantMatches(participant, session.created_by))
+  const createdByMe = session.created_by === user || !!creator && participantMatches(creator, user)
+  const other = session.participants.find((participant) =>
+    !participantMatches(participant, user) && !participantMatches(participant, session.created_by))
+    ?? session.members.find((member) => !participantMatches(member, user))
+  const id = session.kind === "call" && createdByMe
+    ? other && participantID(other)
+    : session.created_by
+
   return (
-    session.members.find((m) => m.user_id === id)?.name ??
+    session.members.find((m)=>participantMatches(m,id??""))?.name ??
     (session.kind === "call" ? "语音通话" : "会议邀请")
   )
 }

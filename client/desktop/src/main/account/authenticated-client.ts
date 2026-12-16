@@ -41,8 +41,7 @@ export class AuthenticatedClient {
     endpoint: string,
     fields: Record<string, string>,
     file: { name: string; fieldName?: string; contentType?: string } & (
-      | { path: string }
-      | { bytes: ArrayBuffer }
+      { path: string } | { bytes: ArrayBuffer }
     ),
   ): Promise<unknown> {
     this.assertEndpoint(endpoint)
@@ -52,8 +51,12 @@ export class AuthenticatedClient {
       formData.set(
         file.fieldName ?? "file",
         "path" in file
-          ? await openAsBlob(file.path, file.contentType ? { type: file.contentType } : undefined)
-              .catch(() => { throw new AuthFailure("file_unavailable", "附件无法读取，请重新选择文件") })
+          ? await openAsBlob(
+              file.path,
+              file.contentType ? { type: file.contentType } : undefined,
+            ).catch(() => {
+              throw new AuthFailure("file_unavailable", "附件无法读取，请重新选择文件")
+            })
           : new Blob([file.bytes], { type: file.contentType }),
         file.name,
       )
@@ -145,7 +148,7 @@ export class AuthenticatedClient {
 
   rtc(
     path: string,
-    method: "GET" | "POST" | "PATCH",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     body: Record<string, unknown> | undefined,
     key: string | undefined,
     device: string,
@@ -153,6 +156,7 @@ export class AuthenticatedClient {
   ) {
     return this.request(`/api/client${path}`, method, body, {
       "X-RTC-Device-ID": device,
+      "X-RTC-Protocol": "participant-v2",
       ...(ringDevice ? { "X-RTC-Ring-Device-ID": ringDevice } : {}),
       ...(key ? { "Idempotency-Key": key } : {}),
     })
@@ -162,7 +166,7 @@ export class AuthenticatedClient {
     endpoint: string,
     method: "DELETE" | "GET" | "PATCH" | "POST" | "PUT",
     body?: Record<string, unknown>,
-    extraHeaders: Record<string,string> = {},
+    extraHeaders: Record<string, string> = {},
   ): Promise<unknown> {
     this.assertEndpoint(endpoint)
     try {

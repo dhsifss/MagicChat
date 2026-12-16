@@ -1,21 +1,21 @@
 import type { RemoteParticipant } from "livekit-client";
-import { RTCAudioPlayback } from "../../../../shared/rtc-audio-playback";
+import { RTCAudioPlayback } from "@chaitin/magicmeet/rtc-audio-playback";
 import {
   applyRTCSubscriptions,
   applyRTCAudioSubscriptions,
   rtcCameraPublishOptions,
   rtcMicrophonePublishOptions,
   RTCAudioSubscriptions,
-} from "../../../../shared/rtc-subscriptions";
+} from "@chaitin/magicmeet/rtc-subscriptions";
 import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
   type RTCMediaEvent,
-} from "../../../../shared/rtc-media-recovery";
+} from "@chaitin/magicmeet/rtc-media-recovery";
 import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus";
 import { Room, RoomEvent } from "livekit-client";
-import type { RTCJoinResult, RTCMediaPort } from "../../../../shared/rtc";
+import type { RTCJoinResult, RTCMediaPort } from "@chaitin/magicmeet";
 export class MobileRTCMedia implements RTCMediaPort {
   private focus: AudioFocusLease | undefined;
   private disconnecting: Promise<void> | undefined;

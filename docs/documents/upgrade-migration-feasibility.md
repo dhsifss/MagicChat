@@ -10,7 +10,7 @@
 
 主要前提是 MagicDoc 有可用于后端迁移的受限认证方式，以及设置真实所有者、恢复必要权限、幂等导入、查询已有资源和复用旧资源的接口。已验证浏览器 OIDC 登录和用户接口；尚未验证这些服务端迁移能力。浏览器能登录并创建文档，不等于升级任务能在无人登录时替不同创建者导入。
 
-因此建议采用“幂等发现任务 + 可恢复后台执行 + 每份文档验收后发布到 MagicDoc”。不能直接把旧迁移脚本接进启动流程，也不能把浏览器自动登录作为升级任务的生产依赖。
+因此建议采用“幂等发现任务 + 可恢复后台执行 + 每份文档验收后发布到 MagicDoc”。不能直接把离线转换命令接进启动流程，也不能把浏览器自动登录作为升级任务的生产依赖。
 
 | 环节 | 可行性 | 证据与剩余工作 |
 | --- | --- | --- |
@@ -28,10 +28,10 @@
 可复用依据：
 
 - 只读检查本地运行数据库的文档、绑定、协作快照、Office 当前版本及旧会话计数。
-- 阅读本仓库离线转换器、旧迁移脚本、数据库模型和启动过程。
+- 阅读本仓库离线转换器、数据库模型和启动过程。
 - 对当前局域网 MagicDoc 做只读 HTTP 检查，阅读其已发布前端的调用路径。
 - 阅读公开 MagicDoc 源码，固定版本为 [26f23f7ca2d90635d0e8e356cd82153bfc6f9574](https://github.com/chaitin/MagicDoc/tree/26f23f7ca2d90635d0e8e356cd82153bfc6f9574)。
-- 执行转换器类型检查、构建、5 项既有测试，以及额外离线探针。
+- 执行转换器类型检查、构建、DOCX/Markdown 导出测试，以及额外离线探针。
 
 调研不涉及远端文档写入、归属修改或正式迁移。
 
@@ -66,15 +66,15 @@
 
 ### 4.1 离线转换
 
-[document-server](../../document-server/README.md) 已是离线工具，不是在线文档服务：
+[离线转换工具](../../tools/document-migration/README.md) 负责本地快照解码、校验与导出：
 
-- [decodeRichState](../../document-server/src/docx-converter.ts#L78) 从 Yjs 的 body XML 片段提取 ProseMirror JSON。
-- [convertRichDocument](../../document-server/src/docx-converter.ts#L165) 生成 DOCX。
-- [inspectRichDocument](../../document-server/src/docx-converter.ts#L94) 检查节点、属性、标记和图片引用；未知结构会中止，缺少图片字节也会中止。
-- [external-migrate-cli](../../document-server/src/external-migrate-cli.ts) 已能校验源摘要和解码 Markdown，但富文本输出走原生 JSON，而非 DOCX。
-- [convert-cli](../../document-server/src/convert-cli.ts) 已能生成 DOCX，但尚未与自动升级任务连接。
+- [decodeRichState](../../tools/document-migration/src/docx-converter.ts#L78) 从 Yjs 的 body XML 片段提取 ProseMirror JSON。
+- [convertRichDocument](../../tools/document-migration/src/docx-converter.ts#L165) 生成 DOCX。
+- [inspectRichDocument](../../tools/document-migration/src/docx-converter.ts#L94) 检查节点、属性、标记和图片引用；未知结构会中止，缺少图片字节也会中止。
+- [exportSnapshot](../../tools/document-migration/src/snapshot-export.ts) 校验源摘要，Markdown 保留 UTF-8 原文，富文本输出 DOCX；[export-cli](../../tools/document-migration/src/export-cli.ts) 提供本地文件入口。
+- [convert-cli](../../tools/document-migration/src/convert-cli.ts) 已能生成 DOCX，但尚未与自动升级任务连接。
 
-既有 5 项测试通过，覆盖 DOCX 与原生富文本转换；类型检查和构建通过。
+离线转换测试覆盖 DOCX 内容保真、Markdown 原文导出、源摘要校验及命令行输出；类型检查和构建通过。
 
 额外验证：
 
@@ -93,19 +93,17 @@
 - 当前 Markdown 接口存在 2 MiB 限制；不能静默截断超限正文。
 - 当前转换范围不等于完整迁移修订历史、评论或协作者活动记录。
 
-### 4.2 旧迁移脚本不能直接作为自动升级方案
+### 4.2 离线转换与自动升级的边界
 
-[scripts/migrate-external-documents.py](../../scripts/migrate-external-documents.py) 要求 email、用户密码和逐份 document-id，随后调用 MagicChat 的 external-session。
+离线工具读取已冻结的源快照与图片，输出 Markdown 或 DOCX，不进行用户登录、远端导入或项目绑定。源摘要校验保证转换对象与清单一致，但不能证明目标服务已完成内容、归属与权限接收。
 
-[旧 remote 适配器](../../server/internal/application/document/external.go#L62) 不向 MagicDoc 发送浏览器会话或服务认证，当前服务返回 401。脚本里的幂等请求头并不能解决远端导入成功但本地未记录的全部情况。
+现有 [remote 适配器](../../server/internal/application/document/external.go#L62) 对应旧项目绑定流程，不向 MagicDoc 发送浏览器会话或服务认证，调研时服务返回 401。它不能作为受限迁移认证、幂等导入或 ACL 恢复的实现依据。
 
-还存在目标差异：旧脚本导入原生富文本 JSON 并继续建立旧项目文档绑定；本次目标是 DOCX/原格式进入 MagicDoc，由其独立管理。
-
-因此可复用转换和源摘要校验，不能照搬用户登录、远端匿名请求和旧发布流程。
+完整升级任务仍需完成第 6 节的接收端能力验证，并持久化转换产物、来源映射及验收结果。
 
 ### 4.3 升级包缺少转换运行环境
 
-[server/Dockerfile](../../server/Dockerfile) 的最终镜像是 Alpine + Go 服务，没有 Node，也没有 document-server 编译产物。
+[server/Dockerfile](../../server/Dockerfile) 的最终镜像是 Alpine + Go 服务，没有 Node，也没有离线转换工具的编译产物。
 
 [bootstrap.Run](../../server/internal/bootstrap/bootstrap.go) 在启动前执行 Goose 数据库迁移。当前没有文档升级任务。
 

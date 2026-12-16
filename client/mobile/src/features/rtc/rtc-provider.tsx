@@ -1,3 +1,13 @@
+import * as Crypto from "expo-crypto"
+import { getAccountAuthRuntime } from "@/data/auth/account-runtime-registry"
+import { createAccountId } from "@/data/auth/account-store"
+import { createMeetingSession } from "@/infrastructure/rtc/meeting-session"
+import { meetingOrigin } from "@/infrastructure/rtc/meeting-origin"
+import * as Clipboard from "expo-clipboard"
+import {
+  participantID,
+  participantMatches,
+} from "@chaitin/magicmeet/participant"
 import { ApiRequestError } from "@/data/api-client"
 import { resolvePrivatePushRoute } from "@/notifications/push-private-server-api"
 import * as Notifications from "expo-notifications"
@@ -28,7 +38,7 @@ import {
   incomingRTCInvitations,
   type RTCSession,
   type RTCTransport,
-} from "../../../../shared/rtc"
+} from "@chaitin/magicmeet"
 import { MobileRTCMedia } from "./rtc-media"
 import {
   createRTCDeviceID,
@@ -37,8 +47,10 @@ import {
 import { RTCMediaView } from "./rtc-media-view"
 
 const Context = createContext<{
+  moduleEnabled: boolean
   controller: RTCController
   media: MobileRTCMedia
+  copyMeetingLink: (id: string) => Promise<void>
 } | null>(null)
 export function MobileRTCProvider({ children }: { children: ReactNode }) {
   const { subscribeRTC } = useRealtime()
@@ -47,34 +59,196 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
   const runtime = useMemo(() => {
     const device = createRTCDeviceID()
     const api = createProtectedApiClient(session)
+    type Launch = { url: string; enabled: boolean }
+    let configuration: Launch = { url: "", enabled: false }
+    let pendingConfiguration: Promise<Launch> | undefined
+    const configurationListeners = new Set<() => void>()
+    const module = {
+      getSnapshot: () => configuration,
+      subscribe: (listener: () => void) => {
+        configurationListeners.add(listener)
+        return () => {
+          configurationListeners.delete(listener)
+        }
+      },
+    }
+    const loadLaunch = () => {
+      if (pendingConfiguration) return pendingConfiguration
+      pendingConfiguration = api
+        .request<Launch>("/api/client/rtc/launch", {
+          errorMessage: "会议服务暂不可用",
+        })
+        .then((value) => {
+          if (!value) throw new Error("会议服务尚未配置")
+          const next = {
+            url: value.enabled && value.url ? meetingOrigin(value.url) : "",
+            enabled: value.enabled && !!value.url,
+          }
+          configuration = next
+          configurationListeners.forEach((listener) => listener())
+          return next
+        })
+        .finally(() => {
+          pendingConfiguration = undefined
+        })
+      return pendingConfiguration
+    }
+    // The bootstrap endpoint uses the OIDC JSON envelope. Normalize only that
+    // response while preserving the protected account client's refresh fencing.
+    const bootstrapAPI = createProtectedApiClient(
+      session,
+      async (url, init) => {
+        const response = await fetch(url, init)
+        if (!response.ok) return response
+        return new Response(JSON.stringify({ data: await response.json() }), {
+          status: response.status,
+          headers: { "Content-Type": "application/json" },
+        })
+      },
+    )
     const media = new MobileRTCMedia()
-    const request: RTCTransport = async <T,>(
-      path: string,
-      method = "GET",
-      body?: Record<string, unknown>,
-      key?: string,
-    ) => {
-      const ringDevice = await getRTCRingDeviceID()
-      const value = await api.request<T>(`/api/client${path}`, {
-        method,
-        errorMessage: "通话请求失败",
-        timeoutMs: 10000,
-        headers: {
-          "Content-Type": "application/json",
-          "X-RTC-Device-ID": device,
-          "X-RTC-Ring-Device-ID": ringDevice,
-          ...(key ? { "Idempotency-Key": key } : {}),
-        },
-        body: body ? JSON.stringify(body) : undefined,
-      })
-      if (value === undefined) throw new Error("通话响应不正确")
-      return value
+    const accountAuth = getAccountAuthRuntime().optionsFor(
+      session,
+      createAccountId(session.url, session.userId),
+    )
+    let accountSnapshot:
+      Awaited<ReturnType<typeof accountAuth.auth>> | undefined
+    const transport = createMeetingSession({
+      chatURL: session.url,
+      userID: session.userId,
+      deviceID: device,
+      ringDeviceID: getRTCRingDeviceID,
+      launch: loadLaunch,
+      bootstrap: async (authorize_url, view_transaction) => {
+        const result = await bootstrapAPI.request<{
+          code: string
+          consume_url: string
+        }>("/api/client/auth/oidc-bootstrap", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ authorize_url, view_transaction }),
+          errorMessage: "会议自动登录失败",
+        })
+        if (!result) throw new Error("会议自动登录失败")
+        return result
+      },
+      assertCurrent: async () => {
+        accountSnapshot ??= await accountAuth.auth()
+        if (!(await accountAuth.isCurrent(accountSnapshot)))
+          throw new Error("账号登录已变化")
+      },
+      random: () => Crypto.randomUUID().replaceAll("-", ""),
+      challenge: async (value) =>
+        (
+          await Crypto.digestStringAsync(
+            Crypto.CryptoDigestAlgorithm.SHA256,
+            value,
+            { encoding: Crypto.CryptoEncoding.BASE64 },
+          )
+        )
+          .replaceAll("+", "-")
+          .replaceAll("/", "_")
+          .replace(/=+$/, ""),
+    })
+    const request: RTCTransport = transport.request
+    const copyMeetingLink = async (id: string) => {
+      const path = `/rtc/sessions/${id}/share-link`
+      type Share = {
+        share: { enabled: boolean; policy_version: number } | null
+        url?: string
+      }
+      const current = await request<Share>(path)
+      const copy = async (value: Share) => {
+        if (!value.url) throw new Error("会议链接暂不可用")
+        await Clipboard.setStringAsync(value.url)
+        Alert.alert("已复制会议链接")
+      }
+      if (current.url) {
+        await copy(current)
+        return
+      }
+      Alert.alert(
+        "开启会议分享",
+        "开启后，持有链接的 MagicChat 登录用户可以申请参会。匿名策略可在独立会议站设置。",
+        [
+          { text: "取消", style: "cancel" },
+          {
+            text: "开启并复制",
+            onPress: () => {
+              void request<Share>(
+                path,
+                "POST",
+                {
+                  action: "enable",
+                  expected_version: current.share?.policy_version ?? 0,
+                  allow_guests: false,
+                },
+                createRTCDeviceID(),
+              )
+                .then(copy)
+                .catch((error) => Alert.alert("分享失败", error.message))
+            },
+          },
+        ],
+      )
     }
     return {
+      module,
+      loadLaunch,
+      copyMeetingLink,
+      transport,
       media,
       controller: new RTCController(request, media, session.userId),
     }
   }, [session.id, session.url, session.userId, generation])
+  const configuration = useSyncExternalStore(
+    runtime.module.subscribe,
+    runtime.module.getSnapshot,
+  )
+  useEffect(() => {
+    let disposed = false
+    let loading = false
+    const refresh = async () => {
+      if (disposed || loading || AppState.currentState !== "active") return
+      loading = true
+      try {
+        const next = await runtime.loadLaunch()
+        if (disposed || !next.enabled) return
+        const state = runtime.controller.getSnapshot()
+        // Keep an established call on its original service until it is left.
+        if (
+          !state.busy &&
+          !state.mediaActive &&
+          !state.recovering &&
+          !(
+            state.selected && runtime.controller.isJoining(state.selected.id)
+          ) &&
+          (!state.selected?.connection ||
+            state.selected.connection.connection_phase === "left" ||
+            state.selected.status === "ended") &&
+          (!state.enabled || runtime.transport.origin !== next.url)
+        ) {
+          await runtime.transport.close()
+          if (!disposed) await runtime.controller.start()
+        }
+      } catch {
+        // A temporary settings failure must not interrupt an established call.
+      } finally {
+        loading = false
+      }
+    }
+    const timer = setInterval(() => {
+      void refresh()
+    }, 30000)
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") void refresh()
+    })
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      subscription.remove()
+    }
+  }, [runtime])
   useEffect(() => {
     let mounted = true
     const subscription = Notifications.addNotificationReceivedListener(
@@ -153,10 +327,19 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
     return () => {
       subscription.remove()
       runtime.controller.stop()
+      void runtime.transport.close()
     }
   }, [runtime])
   return (
-    <Context.Provider value={runtime}>
+    <Context.Provider
+      value={{
+        ...runtime,
+        moduleEnabled:
+          configuration.enabled &&
+          (!runtime.transport.origin ||
+            runtime.transport.origin === configuration.url),
+      }}
+    >
       {children}
       <CallHost />
     </Context.Provider>
@@ -173,6 +356,7 @@ export function useRTCConversationActions(
   return useMemo(() => {
     if (
       !runtime ||
+      !runtime.moduleEnabled ||
       !state?.enabled ||
       !conversation ||
       !["direct", "group"].includes(conversation.type)
@@ -180,7 +364,8 @@ export function useRTCConversationActions(
       return []
     const meeting = state.sessions.find(
       (s) =>
-        (s.conversation_id === conversation.id || s.conversation_ids?.includes(conversation.id)) &&
+        (s.conversation_id === conversation.id ||
+          s.conversation_ids?.includes(conversation.id)) &&
         s.status !== "ended" &&
         s.kind === "meeting",
     )
@@ -250,7 +435,8 @@ function CallHost() {
       controller.clearError()
     }
   }, [controller, s, state.error])
-  if (!state.enabled || !s) return null
+  if (!state.enabled || !s || (!runtime.moduleEnabled && !ownsConnection))
+    return null
   if (state.minimized && !showInvitation)
     return (
       <View style={{ position: "absolute", bottom: 28, right: 16 }}>
@@ -263,7 +449,9 @@ function CallHost() {
       </View>
     )
   const connected = s.connection?.connection_phase === "connected"
-  const me = s.participants.find((p) => p.user_id === controller.userId)
+  const me = s.participants.find((p) =>
+    participantMatches(p, controller.userId),
+  )
   const canManage = s.allowed_actions.includes("manage")
   const microphoneRequest = controller.microphoneRequest()
   const dismiss = () => {
@@ -302,6 +490,17 @@ function CallHost() {
         >
           {state.recovering ? "正在恢复通话连接" : status(s)}
         </Text>
+        {state.guestMeetings && canManage && (
+          <XGUIButton
+            onPress={() =>
+              void runtime
+                .copyMeetingLink(s.id)
+                .catch((error) => Alert.alert("分享失败", error.message))
+            }
+          >
+            复制会议链接
+          </XGUIButton>
+        )}
         {s.media_mode === "video" && <RTCMediaView media={media} session={s} />}
         {audioBlocked && (
           <View style={{ gap: 8 }}>
@@ -364,12 +563,16 @@ function CallHost() {
           {s.allowed_actions.includes("accept") && (
             <>
               <XGUIButton
+                testID="rtc-accept"
+                accessibilityLabel="接听"
                 disabled={state.busy}
                 onPress={() => void controller.accept(s)}
               >
                 接听
               </XGUIButton>
               <XGUIButton
+                testID="rtc-reject"
+                accessibilityLabel="拒绝"
                 variant="danger"
                 disabled={state.busy}
                 onPress={() => void controller.reject(s)}
@@ -388,7 +591,7 @@ function CallHost() {
           )}
           {s.connections.some(
             (c) =>
-              c.user_id === controller.userId &&
+              participantMatches(c, controller.userId) &&
               c.id !== s.connection?.id &&
               c.status !== "left",
           ) && (
@@ -450,7 +653,7 @@ function CallHost() {
                   onPress={() =>
                     void controller.update(
                       { hand_raised: !me?.hand_raised },
-                      controller.userId,
+                      me ? participantID(me) : undefined,
                     )
                   }
                 >
@@ -502,7 +705,7 @@ function CallHost() {
           .filter((p) => !p.removed)
           .map((p, index) => (
             <View
-              key={p.user_id}
+              key={participantID(p)}
               style={{
                 gap: 8,
                 borderTopWidth: 1,
@@ -511,11 +714,12 @@ function CallHost() {
               }}
             >
               <Text style={{ color: colors.textPrimary }}>
-                {p.user_id === controller.userId
+                {participantMatches(p, controller.userId)
                   ? "我"
-                  : (s.members?.find((m) => m.user_id === p.user_id)?.name ??
-                    `成员 ${index + 1}`)}{" "}
-                ·{" "}
+                  : (s.members?.find(
+                      (m) => participantID(m) === participantID(p),
+                    )?.name ?? `成员 ${index + 1}`)}{" "}
+                · {p.kind === "guest" ? "访客 · " : ""}
                 {p.role === "host"
                   ? "主持人"
                   : p.role === "cohost"
@@ -524,7 +728,7 @@ function CallHost() {
                 {p.hand_raised ? " · 已举手" : ""}
                 {p.audio_blocked ? " · 禁止音频" : ""}
               </Text>
-              {canManage && p.user_id !== controller.userId && (
+              {canManage && !participantMatches(p, controller.userId) && (
                 <View
                   style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}
                 >
@@ -537,11 +741,13 @@ function CallHost() {
                       p.microphone_blocked ||
                       !s.connections.some(
                         (c) =>
-                          c.user_id === p.user_id &&
+                          participantID(c) === participantID(p) &&
                           c.connection_phase === "connected",
                       )
                     }
-                    onPress={() => void controller.requestMicrophone(p.user_id)}
+                    onPress={() =>
+                      void controller.requestMicrophone(participantID(p))
+                    }
                   >
                     请求开麦
                   </XGUIButton>
@@ -551,24 +757,26 @@ function CallHost() {
                     onPress={() =>
                       void controller.update(
                         { audio_blocked: !p.audio_blocked },
-                        p.user_id,
+                        participantID(p),
                       )
                     }
                   >
                     {p.audio_blocked ? "允许音频" : "禁止音频"}
                   </XGUIButton>
-                  <XGUIButton
-                    size="mini"
-                    variant="secondary"
-                    onPress={() =>
-                      void controller.update(
-                        { role: p.role === "cohost" ? "member" : "cohost" },
-                        p.user_id,
-                      )
-                    }
-                  >
-                    联席主持人
-                  </XGUIButton>
+                  {p.kind !== "guest" && p.role !== "host" && (
+                    <XGUIButton
+                      size="mini"
+                      variant="secondary"
+                      onPress={() =>
+                        void controller.update(
+                          { role: p.role === "cohost" ? "member" : "cohost" },
+                          participantID(p),
+                        )
+                      }
+                    >
+                      联席主持人
+                    </XGUIButton>
+                  )}
                   <XGUIButton
                     size="mini"
                     variant="danger"
@@ -576,7 +784,10 @@ function CallHost() {
                       action(
                         "移除参会成员",
                         () =>
-                          void controller.update({ removed: true }, p.user_id),
+                          void controller.update(
+                            { removed: true },
+                            participantID(p),
+                          ),
                       )
                     }
                   >
@@ -592,6 +803,8 @@ function CallHost() {
             {s.members
               ?.filter(
                 (m) =>
+                  m.kind !== "guest" &&
+                  !!m.user_id &&
                   m.user_id !== controller.userId &&
                   !s.connections.some(
                     (c) => c.user_id === m.user_id && c.status !== "left",
@@ -603,7 +816,7 @@ function CallHost() {
                   variant="secondary"
                   size="mini"
                   disabled={state.busy}
-                  onPress={() => void controller.invite([m.user_id])}
+                  onPress={() => void controller.invite([m.user_id!])}
                 >
                   {m.name}
                 </XGUIButton>
@@ -654,7 +867,11 @@ export function RTCConversationButtons({
 
 export function RTCRecordButton({ sessionId }: { sessionId: string }) {
   const runtime = useContext(Context)
-  return runtime ? (
+  const state = useSyncExternalStore(
+    runtime?.controller.subscribe ?? emptySubscribe,
+    runtime?.controller.getSnapshot ?? emptySnapshot,
+  )
+  return runtime?.moduleEnabled && state?.enabled ? (
     <XGUIButton
       variant="secondary"
       size="mini"
@@ -667,12 +884,14 @@ export function RTCRecordButton({ sessionId }: { sessionId: string }) {
 
 export function RTCNotificationRoute() {
   const runtime = useContext(Context)
+  const controller = runtime?.controller
+  const moduleEnabled = runtime?.moduleEnabled
   const params = useLocalSearchParams<{ rtcSessionId?: string }>()
   const id = typeof params.rtcSessionId === "string" ? params.rtcSessionId : ""
   useEffect(() => {
-    if (runtime && /^[a-f0-9-]{36}$/i.test(id))
-      void runtime.controller.openRecord(id)
-  }, [runtime, id])
+    if (moduleEnabled && controller && /^[a-f0-9-]{36}$/i.test(id))
+      void controller.openRecord(id)
+  }, [controller, moduleEnabled, id])
   return null
 }
 export function MobileRTCSettings() {
@@ -683,7 +902,7 @@ export function MobileRTCSettings() {
     runtime?.controller.subscribe ?? emptySubscribe,
     runtime?.controller.getSnapshot ?? emptySnapshot,
   )
-  if (!runtime || !state?.enabled) return null
+  if (!runtime?.moduleEnabled || !state?.enabled) return null
   const p = state.preferences
   return (
     <>

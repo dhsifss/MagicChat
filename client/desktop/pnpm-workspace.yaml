@@ -1,8 +1,21 @@
 packages:
   - "."
+  - "../../vendor/magicmeet/packages/client"
 
 allowBuilds:
   agent-browser: false
   electron: true
   electron-winstaller: false
   esbuild: true
+
+syncInjectedDepsAfterScripts:
+  - build
+
+injectWorkspacePackages: true
+
+# Each host has an independent dependency graph; never relink the SDK to its
+# shared source directory when peer versions happen to match.
+dedupeInjectedDeps: false
+
+# A new submodule commit can change SDK source without changing its manifest.
+optimisticRepeatInstall: false

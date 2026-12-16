@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { ApiRequestError } from "@/data/api-client"
-import { rtcErrorCode } from "../../shared/rtc.ts"
+import { rtcErrorCode } from "@chaitin/magicmeet"
 
 test("normalizes actual mobile and browser transport errors without losing business codes", () => {
   assert.equal(

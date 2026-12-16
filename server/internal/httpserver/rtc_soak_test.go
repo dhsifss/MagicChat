@@ -1,22 +1,19 @@
 package httpserver
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"net/http"
-	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"app/internal/application/rtc"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	lk "github.com/livekit/protocol/livekit"
 	lksdk "github.com/livekit/server-sdk-go/v2"
@@ -45,6 +42,10 @@ func (r *rtcSoakResources) sample(db *sql.DB) {
 }
 
 func rtcSoakMediaHealth(mode string, audio, video [][]rtcSourceCounter, now time.Time) error {
+	return rtcSoakMediaHealthBudget(mode, audio, video, now, len(audio)-1)
+}
+
+func rtcSoakMediaHealthBudget(mode string, audio, video [][]rtcSourceCounter, now time.Time, audioLimit int) error {
 	total := len(audio)
 	for receiver := range audio {
 		for publisher := range audio[receiver] {
@@ -69,10 +70,14 @@ func rtcSoakMediaHealth(mode string, audio, video [][]rtcSourceCounter, now time
 				}
 				return nil
 			}
-			if err := check("microphone", &audio[receiver][publisher]); err != nil {
-				return err
-			}
 			distance := (publisher - receiver + total) % total
+			if distance <= audioLimit {
+				if err := check("microphone", &audio[receiver][publisher]); err != nil {
+					return err
+				}
+			} else if audio[receiver][publisher].packets.Load() != 0 {
+				return fmt.Errorf("unexpected audio subscription receiver=%d publisher=%d", receiver, publisher)
+			}
 			if mode == "video" && distance <= 4 {
 				if err := check("camera", &video[receiver][publisher]); err != nil {
 					return err
@@ -85,31 +90,11 @@ func rtcSoakMediaHealth(mode string, audio, video [][]rtcSourceCounter, now time
 
 // This intentionally requires opt-in: it starts 100 real clients. Encoded media
 // is synthetic; it measures packet transport, not client decoding or device heat.
-func TestRTCLiveKitParticipantSoak(t *testing.T) {
-	if os.Getenv("LIVEKIT_TEST_SOAK") != "true" {
-		t.Skip("LIVEKIT_TEST_SOAK=true is not configured")
-	}
-	if os.Getenv("POSTGRES_TEST_DSN") == "" {
-		t.Fatal("soak test requires an isolated POSTGRES_TEST_DSN")
-	}
-	duration := 60 * time.Second
-	if raw := os.Getenv("LIVEKIT_TEST_SOAK_DURATION"); raw != "" {
-		var err error
-		duration, err = time.ParseDuration(raw)
-		if err != nil || duration < 5*time.Second || duration > 24*time.Hour {
-			t.Fatal("LIVEKIT_TEST_SOAK_DURATION must be between 5s and 24h")
-		}
-	}
-	for _, tc := range []struct {
-		mode    string
-		members int
-	}{{"audio", rtc.MaxMeetingParticipants}, {"video", rtc.MaxMeetingParticipants}} {
-		t.Run(tc.mode, func(t *testing.T) { runRTCParticipantSoak(t, tc.mode, tc.members, duration) })
-	}
-}
 
-func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.Duration) {
-	f := newRTCMediaFixture(t, "devkey", "secretsecretsecretsecretsecretsecret", nil, "group")
+func runRTCParticipantSoakFixture(t *testing.T, f *rtcMediaFixture, mode string, total int, duration time.Duration) {
+	audioLimit := min(16, total-1)
+	t.Logf("media_budget microphones_per_client=%d cameras_per_client=%d", audioLimit, map[string]int{"audio": 0, "video": 4}[mode])
+
 	// The extra eligible member exercises the business limit after all seats fill.
 	for len(f.users) <= total {
 		index := len(f.users)
@@ -124,12 +109,13 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 			t.Fatal(err)
 		}
 		f.users = append(f.users, user)
-		f.cookies = append(f.cookies, loginAsUser(t, f.server, user.Email))
+		f.cookies = append(f.cookies, loginRTCTestUser(t, f.server, user.Email))
 	}
 	id := f.request(0, "/sessions", map[string]any{"conversation_id": f.conversation.ID, "media_mode": mode})["id"].(string)
 	waitRTC(t, 15*time.Second, func() bool { return f.request(0, "/sessions/"+id, nil)["status"] == "open" })
 	rooms := make([]*lksdk.Room, total)
 	identities := make(map[string]int, total)
+	callbackErrors := make(chan error, total*total)
 	audio := make([][]rtcSourceCounter, total)
 	video := make([][]rtcSourceCounter, total)
 	for i := range rooms {
@@ -146,10 +132,13 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 				return
 			}
 			visible := (publisher - index + total) % total
-			subscribe := pub.Source() == lk.TrackSource_MICROPHONE || (pub.Source() == lk.TrackSource_CAMERA && visible > 0 && visible <= 4)
+			subscribe := (pub.Source() == lk.TrackSource_MICROPHONE && visible > 0 && visible <= audioLimit) || (pub.Source() == lk.TrackSource_CAMERA && visible > 0 && visible <= 4)
 			if subscribe {
 				if err := pub.SetSubscribed(true); err != nil {
-					t.Errorf("subscribe member=%d publisher=%d: %v", index, publisher, err)
+					select {
+					case callbackErrors <- fmt.Errorf("subscribe member=%d publisher=%d: %w", index, publisher, err):
+					default:
+					}
 				}
 			}
 		}
@@ -178,7 +167,7 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 		join := f.request(i, "/sessions/"+id+"/join", map[string]any{})
 		identity := join["snapshot"].(map[string]any)["connection"].(map[string]any)["identity"].(string)
 		identities[identity] = i
-		room, err := lksdk.ConnectToRoomWithToken(f.cfg.RTC.LiveKitURL, join["token"].(string), cb, lksdk.WithAutoSubscribe(false), lksdk.WithConnectTimeout(12*time.Second))
+		room, err := lksdk.ConnectToRoomWithToken(f.livekitURL, join["token"].(string), cb, lksdk.WithAutoSubscribe(false), lksdk.WithConnectTimeout(12*time.Second))
 		if err != nil {
 			t.Fatalf("join member=%d: %v", i, err)
 		}
@@ -188,26 +177,17 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 			return f.request(i, "/sessions/"+id, nil)["connection"].(map[string]any)["connection_phase"] == "connected"
 		})
 	}
-	// Try an actual authenticated join from the extra account.
-	req, _ := http.NewRequest("POST", f.server.URL+"/api/client/rtc/sessions/"+id+"/join", bytes.NewBufferString("{}"))
-	req.AddCookie(f.cookies[total])
-	req.Header.Set("Origin", f.server.URL)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-RTC-Device-ID", "extra-device")
-	req.Header.Set("Idempotency-Key", fmt.Sprintf("extra-%s", mode))
-	response, err := f.server.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rejected struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	err = json.NewDecoder(response.Body).Decode(&rejected)
-	_ = response.Body.Close()
-	if err != nil || response.StatusCode != 409 || rejected.Error.Code != "capacity_reached" {
-		t.Fatalf("extra participant not rejected at %d: status=%d code=%s err=%v", total, response.StatusCode, rejected.Error.Code, err)
+	// Production capacity checks are relevant only when the full 100 seats are
+	// occupied; small native direct-connection smoke tests focus on media lifecycle.
+	if total == 100 {
+		caller, err := f.nativeClient(total, "extra-device")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = caller.request(f.ctx, "POST", "/sessions/"+id+"/join", map[string]any{})
+		if err == nil || !strings.Contains(err.Error(), "capacity_reached") {
+			t.Fatalf("extra participant not rejected: %v", err)
+		}
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	var writers sync.WaitGroup
@@ -256,7 +236,7 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 		}
 	})
 	waitRTC(t, 45*time.Second, func() bool {
-		readinessError = rtcSoakMediaHealth(mode, audio, video, time.Now())
+		readinessError = rtcSoakMediaHealthBudget(mode, audio, video, time.Now(), audioLimit)
 		return readinessError == nil
 	})
 	countPackets := func() (audioPackets, videoPackets int64) {
@@ -286,15 +266,30 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	nextProgress := time.Minute
+	unconnectedSince := make([]time.Time, len(rooms))
 	for time.Since(started) < duration {
 		<-ticker.C
 		resources.sample(db)
-		if err := rtcSoakMediaHealth(mode, audio, video, time.Now()); err != nil {
+		select {
+		case err := <-callbackErrors:
+			t.Fatal(err)
+		default:
+		}
+		if err := rtcSoakMediaHealthBudget(mode, audio, video, time.Now(), audioLimit); err != nil {
 			t.Fatal(err)
 		}
 		for i, room := range rooms {
 			if room.ConnectionState() != lksdk.ConnectionStateConnected {
-				t.Fatalf("member %d left during soak", i)
+				if unconnectedSince[i].IsZero() {
+					unconnectedSince[i] = time.Now()
+					t.Logf("member %d transport state=%s; observing SDK recovery within the media stall budget", i, room.ConnectionState())
+				}
+				if time.Since(unconnectedSince[i]) > 5*time.Second {
+					t.Fatalf("member %d did not recover during soak: state=%s", i, room.ConnectionState())
+				}
+			} else if !unconnectedSince[i].IsZero() {
+				t.Logf("member %d transport recovered after %s", i, time.Since(unconnectedSince[i]).Round(time.Millisecond))
+				unconnectedSince[i] = time.Time{}
 			}
 		}
 		if elapsed := time.Since(started); elapsed >= nextProgress {
@@ -312,7 +307,8 @@ func runRTCParticipantSoak(t *testing.T, mode string, total int, duration time.D
 	f.request(0, "/sessions/"+id+"/end", map[string]any{})
 	waitRTC(t, 15*time.Second, func() bool {
 		var leases int64
-		if err := f.db.Model(&store.RTCUserLease{}).Where("session_id = ?", id).Count(&leases).Error; err != nil {
+		stateDB, leaseTable := f.remoteDB, "rtc_principal_leases"
+		if err := stateDB.Table(leaseTable).Where("session_id = ?", id).Count(&leases).Error; err != nil {
 			return false
 		}
 		return leases == 0

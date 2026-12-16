@@ -1,13 +1,10 @@
 package oidcprovider
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
@@ -20,7 +17,7 @@ import (
 	messageapp "app/internal/application/message"
 	"app/internal/auth"
 	"app/internal/store"
-	"github.com/ory/fosite"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -31,6 +28,10 @@ type NotificationTarget struct {
 	ID   string `json:"id"`
 }
 type notificationBatchRequest struct {
+	Title         string               `json:"title,omitempty"`
+	Format        string               `json:"format,omitempty"`
+	MessageType   string               `json:"message_type,omitempty"`
+	Content       json.RawMessage      `json:"content,omitempty"`
 	IntegrationID string               `json:"integration_id"`
 	ResourceID    string               `json:"resource_id"`
 	OperationKey  string               `json:"operation_key"`
@@ -55,37 +56,38 @@ func validOperationKey(key string) bool {
 	return len(key) > 0 && len(key) <= 128 && strings.IndexFunc(key, func(c rune) bool { return c < 33 || c > 126 }) < 0
 }
 
-func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, deps IntegrationDependencies) func() {
-	req, ok := s.integrationAuth(w, r, "messages.documents.send", true)
+func (s *Service) messageNotifications(w http.ResponseWriter, r *http.Request, deps IntegrationDependencies) func() {
+	scope := "messages.documents.send"
+	if notificationMessageType(r) != "document" {
+		scope = "messages.notifications.send"
+	}
+	req, ok := s.integrationAuth(w, r, scope, true)
 	if !ok {
 		return nil
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		fail(w, 400, "invalid_request")
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil {
-		fail(w, 400, "invalid_request")
-		return nil
-	}
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	_, batch := fields["targets"]
-	if _, exists := fields["operation_key"]; exists {
-		batch = true
-	}
-	if _, exists := fields["integration_id"]; exists {
-		batch = true
-	}
-	if !batch {
-		return s.documentNotificationLegacyAtomic(w, r, deps, req, raw)
-	}
 	var input notificationBatchRequest
-	if decodeJSON(r, &input) != nil || !documentResourceID.MatchString(input.ResourceID) || !validOperationKey(input.OperationKey) || len(input.Targets) < 1 || len(input.Targets) > 100 {
+	if decodeJSON(r, &input) != nil || (scope == "messages.documents.send" && !documentResourceID.MatchString(input.ResourceID)) || !validOperationKey(input.OperationKey) || len(input.Targets) < 1 || len(input.Targets) > 100 {
 		fail(w, 400, "invalid_request")
 		return nil
+	}
+	if scope == "messages.notifications.send" {
+		if (input.MessageType != "text" && input.MessageType != "markdown" && input.MessageType != "card") || !validNotificationContent(input.MessageType, input.Content) || input.ResourceID != "" {
+			fail(w, 400, "invalid_message")
+			return nil
+		}
+	} else if input.MessageType != "" && input.MessageType != "document" {
+		fail(w, 400, "invalid_message")
+		return nil
+	}
+	if scope == "messages.documents.send" {
+		if input.Format == "" {
+			input.Format = "document"
+		}
+		if !validDocumentNotification(input.Title, input.Format) || len(input.Content) > 0 {
+			fail(w, 400, "invalid_document_content")
+			return nil
+		}
 	}
 	if !validDocumentIntegrationID(input.IntegrationID) {
 		fail(w, 400, "invalid_request")
@@ -95,8 +97,8 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 		fail(w, 403, "integration_mismatch")
 		return nil
 	}
-	// An optional compatibility header cannot select a different operation.
-	if keys := r.Header.Values("Idempotency-Key"); len(keys) > 1 || (len(keys) == 1 && keys[0] != input.OperationKey) {
+	// An operation has one canonical key in the body.
+	if len(r.Header.Values("Idempotency-Key")) > 0 {
 		fail(w, 400, "invalid_idempotency_key")
 		return nil
 	}
@@ -116,8 +118,8 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 	encoded, _ := json.Marshal(input)
 	digest := auth.HashSessionToken(string(encoded))
 	reg, _ := s.Storage.Registration(input.IntegrationID)
-	if reg.NotificationAppID == "" || deps.SendNotification == nil {
-		fail(w, 503, "notification_app_not_configured")
+	if deps.SendNotification == nil {
+		fail(w, 503, "notification_delivery_unavailable")
 		return nil
 	}
 	actor := req.GetSession().GetSubject()
@@ -127,6 +129,7 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 	var operationFailure *notificationFailure
 	// A lock per operation permits unrelated shares to proceed independently,
 	// while retries on different replicas still share the same durable receipt.
+	var err error
 	err = s.Storage.db(r.Context()).Transaction(func(tx *gorm.DB) error {
 		initial := notificationReceipt{Digest: digest}
 		for _, target := range input.Targets {
@@ -140,17 +143,11 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "kind = ? AND key = ?", "integration_notice_batch", key).Error; err != nil {
 			return err
 		}
-		if legacy, err := legacyNotificationDigest(tx, key); err != nil {
-			return err
-		} else if legacy != "" {
-			return &notificationFailure{409, "idempotency_conflict"}
-		}
-		// Keep the normalized operation reservation even when the reverse
-		// check is temporarily unavailable. Roll back delivery work separately,
-		// so a changed retry cannot repurpose the same key after a 503.
+		// Reserve the normalized payload before delivery. Failed target writes
+		// roll back separately; retries cannot repurpose an existing operation key.
 		workErr := tx.Transaction(func(tx *gorm.DB) error {
 			ctx := context.WithValue(r.Context(), transactionKey{}, tx)
-			if _, err := s.Authenticate(ctx, bearer(r), "messages.documents.send", true); err != nil {
+			if _, err := s.Authenticate(ctx, bearer(r), scope, true); err != nil {
 				return notificationAuthenticationFailure(err)
 			}
 			if json.Unmarshal([]byte(row.Payload), &receipt) != nil {
@@ -174,41 +171,9 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 			if !pending {
 				return nil
 			}
-			check := DocumentAccessRequest{IntegrationID: input.IntegrationID, Subject: actor, SID: s.SID(reg.ID, req.GetSession().(*Session).ParentID), ResourceID: input.ResourceID, OperationKey: input.OperationKey, Targets: input.Targets, RequestDigest: digest}
-			if deps.PrepareDocumentCheck != nil {
-				deps.PrepareDocumentCheck(check)
-				return &notificationFailure{202, "document_check_pending"}
-			}
-			started := time.Now().UTC()
-			verifyCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			var access DocumentAccessResult
-			if deps.CheckDocument != nil {
-				access, err = deps.CheckDocument(verifyCtx, check)
-			} else {
-				access, err = s.checkDocumentHTTP(verifyCtx, reg, check)
-			}
-			cancel()
-			if err != nil {
-				return &notificationFailure{503, "document_access_check_unavailable"}
-			}
-			if !access.Allowed {
-				return &notificationFailure{403, "document_access_denied"}
-			}
-			access.ValidUntil = minTime(access.ValidUntil, started.Add(5*time.Second))
-			if !validDocumentAccess(access, started) {
-				return &notificationFailure{503, "document_access_check_unavailable"}
-			}
-			// Recheck after a potentially slow reverse call; it cannot extend an
-			// expired user delegation or become a reusable permission cache.
-			if _, err := s.Authenticate(ctx, bearer(r), "messages.documents.send", true); err != nil {
-				return notificationAuthenticationFailure(err)
-			}
 			for i, target := range input.Targets {
 				if !receipt.Results[i].Retryable {
 					continue
-				}
-				if !access.ValidUntil.After(time.Now()) {
-					return &notificationFailure{503, "document_access_check_expired"}
 				}
 				result := notificationTargetResult{NotificationTarget: target, Status: "failed"}
 				visible, err := s.notificationTarget(ctx, req, target.Type, target.ID)
@@ -231,8 +196,11 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 						continue
 					}
 				}
-				card, _ := json.Marshal(map[string]string{"type": "card", "title": access.Title, "description": documentFormatLabels[access.Format], "url": "/documents/external/" + url.PathEscape(reg.ID) + "/" + input.ResourceID})
-				command := NotificationCommand{AppID: reg.NotificationAppID, ActorID: actor, IdempotencyKey: "oidc:" + auth.HashSessionToken(key+"\x00"+target.Type+"\x00"+target.ID), Body: card}
+				card, _ := json.Marshal(map[string]string{"type": "card", "title": input.Title, "description": documentFormatLabels[input.Format], "url": "/documents/external/" + url.PathEscape(reg.ID) + "/" + input.ResourceID})
+				command := NotificationCommand{ClientID: reg.ID, ActorID: actor, IdempotencyKey: "oidc:" + auth.HashSessionToken(key+"\x00"+target.Type+"\x00"+target.ID), Body: card, MessageType: input.MessageType}
+				if scope == "messages.notifications.send" {
+					command.Body = input.Content
+				}
 				if target.Type == "group" {
 					command.ConversationID = target.ID
 				} else {
@@ -260,10 +228,7 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 				}
 				receipt.Results[i] = result
 			}
-			if !access.ValidUntil.After(time.Now()) {
-				return &notificationFailure{503, "document_access_check_expired"}
-			}
-			if _, err := s.Authenticate(ctx, bearer(r), "messages.documents.send", true); err != nil {
+			if _, err := s.Authenticate(ctx, bearer(r), scope, true); err != nil {
 				return notificationAuthenticationFailure(err)
 			}
 			payload, err = json.Marshal(receipt)
@@ -316,84 +281,6 @@ func (s *Service) DocumentNotifications(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (s *Service) documentNotificationLegacyAtomic(w http.ResponseWriter, r *http.Request, deps IntegrationDependencies, req fosite.AccessRequester, raw []byte) func() {
-	reg, _ := s.Storage.Registration(req.GetClient().GetID())
-	if reg.NotificationAppID == "" || deps.SendNotification == nil {
-		return s.documentNotificationLegacy(w, r, deps, req)
-	}
-	validation := r.Clone(r.Context())
-	validation.Body = io.NopCloser(bytes.NewReader(raw))
-	input, key, validationFailure := parseLegacyNotification(w, validation, reg)
-	if validationFailure != nil {
-		fail(w, validationFailure.status, validationFailure.code)
-		return nil
-	}
-	canonical, _ := json.Marshal(input)
-	digest := "legacy:" + auth.HashSessionToken(string(canonical))
-	client, actor := req.GetClient().GetID(), req.GetSession().GetSubject()
-	recordKey := auth.HashSessionToken(client + "\x00" + actor + "\x00" + key)
-	rec := httptest.NewRecorder()
-	for k, v := range w.Header() {
-		rec.Header()[k] = slices.Clone(v)
-	}
-	var publish func()
-	err := s.Storage.db(r.Context()).Transaction(func(tx *gorm.DB) error {
-		payload, _ := json.Marshal(notificationReceipt{Digest: digest})
-		row := store.OIDCRecord{Kind: "integration_notice_batch", Key: recordKey, ClientID: client, Subject: actor, Active: true, ExpiresAt: time.Now().UTC().Add(30 * 24 * time.Hour), Payload: string(payload)}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
-			return err
-		}
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&row, "kind = ? AND key = ?", "integration_notice_batch", recordKey).Error; err != nil {
-			return err
-		}
-		if legacy, err := legacyNotificationDigest(tx, recordKey); err != nil {
-			return err
-		} else if legacy != "" && "legacy:"+legacy != digest {
-			return &notificationFailure{409, "idempotency_conflict"}
-		}
-		var receipt notificationReceipt
-		if json.Unmarshal([]byte(row.Payload), &receipt) != nil {
-			return errors.New("invalid notification reservation")
-		}
-		if receipt.Digest != digest {
-			return &notificationFailure{409, "idempotency_conflict"}
-		}
-		publish = s.documentNotificationLegacy(rec, r.WithContext(context.WithValue(r.Context(), transactionKey{}, tx)), deps, req)
-		return nil
-	})
-	if err != nil {
-		var failure *notificationFailure
-		if errors.As(err, &failure) {
-			fail(w, failure.status, failure.code)
-		} else {
-			fail(w, 500, "server_error")
-		}
-		return nil
-	}
-	for k, v := range rec.Header() {
-		w.Header()[k] = v
-	}
-	w.WriteHeader(rec.Code)
-	_, _ = w.Write(rec.Body.Bytes())
-	return publish
-}
-
-func legacyNotificationDigest(db *gorm.DB, key string) (string, error) {
-	var row store.OIDCRecord
-	err := db.Select("payload").First(&row, "kind = ? AND key = ?", "integration_notice", key).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	var saved struct{ Digest string }
-	if json.Unmarshal([]byte(row.Payload), &saved) != nil || saved.Digest == "" {
-		return "", errors.New("invalid legacy notification receipt")
-	}
-	return saved.Digest, nil
-}
-
 func validDocumentIntegrationID(id string) bool {
 	return id != "" && len(id) <= 120 && id != "." && id != ".." && strings.IndexFunc(id, func(c rune) bool {
 		return unicode.IsControl(c) || unicode.IsSpace(c) || strings.ContainsRune("/\\?#", c)
@@ -433,10 +320,9 @@ func notificationSendFailure(err error) (code string, retryable bool, retryAfter
 	}
 }
 
-func validDocumentAccess(result DocumentAccessResult, started time.Time) bool {
-	return strings.TrimSpace(result.Title) != "" && utf8.ValidString(result.Title) && utf8.RuneCountInString(result.Title) <= 500 && strings.IndexFunc(result.Title, unicode.IsControl) < 0 &&
-		slices.Contains([]string{"document", "markdown", "spreadsheet", "presentation", "pdf", "diagram"}, result.Format) &&
-		result.ValidUntil.After(time.Now()) && !result.ValidUntil.After(started.Add(5*time.Second))
+func validDocumentNotification(title, format string) bool {
+	_, known := documentFormatLabels[format]
+	return known && strings.TrimSpace(title) != "" && utf8.ValidString(title) && utf8.RuneCountInString(title) <= 500 && strings.IndexFunc(title, unicode.IsControl) < 0
 }
 
 var documentFormatLabels = map[string]string{"document": "Word 文档", "markdown": "Markdown 文档", "spreadsheet": "Excel 表格", "presentation": "PowerPoint 演示文稿", "pdf": "PDF 文档", "diagram": "图表文档"}

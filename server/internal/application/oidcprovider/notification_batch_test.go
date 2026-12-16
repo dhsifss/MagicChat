@@ -3,7 +3,6 @@ package oidcprovider
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -12,38 +11,30 @@ import (
 	"time"
 
 	messageapp "app/internal/application/message"
-	"app/internal/auth"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-func allowDocumentBatch(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-	return DocumentAccessResult{Allowed: true, Title: "Trusted document", Format: "document", ValidUntil: time.Now().UTC().Add(4 * time.Second)}, nil
-}
 func sendDocumentBatch(s *Service, token string, input notificationBatchRequest, deps IntegrationDependencies) (*httptest.ResponseRecorder, func()) {
+	input.MessageType = "document"
 	data, _ := json.Marshal(input)
-	r := httptest.NewRequest("POST", "https://chat.example/integrations/v1/document-notifications", strings.NewReader(string(data)))
+	r := httptest.NewRequest("POST", "https://chat.example/integrations/v1/notifications", strings.NewReader(string(data)))
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
-	return w, s.DocumentNotifications(w, r, deps)
+	return w, s.Notifications(w, r, deps)
 }
 func TestNotificationBatchCanonicalRetriesRetainPerTargetResults(t *testing.T) {
 	f := integrationSetup(t)
 	if err := f.db.Model(&store.Conversation{}).Where("id = ?", f.group.ID).Update("posting_policy", store.ConversationPostingPolicyMuted).Error; err != nil {
 		t.Fatal(err)
 	}
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "share-01", Targets: []NotificationTarget{{"user", f.other.ID}, {"group", f.group.ID}, {"user", f.user.ID}, {"user", f.other.ID}}}
+	input := notificationBatchRequest{Title: "Trusted document", Format: "document", IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "share-01", Targets: []NotificationTarget{{"user", f.other.ID}, {"group", f.group.ID}, {"user", f.user.ID}, {"user", f.other.ID}}}
 	calls := map[string]int{}
-	checks, published := 0, 0
-	deps := IntegrationDependencies{CheckDocument: func(ctx context.Context, req DocumentAccessRequest) (DocumentAccessResult, error) {
-		checks++
-		if req.Subject != f.user.ID || req.SID != f.s.SID("magicdoc", f.parent.ID) || req.IntegrationID != "magicdoc" || len(req.Targets) != 3 || len(req.RequestDigest) != 64 {
-			t.Fatalf("invalid access-check: %#v", req)
-		}
-		return allowDocumentBatch(ctx, req)
-	}, SendNotification: func(_ context.Context, tx *gorm.DB, cmd NotificationCommand) (NotificationResult, func(), error) {
-		if cmd.AppID != f.app.ID || cmd.ActorID != f.user.ID || cmd.ConversationID != "" {
+	published := 0
+	deps := IntegrationDependencies{SendNotification: func(_ context.Context, tx *gorm.DB, cmd NotificationCommand) (NotificationResult, func(), error) {
+		if cmd.ClientID != "magicdoc" || cmd.ActorID != f.user.ID || cmd.ConversationID != "" {
 			t.Fatalf("invalid sender: %#v", cmd)
 		}
 		var card struct{ Title, URL string }
@@ -90,8 +81,8 @@ func TestNotificationBatchCanonicalRetriesRetainPerTargetResults(t *testing.T) {
 	}
 	w, publish = sendDocumentBatch(service, f.userToken, input, deps)
 	third := checkResponse(t, w, 200)
-	if third["sent"] != float64(2) || publish != nil || published != 2 || checks != 2 || calls[f.user.ID] != 1 || calls[f.other.ID] != 2 {
-		t.Fatalf("duplicate retry: %s checks=%d sends=%v published=%d", w.Body.String(), checks, calls, published)
+	if third["sent"] != float64(2) || publish != nil || published != 2 || calls[f.user.ID] != 1 || calls[f.other.ID] != 2 {
+		t.Fatalf("duplicate retry: %s sends=%v published=%d", w.Body.String(), calls, published)
 	}
 	results := third["results"].([]any)
 	if results[0].(map[string]any)["code"] != "group_muted" || results[0].(map[string]any)["retryable"] != false {
@@ -100,57 +91,34 @@ func TestNotificationBatchCanonicalRetriesRetainPerTargetResults(t *testing.T) {
 	input.ResourceID = "other"
 	w, _ = sendDocumentBatch(f.s, f.userToken, input, deps)
 	checkResponse(t, w, 409)
-	if checks != 2 {
-		t.Fatal("conflicting request reached the document provider")
-	}
+
 }
 
-func TestNotificationBatchRejectsUntrustedOrExpiredDocumentChecks(t *testing.T) {
+func TestNotificationBatchValidatesCallerMetadataAndIdentity(t *testing.T) {
 	f := integrationSetup(t)
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "operation", Targets: []NotificationTarget{{"group", f.group.ID}}}
 	sends := 0
 	deps := IntegrationDependencies{SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
 		sends++
-		return NotificationResult{MessageID: "never"}, nil, nil
+		return NotificationResult{MessageID: "one"}, nil, nil
 	}}
-	for _, tc := range []struct {
-		name   string
-		check  func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error)
-		status int
-	}{
-		{"missing", nil, 503},
-		{"offline", func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-			return DocumentAccessResult{}, errors.New("offline")
-		}, 503},
-		{"denied", func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-			return DocumentAccessResult{Allowed: false}, nil
-		}, 403},
-		{"expired", func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-			return DocumentAccessResult{Allowed: true, Title: "title", Format: "document", ValidUntil: time.Now().Add(-time.Second)}, nil
-		}, 503},
-		{"invalid-title", func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-			return DocumentAccessResult{Allowed: true, Title: "title\n", Format: "document", ValidUntil: time.Now().Add(time.Second)}, nil
-		}, 503},
-		{"unknown-format", func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error) {
-			return DocumentAccessResult{Allowed: true, Title: "title", Format: "executable", ValidUntil: time.Now().Add(time.Second)}, nil
-		}, 503},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			deps.CheckDocument = tc.check
-			w, publish := sendDocumentBatch(f.s, f.userToken, input, deps)
-			checkResponse(t, w, tc.status)
-			if publish != nil {
-				t.Fatal("invalid check returned a publication")
-			}
-		})
+	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "metadata", Targets: []NotificationTarget{{"group", f.group.ID}}}
+	for _, tc := range []struct{ title, format string }{{"", "document"}, {"title\n", "document"}, {"title", "unknown"}, {strings.Repeat("x", 501), "document"}} {
+		input.Title, input.Format = tc.title, tc.format
+		w, _ := sendDocumentBatch(f.s, f.userToken, input, deps)
+		checkResponse(t, w, 400)
 	}
-	var receipts int64
-	if err := f.db.Model(&store.OIDCRecord{}).Where("kind = ?", "integration_notice_batch").Count(&receipts).Error; err != nil || receipts != 1 || sends != 0 {
-		t.Fatalf("operation reservation or denied sends incorrect: receipts=%d sends=%d err=%v", receipts, sends, err)
+	if sends != 0 {
+		t.Fatal("invalid metadata sent")
 	}
-	changed := input
-	changed.ResourceID = "different"
-	w, _ := sendDocumentBatch(f.s, f.userToken, changed, deps)
+	input.Title, input.Format = "Supplied title", "pdf"
+	w, _ := sendDocumentBatch(f.s, f.userToken, input, deps)
+	checkResponse(t, w, 200)
+	input.Title = "changed"
+	w, _ = sendDocumentBatch(f.s, f.userToken, input, deps)
+	checkResponse(t, w, 409)
+	input.Title = "Supplied title"
+	input.Format = "document"
+	w, _ = sendDocumentBatch(f.s, f.userToken, input, deps)
 	checkResponse(t, w, 409)
 	input.IntegrationID = "another-client"
 	w, _ = sendDocumentBatch(f.s, f.userToken, input, deps)
@@ -162,10 +130,10 @@ func TestNotificationBatchRejectsUntrustedOrExpiredDocumentChecks(t *testing.T) 
 
 func TestNotificationBatchBoundariesAndDelegationRevocation(t *testing.T) {
 	f := integrationSetup(t)
-	deps := IntegrationDependencies{CheckDocument: allowDocumentBatch, SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
+	deps := IntegrationDependencies{SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
 		return NotificationResult{MessageID: "one"}, nil, nil
 	}}
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "boundaries"}
+	input := notificationBatchRequest{Title: "Trusted document", Format: "document", IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "boundaries"}
 	for _, n := range []int{0, 1, 100, 101} {
 		input.Targets = make([]NotificationTarget, n)
 		for i := range input.Targets {
@@ -189,7 +157,7 @@ func TestNotificationBatchBoundariesAndDelegationRevocation(t *testing.T) {
 
 func TestNotificationBatchSendsOneHundredDistinctTargetsOnce(t *testing.T) {
 	f := integrationSetup(t)
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "full-batch"}
+	input := notificationBatchRequest{Title: "Trusted document", Format: "document", IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "full-batch"}
 	users := make([]store.User, 100)
 	for i := range users {
 		id := uuid.NewString()
@@ -200,7 +168,7 @@ func TestNotificationBatchSendsOneHundredDistinctTargetsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := map[string]bool{}
-	deps := IntegrationDependencies{CheckDocument: allowDocumentBatch, SendNotification: func(_ context.Context, _ *gorm.DB, cmd NotificationCommand) (NotificationResult, func(), error) {
+	deps := IntegrationDependencies{SendNotification: func(_ context.Context, _ *gorm.DB, cmd NotificationCommand) (NotificationResult, func(), error) {
 		if keys[cmd.IdempotencyKey] {
 			t.Fatal("target idempotency key reused")
 		}
@@ -222,41 +190,13 @@ func TestNotificationBatchSendsOneHundredDistinctTargetsOnce(t *testing.T) {
 	}
 }
 
-func TestNotificationOperationCannotBeReusedAcrossRequestFormats(t *testing.T) {
+func TestNotificationRejectsRemovedSingleTargetFormat(t *testing.T) {
 	f := integrationSetup(t)
-	calls := 0
-	deps := IntegrationDependencies{CheckDocument: allowDocumentBatch, SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
-		calls++
-		return NotificationResult{MessageID: fmt.Sprintf("message-%d", calls), Created: true}, nil, nil
-	}}
-	resource := strings.Repeat("a", 32)
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: resource, OperationKey: "new-first", Targets: []NotificationTarget{{"group", f.group.ID}}}
-	sendLegacy := func(key string) *httptest.ResponseRecorder {
-		body, _ := json.Marshal(documentNotificationRequest{TargetType: "group", TargetID: f.group.ID, ResourceID: resource, Title: "Legacy", URL: "https://docs.example/studio/docs/" + resource})
-		r := httptest.NewRequest("POST", "https://chat.example/integrations/v1/document-notifications", strings.NewReader(string(body)))
-		r.Header.Set("Authorization", "Bearer "+f.userToken)
-		r.Header.Set("Idempotency-Key", key)
-		w := httptest.NewRecorder()
-		f.s.DocumentNotifications(w, r, deps)
-		return w
-	}
-	w, _ := sendDocumentBatch(f.s, f.userToken, input, deps)
-	checkResponse(t, w, 200)
-	checkResponse(t, sendLegacy("new-first"), 409)
-	checkResponse(t, sendLegacy("old-first"), 201)
-	// An installation upgraded from the old API has a success receipt but no
-	// shared reservation yet. It must still reject a cross-format duplicate.
-	key := auth.HashSessionToken("magicdoc\x00" + f.user.ID + "\x00old-first")
-	if err := f.db.Where("kind = ? AND key = ?", "integration_notice_batch", key).Delete(&store.OIDCRecord{}).Error; err != nil {
-		t.Fatal(err)
-	}
-	input.OperationKey = "old-first"
-	w, _ = sendDocumentBatch(f.s, f.userToken, input, deps)
-	checkResponse(t, w, 409)
-	checkResponse(t, sendLegacy("old-first"), 200)
-	if calls != 2 {
-		t.Fatalf("cross-format retry duplicated messages: %d", calls)
-	}
+	req := httptest.NewRequest("POST", "/integrations/v1/notifications", strings.NewReader(`{"message_type":"document","target_type":"group","target_id":"`+f.group.ID+`","resource_id":"d1","title":"Old","url":"https://docs.example/studio/docs/d1"}`))
+	req.Header.Set("Authorization", "Bearer "+f.userToken)
+	rec := httptest.NewRecorder()
+	f.s.Notifications(rec, req, IntegrationDependencies{})
+	checkResponse(t, rec, 400)
 }
 
 func TestPostgresNotificationBatchConcurrentRetries(t *testing.T) {
@@ -268,11 +208,11 @@ func TestPostgresNotificationBatchConcurrentRetries(t *testing.T) {
 	pool.SetMaxOpenConns(8)
 	pool.SetMaxIdleConns(8)
 	var sends, publishes atomic.Int32
-	deps := IntegrationDependencies{CheckDocument: allowDocumentBatch, SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
+	deps := IntegrationDependencies{SendNotification: func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error) {
 		sends.Add(1)
 		return NotificationResult{MessageID: "one"}, func() { publishes.Add(1) }, nil
 	}}
-	input := notificationBatchRequest{IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "concurrent", Targets: []NotificationTarget{{"group", f.group.ID}}}
+	input := notificationBatchRequest{Title: "Trusted document", Format: "document", IntegrationID: "magicdoc", ResourceID: "d1", OperationKey: "concurrent", Targets: []NotificationTarget{{"group", f.group.ID}}}
 	start := make(chan struct{})
 	results := make(chan error, 4)
 	for i := 0; i < 4; i++ {

@@ -64,3 +64,62 @@ func TestDocumentModuleRejectsInvalidOriginsWithoutChangingConfiguration(t *test
 		t.Fatalf("invalid updates changed config: %#v %v", current, err)
 	}
 }
+
+func TestMeetingModulePersistsAndClearingOverridesEnvironment(t *testing.T) {
+	ctx := context.Background()
+	db := openSettingsTestDB(t)
+	deps := Dependencies{DB: db, MeetingDefaults: config.MagicMeetConfig{Enabled: true, PublicURL: "https://default.meet"}}
+	service := NewService(deps)
+	initial, err := service.GetModules(ctx)
+	if err != nil || initial.MeetingPublicURL != deps.MeetingDefaults.PublicURL {
+		t.Fatalf("default: %+v %v", initial, err)
+	}
+	_, err = service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: "https://docs.test", MeetingPublicURL: " https://meet.test/ "})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service = NewService(deps)
+	current, err := service.MeetingConfig(ctx)
+	if err != nil || !current.Enabled || current.PublicURL != "https://meet.test" {
+		t.Fatalf("persisted: %+v %v", current, err)
+	}
+	_, err = service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: "https://docs.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service = NewService(deps)
+	current, err = service.MeetingConfig(ctx)
+	if err != nil || current.Enabled || current.PublicURL != "" {
+		t.Fatalf("clearing must override env: %+v %v", current, err)
+	}
+	doc, err := service.DocumentConfig(ctx)
+	if err != nil || !doc.Enabled || doc.ExternalURL != "https://docs.test" {
+		t.Fatalf("other module changed: %+v %v", doc, err)
+	}
+	_, err = service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: "https://docs.test", MeetingPublicURL: "http://127.0.0.1:8090/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err = NewService(deps).MeetingConfig(ctx)
+	if err != nil || !current.Enabled || current.PublicURL != "http://127.0.0.1:8090" {
+		t.Fatalf("reenabled: %+v %v", current, err)
+	}
+}
+
+func TestMeetingModuleRejectsInvalidOriginsAtomically(t *testing.T) {
+	ctx := context.Background()
+	service := NewService(Dependencies{DB: openSettingsTestDB(t)})
+	initial := ModuleSettings{DocumentServiceURL: "https://docs.test", MeetingPublicURL: "https://meet.test"}
+	if _, err := service.UpdateModules(ctx, initial); err != nil {
+		t.Fatal(err)
+	}
+	for _, address := range []string{"http://meet.test", "ftp://meet.test", "https://u:p@meet.test", "https://meet.test/path", "https://meet.test?", "https://meet.test#", "https://*.test"} {
+		if _, err := service.UpdateModules(ctx, ModuleSettings{MeetingPublicURL: address}); ErrorCodeOf(err) != CodeInvalidRequest {
+			t.Fatalf("accepted %q: %v", address, err)
+		}
+	}
+	current, err := service.GetModules(ctx)
+	if err != nil || current != initial {
+		t.Fatalf("invalid update changed modules: %+v %v", current, err)
+	}
+}

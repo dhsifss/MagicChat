@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	appapp "app/internal/application/app"
+	messageapp "app/internal/application/message"
 	"app/internal/auth"
-	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"github.com/ory/fosite"
 	"golang.org/x/time/rate"
@@ -33,23 +33,15 @@ const candidateTTL = 10 * time.Minute
 // Integration endpoints use the same transaction as the authenticated provider.
 // Candidates are short-lived object approvals, never cached permission grants.
 type IntegrationDependencies struct {
-	// HTTP orchestration hook: reserve the operation, then release the database
-	// connection before performing this reverse request.
-	PrepareDocumentCheck func(DocumentAccessRequest)
-	CheckDocument        func(context.Context, DocumentAccessRequest) (DocumentAccessResult, error)
-	// Legacy title-only verifier. Without a callback, the registered HTTP
-	// access-check adapter is used; an unconfigured endpoint keeps sends closed.
-	VerifyDocument func(ctx context.Context, clientID, subject, sid, resourceID string) (title string, allowed bool, err error)
+	OpenDirect   func(context.Context, *gorm.DB, string, string) (string, error)
+	ReceiveEvent func(context.Context, *gorm.DB, string, json.RawMessage) error
 
 	SendNotification func(context.Context, *gorm.DB, NotificationCommand) (NotificationResult, func(), error)
 }
 
 func (s *Service) integrationAuth(w http.ResponseWriter, r *http.Request, scope string, user bool) (fosite.AccessRequester, bool) {
 	securityHeaders(w)
-	id, _ := r.Context().Value(notificationRequestIDKey{}).(string)
-	if id == "" {
-		id = uuid.NewString()
-	}
+	id := uuid.NewString()
 	w.Header().Set("X-Request-ID", id)
 	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
 		fail(w, 403, "backend_only")
@@ -71,12 +63,9 @@ func (s *Service) integrationAuth(w http.ResponseWriter, r *http.Request, scope 
 		fail(w, 403, "insufficient_scope")
 		return nil, false
 	}
-	if paid, _ := r.Context().Value(notificationContinuationKey{}).(bool); paid && scope == "messages.documents.send" {
-		return req, true
-	}
 	// Renewal batches need an independent, non-serializing budget: 100/s
 	// sustained for the requested combined load, with room for a 100-call burst.
-	if scope == "identity.sessions.check" || scope == "directory.memberships.check" {
+	if scope == "identity.sessions.check" || scope == "directory.memberships.check" || scope == "directory.relationships.check" {
 		client := req.GetClient().GetID()
 		limiter, ok := s.renewalLimits.Load(client)
 		if !ok {
@@ -280,18 +269,11 @@ func (s *Service) DirectoryUsers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": next})
 }
 
-// Advisory eligibility; Message service rechecks live app and recipient policy.
+// Advisory eligibility; Message service rechecks the live actor and recipient policy.
 func (s *Service) notifiableUsers(db *gorm.DB, client, actor string, ids []string) (map[string]bool, error) {
 	out := map[string]bool{}
 	reg, _ := s.Storage.Registration(client)
-	if len(ids) == 0 || reg.NotificationAppID == "" || !contains(reg.Scopes, "messages.documents.send") {
-		return out, nil
-	}
-	var appCount int64
-	if err := appapp.ApplyUsableScope(db.Model(&store.App{})).Where("id = ?", reg.NotificationAppID).Count(&appCount).Error; err != nil {
-		return nil, err
-	}
-	if appCount == 0 {
+	if len(ids) == 0 || !(contains(reg.Scopes, "messages.documents.send") || contains(reg.Scopes, "messages.notifications.send")) {
 		return out, nil
 	}
 	var blocks []store.UserBlock
@@ -339,7 +321,7 @@ func (s *Service) DirectoryGroups(w http.ResponseWriter, r *http.Request) {
 	var rows []store.Conversation
 	membership := db.Model(&store.ConversationMember{}).Select("1").Where("conversation_id = conversations.id AND member_type = ? AND member_id = ? AND left_at IS NULL", store.ConversationMemberTypeUser, actor)
 	reg, _ := s.Storage.Registration(req.GetClient().GetID())
-	q := db.Model(&store.Conversation{}).Where("kind = ? AND status = ? AND EXISTS (?) AND EXISTS (?)", store.ConversationKindGroup, store.ConversationStatusActive, membership, s.enabledGroups(db, reg.NotificationAppID))
+	q := db.Model(&store.Conversation{}).Where("kind = ? AND status = ? AND EXISTS (?)", store.ConversationKindGroup, store.ConversationStatusActive, membership)
 	columns := []string{"conversations.id"}
 	if !p.Light {
 		columns = append(columns, "conversations.name", "conversations.avatar", "conversations.posting_policy")
@@ -360,32 +342,12 @@ func (s *Service) DirectoryGroups(w http.ResponseWriter, r *http.Request) {
 			item["name"] = g.Name
 			item["avatar"] = s.picture(g.Avatar)
 			item["can_share"] = true
-			item["can_notify"] = contains(reg.Scopes, "messages.documents.send") && g.PostingPolicy == store.ConversationPostingPolicyOpen
+			item["can_notify"] = (contains(reg.Scopes, "messages.documents.send") || contains(reg.Scopes, "messages.notifications.send")) && g.PostingPolicy == store.ConversationPostingPolicyOpen
 		}
 		items = append(items, item)
 	}
 	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": next})
 }
-func (s *Service) enabledGroups(db *gorm.DB, appID string) *gorm.DB {
-	if appID == "" {
-		return db.Table("conversation_members").Select("1").Where("1 = 0")
-	}
-	return db.Table("conversation_members AS integration_member").Select("1").
-		Joins("JOIN apps ON apps.id = integration_member.member_id AND apps.deleted_at IS NULL AND apps.enabled = ?", true).
-		Where("(apps.creator_user_id IS NULL OR EXISTS (SELECT 1 FROM users WHERE users.id = apps.creator_user_id AND users.status = ?))", store.UserStatusActive).
-		Where("integration_member.conversation_id = conversations.id AND integration_member.member_type = ? AND integration_member.member_id = ? AND integration_member.left_at IS NULL", store.ConversationMemberTypeApp, appID)
-}
-
-func (s *Service) integrationGroup(db *gorm.DB, reg config.OIDCClient, group string) (bool, error) {
-	if reg.NotificationAppID == "" {
-		return false, nil
-	}
-	var n int64
-	err := db.Model(&store.Conversation{}).Where("id = ? AND EXISTS (?)", group, s.enabledGroups(db, reg.NotificationAppID)).Count(&n).Error
-	return n > 0, err
-}
-
-// Projects are optional relationship candidates, not document ownership bindings.
 func (s *Service) DirectoryProjects(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.integrationAuth(w, r, "directory.groups.read", true)
 	if !ok {
@@ -489,7 +451,6 @@ func (s *Service) MembershipsCheck(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "server_error")
 		return
 	}
-	reg, _ := s.Storage.Registration(client)
 	pairs := make([][]string, 0, len(body.Checks))
 	type pair struct{ MemberID, ConversationID string }
 	seen := map[pair]bool{}
@@ -504,15 +465,13 @@ func (s *Service) MembershipsCheck(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	found := map[pair]bool{}
-	if len(pairs) > 0 && reg.NotificationAppID != "" {
+	if len(pairs) > 0 {
 		db := s.Storage.db(r.Context())
-		approved := s.enabledGroups(db, reg.NotificationAppID)
 		var rows []pair
 		err := db.Model(&store.ConversationMember{}).Select("conversation_members.member_id", "conversation_members.conversation_id").
 			Joins("JOIN conversations ON conversations.id = conversation_members.conversation_id").
 			Where("conversations.kind = ? AND conversations.status = ?", store.ConversationKindGroup, store.ConversationStatusActive).
-			Where("member_type = ? AND left_at IS NULL AND (member_id, conversation_id) IN ?", store.ConversationMemberTypeUser, pairs).
-			Where("EXISTS (?)", approved).Find(&rows).Error
+			Where("member_type = ? AND left_at IS NULL AND (member_id, conversation_id) IN ?", store.ConversationMemberTypeUser, pairs).Find(&rows).Error
 		if err != nil {
 			fail(w, 500, "server_error")
 			return
@@ -609,4 +568,44 @@ func (s *Service) ProjectRelationshipsCheck(w http.ResponseWriter, r *http.Reque
 func notificationBody(title, target string) json.RawMessage {
 	b, _ := json.Marshal(map[string]string{"type": "card", "title": title, "description": "文档通知", "url": target})
 	return b
+}
+
+// OpenDirect creates the same policy-checked user conversation used by chat.
+func (s *Service) OpenDirect(w http.ResponseWriter, r *http.Request, deps IntegrationDependencies) {
+	req, ok := s.integrationAuth(w, r, "messages.notifications.send", true)
+	if !ok {
+		return
+	}
+	var input struct {
+		UserID string `json:"user_id"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if decodeJSON(r, &input) != nil || !validUUID(input.UserID) || input.UserID == req.GetSession().GetSubject() {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	if deps.OpenDirect == nil {
+		fail(w, 503, "temporarily_unavailable")
+		return
+	}
+	var id string
+	err := s.Storage.db(r.Context()).Transaction(func(tx *gorm.DB) error {
+		ctx := context.WithValue(r.Context(), transactionKey{}, tx)
+		var err error
+		id, err = deps.OpenDirect(ctx, tx, req.GetSession().GetSubject(), input.UserID)
+		if err != nil {
+			return err
+		}
+		_, err = s.Authenticate(ctx, bearer(r), "messages.notifications.send", true)
+		return err
+	})
+	if err != nil {
+		if messageapp.ErrorCodeOf(err) == messageapp.CodeForbidden {
+			fail(w, 403, "target_unavailable")
+		} else {
+			fail(w, 503, "temporarily_unavailable")
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]string{"conversation_id": id})
 }

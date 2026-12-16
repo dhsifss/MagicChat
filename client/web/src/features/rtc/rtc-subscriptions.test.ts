@@ -5,8 +5,8 @@ import {
   rtcIdentityMembers,
   RTCAudioSubscriptions,
   applyRTCAudioSubscriptions,
-} from "../../../../shared/rtc-subscriptions"
-import { RTCScreenAudio } from "../../../../shared/rtc-screen-audio"
+} from "@chaitin/magicmeet/rtc-subscriptions"
+import { RTCScreenAudio } from "@chaitin/magicmeet/rtc-screen-audio"
 
 it("identity lookup keeps reconnecting identities mapped to the same member", () => {
   const member = { user_id: "alice", name: "Alice" }

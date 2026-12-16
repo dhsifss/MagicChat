@@ -70,34 +70,5 @@ class TelemetryTests(unittest.TestCase):
         self.assertNotIn("unsupported", rendered)
 
 
-class MatrixTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location("matrix", Path(__file__).with_name("rtc-simulation-matrix.py"))
-        cls.matrix = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.matrix)
-
-    def test_complete_plan_rotates_resolution_without_missing_or_duplicate_cases(self):
-        rows = self.matrix.cases([2, 9, 16, 25, 50, 75, 100], ["360p", "720p", "1080p"], 3)
-        self.assertEqual(len(rows), 63)
-        self.assertEqual(len({(r["participants"], r["quality"], r["repetition"]) for r in rows}), 63)
-        self.assertEqual([rows[i]["quality"] for i in [0, 21, 42]], ["360p", "720p", "1080p"])
-
-    def test_checks_do_not_treat_missing_measurements_as_a_pass(self):
-        self.assertEqual(self.matrix.report.checks({}), {})
-        result = self.matrix.report.checks({"worst_track_decode_fps_p5": 26.9, "generator_quota_p95_percent": 71, "generator_write_errors": 0})
-        self.assertFalse(result["worst_track_decode_fps_p5"])
-        self.assertFalse(result["generator_cpu_headroom"])
-        self.assertTrue(result["generator_write_errors"])
-
-    def test_json_embedding_does_not_allow_a_script_tag_from_captured_text(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root/"matrix.json").write_text(json.dumps({"id": "</script><script>alert(1)</script>", "participants": [2], "qualities": ["720p"], "cases": [], "status": "running"}))
-            self.matrix.report.build(root)
-            self.assertNotIn("</script><script>alert(1)", (root/"report.html").read_text())
-            self.assertEqual(json.loads((root/"results.json").read_text())["plan"]["id"], "</script><script>alert(1)</script>")
-
-
 if __name__ == "__main__":
     unittest.main()

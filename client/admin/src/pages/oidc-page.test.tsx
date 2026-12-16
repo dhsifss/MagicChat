@@ -55,25 +55,13 @@ beforeEach(() => {
   vi.resetAllMocks()
 })
 
-it("saves the document access-check endpoint in the existing client editor", async () => {
-  api.getOIDCSettings.mockResolvedValue(state(1))
-  api.saveOIDCClient.mockResolvedValue(state(2))
-  render(<OIDCPage />)
-  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
-  fireEvent.change(screen.getByLabelText("文档通知权限校验地址（可选）"), {
-    target: { value: "https://docs.example/access-check" },
-  })
-  fireEvent.click(screen.getByRole("button", { name: "保存" }))
-  await waitFor(() =>
-    expect(api.saveOIDCClient).toHaveBeenCalledWith(
-      1,
-      expect.objectContaining({
-        client_id: "docs",
-        document_access_check_uri: "https://docs.example/access-check",
-      }),
-      false
-    )
-  )
+it("edits notification scopes without an application binding",async()=>{
+ api.getOIDCSettings.mockResolvedValue(state(1));api.saveOIDCClient.mockResolvedValue(state(2))
+ render(<OIDCPage/>);fireEvent.click(await screen.findByRole("button",{name:"编辑"}))
+ expect(screen.queryByLabelText("通知应用 ID（可选）")).toBeNull()
+ fireEvent.click(screen.getByRole("button",{name:"保存"}))
+ await waitFor(()=>expect(api.saveOIDCClient).toHaveBeenCalledWith(1,expect.objectContaining({client_id:"docs"}),false))
+ expect(api.saveOIDCClient.mock.calls[0][1]).not.toHaveProperty("notification_app_id")
 })
 
 const scenarios = [
@@ -282,26 +270,4 @@ describe("OIDC client secrets", () => {
       (screen.getByLabelText("Client Secret") as HTMLInputElement).value
     ).toBe("replacement-secret")
   })
-})
-
-it("saves the registered notification app for document scopes", async () => {
-  api.getOIDCSettings.mockResolvedValue(state(1))
-  api.saveOIDCClient.mockResolvedValue(state(2))
-  render(<OIDCPage />)
-  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
-  fireEvent.change(screen.getByLabelText("通知应用 ID（可选）"), {
-    target: { value: "f9168c5e-ceb2-4faa-b6bf-329bf39fa1e4" },
-  })
-  fireEvent.click(
-    within(screen.getByRole("dialog")).getByRole("button", { name: "保存" })
-  )
-  await waitFor(() =>
-    expect(api.saveOIDCClient).toHaveBeenCalledWith(
-      1,
-      expect.objectContaining({
-        notification_app_id: "f9168c5e-ceb2-4faa-b6bf-329bf39fa1e4",
-      }),
-      false
-    )
-  )
 })

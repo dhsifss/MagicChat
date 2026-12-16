@@ -2,8 +2,8 @@
 import type {} from "../../../desktop/src/renderer/global"
 import "../../src/index.css"
 import { createRoot } from "react-dom/client"
-import type { RTCMeetingPageQuery } from "../../../shared/rtc-meeting-pages"
-import type { RTCSession, RTCTransport } from "../../../shared/rtc"
+import type { RTCMeetingPageQuery } from "@chaitin/magicmeet/rtc-meeting-pages"
+import type { RTCSession, RTCTransport } from "@chaitin/magicmeet"
 
 const params = new URLSearchParams(location.search)
 const { RTCProvider, RTCButtons, RTCRecordButton } =

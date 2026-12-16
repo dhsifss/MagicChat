@@ -180,3 +180,32 @@ func TestFreshResumeRetainsActualAuthenticationTime(t *testing.T) {
 		t.Fatalf("resume changed auth_time: %v", claims["auth_time"])
 	}
 }
+
+func TestNativeCodeIsOneUseAndBoundToTheExactRPTransaction(t *testing.T) {
+	f := setup(t)
+	q := authorizeQuery()
+	body, _ := json.Marshal(BootstrapRequest{AuthorizeURL: f.s.Config.Issuer + "/oidc/authorize?" + q.Encode(), ViewTransaction: "native-view"})
+	bootstrap := httptest.NewRecorder()
+	f.s.Bootstrap(bootstrap, httptest.NewRequest("POST", "/api/client/auth/oidc-bootstrap", strings.NewReader(string(body))), f.parent.ID)
+	data := checkResponse(t, bootstrap, 200)
+	consume := func(view string) *httptest.ResponseRecorder {
+		form := url.Values{"code": {data["code"].(string)}, "view_transaction": {view}}
+		request := httptest.NewRequest("POST", "/oidc/native-code", strings.NewReader(form.Encode()))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		f.s.Atomic(f.s.NativeCode)(response, request)
+		return response
+	}
+	checkResponse(t, consume("wrong-view"), 400)
+	response := consume("native-view")
+	result := checkResponse(t, response, 200)
+	if result["state"] != q.Get("state") || result["code"] == "" || response.Header().Get("Set-Cookie") != "" {
+		t.Fatal("native handoff depends on cookie or lost state", response.Body.String())
+	}
+	checkResponse(t, consume("native-view"), 400)
+	code := result["code"].(string)
+	token := f.exchange(t, code)
+	if token["access_token"] == "" {
+		t.Fatal("native code did not complete normal OIDC+PKCE exchange")
+	}
+}

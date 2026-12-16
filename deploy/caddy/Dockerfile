@@ -7,6 +7,7 @@ ENV VITE_CLIENT_BUILD_COMMIT=${CLIENT_BUILD_COMMIT}
 
 RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
 
+COPY vendor/magicmeet/packages/client/ /src/vendor/magicmeet/packages/client/
 COPY client/web/package.json client/web/pnpm-lock.yaml client/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 

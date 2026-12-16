@@ -36,6 +36,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -74,12 +76,13 @@ jobs:
             client/web/pnpm-lock.yaml
             client/admin/pnpm-lock.yaml
             push-gateway-web/pnpm-lock.yaml
-            document-server/pnpm-lock.yaml
+            tools/document-migration/pnpm-lock.yaml
 
       - name: Verify client web
         working-directory: client/web
         run: |
           pnpm install --frozen-lockfile
+          node ../../scripts/verify-meet-client.mjs
           pnpm test
           pnpm typecheck
           pnpm lint
@@ -104,7 +107,7 @@ jobs:
           pnpm build
 
       - name: Verify document migration tools
-        working-directory: document-server
+        working-directory: tools/document-migration
         run: |
           pnpm install --frozen-lockfile
           pnpm test
@@ -157,6 +160,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Normalize image namespace
         run: echo "IMAGE_NAMESPACE=${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"

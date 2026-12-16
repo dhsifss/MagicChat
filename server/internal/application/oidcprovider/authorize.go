@@ -11,6 +11,7 @@ import (
 
 	"app/internal/auth"
 	"app/internal/store"
+
 	"github.com/ory/fosite"
 )
 
@@ -305,4 +306,65 @@ func (s *Service) RegisterParent(ctx context.Context, clientID, parentID, subjec
 	row := store.OIDCRecord{Kind: "parent", Key: auth.HashSessionToken(sid), ClientID: clientID, Subject: p.UserID, ParentID: p.ID, Active: true, ExpiresAt: expiry, Payload: string(payload)}
 	e = s.Storage.db(ctx).Where("kind = ? AND key = ?", row.Kind, row.Key).Assign(row).FirstOrCreate(&row).Error
 	return sid, e
+}
+
+// NativeCode consumes a transaction-bound bootstrap without placing the issuer's
+// login cookie in a native HTTP cookie jar. Only an authorization code is returned;
+// the RP still proves possession of its PKCE verifier and confidential client.
+func (s *Service) NativeCode(w http.ResponseWriter, r *http.Request) {
+	securityHeaders(w)
+	if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		fail(w, 403, "backend_only")
+		return
+	}
+	var row store.OIDCRecord
+	code := r.PostForm.Get("code")
+	if code == "" || s.Storage.db(r.Context()).First(&row, "kind=? AND key=? AND active=? AND expires_at>?", "bootstrap", auth.HashSessionToken(code), true, time.Now()).Error != nil {
+		fail(w, 400, "invalid_grant")
+		return
+	}
+	var data map[string]string
+	if json.Unmarshal([]byte(row.Payload), &data) != nil || data["view_transaction"] != r.PostForm.Get("view_transaction") {
+		fail(w, 400, "invalid_grant")
+		return
+	}
+	if _, _, err := s.Storage.Parent(r.Context(), row.ParentID, row.Subject); err != nil {
+		fail(w, 400, "invalid_grant")
+		return
+	}
+	if s.Storage.deactivate(r.Context(), "bootstrap", code) != nil {
+		fail(w, 400, "invalid_grant")
+		return
+	}
+	u, _ := url.Parse(s.Config.Issuer + "/oidc/authorize?" + data["query"])
+	request := r.Clone(r.Context())
+	request.Method = "GET"
+	request.URL = u
+	request.Form = nil
+	request.PostForm = nil
+	request.Header = request.Header.Clone()
+	request.Header.Del("Cookie")
+	// Force silent reuse of the bound existing login; never start a browser login.
+	capture := &nativeAuthorizeResponse{header: make(http.Header)}
+	s.Authorize(capture, request, row.ParentID)
+	callback, err := url.Parse(capture.header.Get("Location"))
+	if err != nil || capture.status != http.StatusSeeOther && capture.status != http.StatusFound || callback.Query().Get("code") == "" || callback.Query().Get("state") != u.Query().Get("state") {
+		fail(w, 400, "invalid_grant")
+		return
+	}
+	writeJSON(w, 200, map[string]string{"code": callback.Query().Get("code"), "state": callback.Query().Get("state")})
+}
+
+type nativeAuthorizeResponse struct {
+	header http.Header
+	status int
+}
+
+func (w *nativeAuthorizeResponse) Header() http.Header    { return w.header }
+func (w *nativeAuthorizeResponse) WriteHeader(status int) { w.status = status }
+func (w *nativeAuthorizeResponse) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = 200
+	}
+	return len(p), nil
 }

@@ -18,6 +18,7 @@ import (
 	"app/internal/application/oidcprovider"
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/glebarez/sqlite"
 	"github.com/go-jose/go-jose/v3"
 	"github.com/google/uuid"
@@ -195,7 +196,7 @@ func TestIntegrationRoutesAreRegisteredAndRequireBearerTokens(t *testing.T) {
 	Register(router, provider, authenticator{db: db})
 	for _, endpoint := range []struct{ method, path string }{
 		{"GET", "/integrations/v1/users"}, {"GET", "/integrations/v1/groups"}, {"GET", "/integrations/v1/projects"},
-		{"POST", "/integrations/v1/memberships/check"}, {"POST", "/integrations/v1/project-relationships/check"}, {"POST", "/integrations/v1/document-notifications"},
+		{"POST", "/integrations/v1/memberships/check"}, {"POST", "/integrations/v1/project-relationships/check"}, {"POST", "/integrations/v1/notifications"}, {"POST", "/integrations/v1/conversations/direct"},
 	} {
 		r := httptest.NewRequest(endpoint.method, endpoint.path, strings.NewReader("{}"))
 		r.AddCookie(&http.Cookie{Name: "user_session", Value: "not-an-oidc-token"})
@@ -215,7 +216,7 @@ func TestCommittedNotificationPublishesWhenHTTPWriteFails(t *testing.T) {
 	rec := httptest.NewRecorder()
 	rec.WriteHeader(http.StatusCreated)
 	_, _ = rec.WriteString("{}")
-	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/integrations/v1/document-notifications", nil), disconnectedWriter{httptest.NewRecorder()})
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/integrations/v1/notifications", nil), disconnectedWriter{httptest.NewRecorder()})
 	published := 0
 	if err := writeCommittedResponse(c, rec, []func(){func() { published++ }}); err != io.ErrClosedPipe {
 		t.Fatalf("write result %v", err)

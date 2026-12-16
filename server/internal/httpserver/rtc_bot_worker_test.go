@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +23,24 @@ import (
 
 type rtcBotWorkerBootstrap struct {
 	URL, LiveKitURL, MediaDir string
+	MeetingURL                string
+	Native                    []rtcNativeWorkerCredential
 	Cookies                   []*http.Cookie
+}
+
+type rtcNativeWorkerCredential struct{ Token, Device string }
+
+func nativeWorkerCredentials(t *testing.T, api *rtcBotAPI) []rtcNativeWorkerCredential {
+	t.Helper()
+	result := make([]rtcNativeWorkerCredential, len(api.cookies))
+	for i := range api.cookies {
+		caller, err := api.fixture.nativeClient(i, fmt.Sprintf("load-bot-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		result[i] = rtcNativeWorkerCredential{Token: caller.token, Device: caller.device}
+	}
+	return result
 }
 
 type rtcBotWorkerReady struct {
@@ -39,6 +55,10 @@ func TestRTCBotWorker(t *testing.T) {
 		t.Skip("only launched by the isolated browser fixture")
 	}
 	input, output := os.NewFile(3, "bootstrap"), os.NewFile(4, "ready")
+	container := os.Getenv("LIVEKIT_BROWSER_BOT_CONTAINER_WORKER") == "true"
+	if container {
+		input, output = os.Stdin, os.Stderr
+	}
 	defer input.Close()
 	defer output.Close()
 	var config rtcBotWorkerBootstrap
@@ -48,7 +68,11 @@ func TestRTCBotWorker(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	api := &rtcBotAPI{url: config.URL, livekitURL: config.LiveKitURL, cookies: config.Cookies, client: client, ctx: ctx}
+	fixture := &rtcMediaFixture{nativeClients: map[string]*rtcNativeCaller{}}
+	for i, value := range config.Native {
+		fixture.nativeClients[fmt.Sprintf("%d:%s", i, value.Device)] = &rtcNativeCaller{client: client, origin: config.MeetingURL, token: value.Token, device: value.Device}
+	}
+	api := &rtcBotAPI{fixture: fixture, url: config.URL, livekitURL: config.LiveKitURL, cookies: config.Cookies, client: client, ctx: ctx}
 	api.dutIdentity = func(ctx context.Context, session string) (string, error) {
 		req, err := http.NewRequestWithContext(ctx, "GET", config.URL+"/__rtc-test/bot-dut?session_id="+url.QueryEscape(session), nil)
 		if err != nil {
@@ -81,7 +105,16 @@ func TestRTCBotWorker(t *testing.T) {
 		router.GET("/__rtc-test/heap", echo.WrapHandler(pprof.Handler("heap")))
 		router.GET("/__rtc-test/goroutine", echo.WrapHandler(pprof.Handler("goroutine")))
 	}
-	server := httptest.NewServer(router)
+	server := httptest.NewUnstartedServer(router)
+	if container {
+		listener, err := net.Listen("tcp", "0.0.0.0:20999")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = server.Listener.Close()
+		server.Listener = listener
+	}
+	server.Start()
 	t.Cleanup(server.Close)
 	if err := json.NewEncoder(output).Encode(rtcBotWorkerReady{URL: server.URL, PID: os.Getpid()}); err != nil {
 		t.Fatal("worker readiness could not be written")
@@ -107,6 +140,10 @@ func registerRTCBotWorkerProxy(t *testing.T, api *rtcBotAPI, router *echo.Echo, 
 		}
 		return c.JSON(http.StatusOK, map[string]string{"identity": identity})
 	})
+	if os.Getenv("LIVEKIT_BROWSER_BOT_CONTAINER_BINARY") != "" {
+		registerRTCContainerBotWorker(t, api, router, dir)
+		return
+	}
 	bootstrapRead, bootstrapWrite, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +190,7 @@ func registerRTCBotWorkerProxy(t *testing.T, api *rtcBotAPI, router *echo.Echo, 
 			<-exited
 		}
 	})
-	if err := json.NewEncoder(bootstrapWrite).Encode(rtcBotWorkerBootstrap{URL: api.url, LiveKitURL: api.livekitURL, MediaDir: dir, Cookies: api.cookies}); err != nil {
+	if err := json.NewEncoder(bootstrapWrite).Encode(rtcBotWorkerBootstrap{MeetingURL: api.fixture.meetingURL, Native: nativeWorkerCredentials(t, api), URL: api.url, LiveKitURL: api.livekitURL, MediaDir: dir, Cookies: api.cookies}); err != nil {
 		t.Fatal("worker bootstrap write failed")
 	}
 	bootstrapWrite.Close()
@@ -211,15 +248,15 @@ func registerRTCBotWorkerProxy(t *testing.T, api *rtcBotAPI, router *echo.Echo, 
 
 func TestRTCBotRequestRetainsBusinessCredentials(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie, _ := r.Cookie("user_session")
-		if cookie == nil || cookie.Value != "fixture-only" || r.Header.Get("X-RTC-Device-ID") != "load-bot-1" || r.Header.Get("Idempotency-Key") == "" || r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/sessions/test/join") {
-			t.Error("business request lost identity or headers")
+		if r.Header.Get("Authorization") != "Bearer meeting-only" || r.Header.Get("Cookie") != "" || r.Header.Get("X-RTC-Device-ID") != "load-bot-1" || r.Header.Get("Idempotency-Key") == "" || r.Method != "POST" || r.URL.Path != "/api/v1/meetings/test/join" {
+			t.Error("business request lost independent native credentials")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"data":{"accepted":true}}`)
+		io.WriteString(w, `{"accepted":true}`)
 	}))
 	defer server.Close()
-	api := &rtcBotAPI{url: server.URL, client: server.Client(), cookies: []*http.Cookie{nil, {Name: "user_session", Value: "fixture-only"}}}
+	fixture := &rtcMediaFixture{nativeClients: map[string]*rtcNativeCaller{"1:load-bot-1": {client: server.Client(), origin: server.URL, token: "meeting-only", device: "load-bot-1"}}}
+	api := &rtcBotAPI{fixture: fixture}
 	result, err := rtcBotRequest(context.Background(), api, 1, "POST", "/sessions/test/join", map[string]any{})
 	if err != nil || result["accepted"] != true {
 		t.Fatalf("request failed: %v", err)

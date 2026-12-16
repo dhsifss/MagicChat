@@ -4,13 +4,14 @@ import (
 	"app/internal/store"
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func rtcPushFixture(t *testing.T) (*Service, store.RTCNotification, *fakeGateway) {
@@ -54,7 +55,7 @@ func rtcPushFixture(t *testing.T) (*Service, store.RTCNotification, *fakeGateway
 	}
 
 	if db.Dialector.Name() != "postgres" {
-		if err := db.AutoMigrate(&store.RTCTarget{}, &store.RTCSession{}, &store.RTCInvitation{}, &store.RTCParticipant{}, &store.RTCUserLease{}, &store.RTCPreference{}, &store.RTCDevicePreference{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}); err != nil {
+		if err := db.AutoMigrate(&store.RTCIntegrationTarget{}, &store.RTCIntegrationInvitation{}, &store.UserBlock{}, &store.UserFriendship{}, &store.RTCNotification{}, &store.RTCNotificationDelivery{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,18 +66,20 @@ func rtcPushFixture(t *testing.T) (*Service, store.RTCNotification, *fakeGateway
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := store.RTCSession{ID: uuid.NewString(), ConversationID: c.ID, Kind: "call", MediaMode: "audio", CreatedBy: a.ID, Status: "ringing", Version: 2, CreatedAt: time.Now().UTC()}
-	if err = db.Create(&session).Error; err != nil {
+	sessionID, invitationID := uuid.NewString(), uuid.NewString()
+	expiry := time.Now().UTC().Add(30 * time.Second)
+	mirror := store.RTCIntegrationInvitation{Deliverable: true, DeliveryVersion: 1, ConversationID: c.ID, InvitationID: invitationID, IntegrationID: "meet", SessionID: sessionID, UserID: b.ID, InviterID: a.ID, CallUUID: invitationID, Status: "pending", Version: 2, ExpiresAt: expiry}
+	if err := db.Create(&mirror).Error; err != nil {
 		t.Fatal(err)
 	}
-	i := store.RTCInvitation{ID: uuid.NewString(), SessionID: session.ID, UserID: b.ID, InviterID: a.ID, Status: "pending", ExpiresAt: time.Now().Add(30 * time.Second)}
-	if err = db.Create(&i).Error; err != nil {
+	if err := db.Create(&store.RTCIntegrationTarget{IntegrationID: "meet", SessionID: sessionID, ConversationID: c.ID, InviterID: a.ID, TargetType: "user", TargetID: b.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	n := store.RTCNotification{ID: uuid.NewString(), SessionID: session.ID, InvitationID: i.ID, UserID: b.ID, Event: "rtc.invitation.created", CreatedAt: time.Now().UTC(), ExpiresAt: i.ExpiresAt}
-	if err = db.Create(&n).Error; err != nil {
+	n := store.RTCNotification{ID: uuid.NewString(), SessionID: sessionID, InvitationID: invitationID, UserID: b.ID, Event: "rtc.invitation.created", CreatedAt: time.Now().UTC(), ExpiresAt: expiry}
+	if err := db.Create(&n).Error; err != nil {
 		t.Fatal(err)
 	}
+
 	return s, n, gateway
 }
 func TestRTCNotificationDispatchImmediateAndIdempotent(t *testing.T) {
@@ -107,17 +110,8 @@ func TestRTCNotificationDispatchImmediateAndIdempotent(t *testing.T) {
 
 func TestSharedMeetingPushResolvesTheSelectedUsersOwnConversation(t *testing.T) {
 	s, n, gateway := rtcPushFixture(t)
-	var session store.RTCSession
-	if err := s.db.First(&session, "id=?", n.SessionID).Error; err != nil {
-		t.Fatal(err)
-	}
-	conversationID := session.ConversationID
-	if err := s.db.Model(&session).Updates(map[string]any{"targeted": true, "kind": "meeting", "status": "open", "conversation_id": nil}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := s.db.Create(&store.RTCTarget{SessionID: session.ID, Type: "user", ID: n.UserID, ConversationID: conversationID}).Error; err != nil {
-		t.Fatal(err)
-	}
+	authority := pushMirror(t, s, n)
+	conversationID := authority.ConversationID
 	if _, err := s.DispatchRTCBatch(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
@@ -128,12 +122,13 @@ func TestSharedMeetingPushResolvesTheSelectedUsersOwnConversation(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if route.ConversationID != conversationID || route.RTCSessionID != session.ID {
+	if route.ConversationID != conversationID || route.RTCSessionID != n.SessionID {
 		t.Fatalf("route=%+v", route)
 	}
 	if err = s.db.Model(&store.ConversationMember{}).Where("conversation_id=? AND member_id=?", conversationID, n.UserID).Update("left_at", time.Now()).Error; err != nil {
 		t.Fatal(err)
 	}
+	updatePushMirror(t, s, n, map[string]any{"status": "cancelled"})
 	if _, err = s.ResolveRoute(t.Context(), n.UserID, gateway.calls[0].Notification.RouteToken); ErrorCodeOf(err) != "route_not_found" {
 		t.Fatalf("removed member route error=%v", err)
 	}
@@ -205,7 +200,7 @@ func TestRTCNotificationDeliveryQuotaAcrossReplicasAndCancellation(t *testing.T)
 	if cancellations != 2 {
 		t.Fatal("full incoming queue blocked cancellation")
 	}
-	if err = s.db.Model(&store.RTCInvitation{}).Where("id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
+	if err = s.db.Model(&store.RTCIntegrationInvitation{}).Where("invitation_id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.DispatchRTCBatch(t.Context(), 1); err != nil {
@@ -220,7 +215,7 @@ func TestRTCQueuedInvitationSuppressedAfterAccept(t *testing.T) {
 	if err := s.expandRTCNotifications(t.Context(), 10); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.Model(&store.RTCInvitation{}).Where("id = ?", n.InvitationID).Update("status", "accepted").Error; err != nil {
+	if err := s.db.Model(&store.RTCIntegrationInvitation{}).Where("invitation_id = ?", n.InvitationID).Update("status", "accepted").Error; err != nil {
 		t.Fatal(err)
 	}
 	cancel := n
@@ -255,23 +250,8 @@ func TestRTCQueuedInvitationRechecksRecipientOccupancy(t *testing.T) {
 				if err := s.expandRTCNotifications(t.Context(), 10); err != nil {
 					t.Fatal(err)
 				}
-				var session store.RTCSession
-				if err := s.db.First(&session, "id = ?", n.SessionID).Error; err != nil {
-					t.Fatal(err)
-				}
-				leaseSession := session.ID
-				if !sameSession {
-					session.ID = uuid.NewString()
-					session.Status = "active"
-					if err := s.db.Create(&session).Error; err != nil {
-						t.Fatal(err)
-					}
-					leaseSession = session.ID
-				}
-				// Acquire the seat only after device deliveries have been queued.
-				if err := s.db.Create(&store.RTCUserLease{UserID: n.UserID, SessionID: leaseSession, Status: state}).Error; err != nil {
-					t.Fatal(err)
-				}
+				// Occupancy belongs to the meeting authority, not local tables.
+				updatePushMirror(t, s, n, map[string]any{"deliverable": sameSession})
 				if _, err := s.DispatchRTCBatch(t.Context(), 10); err != nil {
 					t.Fatal(err)
 				}
@@ -287,7 +267,7 @@ func TestRTCQueuedInvitationRechecksRecipientOccupancy(t *testing.T) {
 					t.Fatalf("occupied recipient rang: calls=%d status=%s", len(gateway.calls), job.Status)
 				}
 				callsBeforeCancel := len(gateway.calls)
-				if err := s.db.Model(&store.RTCInvitation{}).Where("id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
+				if err := s.db.Model(&store.RTCIntegrationInvitation{}).Where("invitation_id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
 					t.Fatal(err)
 				}
 				n.ID = uuid.NewString()
@@ -313,19 +293,17 @@ func TestRTCDNDAndRevokedMembershipBlockLateNotification(t *testing.T) {
 			if err := s.expandRTCNotifications(t.Context(), 10); err != nil {
 				t.Fatal(err)
 			}
-			var v store.RTCSession
-			if err := s.db.First(&v, "id = ?", n.SessionID).Error; err != nil {
-				t.Fatal(err)
-			}
+			conversationID := pushMirror(t, s, n).ConversationID
 			if kind == "dnd" {
-				if err := s.db.Create(&store.RTCPreference{UserID: n.UserID, ReceiveCalls: "members", DoNotDisturb: true}).Error; err != nil {
+				updatePushMirror(t, s, n, map[string]any{"deliverable": false})
+			}
+			if kind == "removed" {
+				if err := s.db.Model(&store.ConversationMember{}).Where("conversation_id = ? AND member_id = ?", conversationID, n.UserID).Update("left_at", time.Now()).Error; err != nil {
 					t.Fatal(err)
 				}
 			}
 			if kind == "removed" {
-				if err := s.db.Model(&store.ConversationMember{}).Where("conversation_id = ? AND member_id = ?", v.ConversationID, n.UserID).Update("left_at", time.Now()).Error; err != nil {
-					t.Fatal(err)
-				}
+				updatePushMirror(t, s, n, map[string]any{"status": "cancelled"})
 			}
 			if kind == "expired" {
 				if err := s.db.Model(&store.RTCNotification{}).Where("id = ?", n.ID).Update("expires_at", time.Now().Add(-time.Second)).Error; err != nil {
@@ -382,9 +360,8 @@ func TestRTCDevicePreferenceRecheckedBeforeSendAndCancellationStillDelivered(t *
 			if err = s.expandRTCNotifications(t.Context(), 10); err != nil {
 				t.Fatal(err)
 			}
-			if err = s.db.Create(&store.RTCDevicePreference{UserID: n.UserID, DeviceID: deviceID, RingEnabled: false, UpdatedAt: time.Now().UTC()}).Error; err != nil {
-				t.Fatal(err)
-			}
+			disabled, _ := json.Marshal([]string{deviceID})
+			updatePushMirror(t, s, n, map[string]any{"disabled_devices": disabled})
 			if _, err = s.DispatchRTCBatch(t.Context(), 10); err != nil {
 				t.Fatal(err)
 			}
@@ -395,7 +372,7 @@ func TestRTCDevicePreferenceRecheckedBeforeSendAndCancellationStillDelivered(t *
 			if err = s.db.First(&job, "notification_id = ? AND grant_id = ?", n.ID, original.ID).Error; err != nil || job.Status != "suppressed" {
 				t.Fatal("queued delivery did not recheck device preference", job, err)
 			}
-			if err = s.db.Model(&store.RTCInvitation{}).Where("id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
+			if err = s.db.Model(&store.RTCIntegrationInvitation{}).Where("invitation_id = ?", n.InvitationID).Update("status", "cancelled").Error; err != nil {
 				t.Fatal(err)
 			}
 			cancel := n
@@ -513,14 +490,11 @@ func TestRTCWorkerDeliversWhileChatGatewayIsBlocked(t *testing.T) {
 	s, n, _ := rtcPushFixture(t)
 	sqlDB, _ := s.db.DB()
 	sqlDB.SetMaxOpenConns(1)
-	var session store.RTCSession
-	if err := s.db.First(&session, "id = ?", n.SessionID).Error; err != nil {
-		t.Fatal(err)
-	}
+	authority := pushMirror(t, s, n)
 	if err := s.db.Delete(&n).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := enqueueTestMessage(s, MessageDelivery{UserID: n.UserID, ConversationID: session.ConversationID, MessageID: uuid.NewString(), SenderType: store.MessageSenderTypeUser, SenderID: session.CreatedBy}); err != nil {
+	if err := enqueueTestMessage(s, MessageDelivery{UserID: n.UserID, ConversationID: authority.ConversationID, MessageID: uuid.NewString(), SenderType: store.MessageSenderTypeUser, SenderID: authority.InviterID}); err != nil {
 		t.Fatal(err)
 	}
 	chatStarted, rtcSent := make(chan struct{}), make(chan struct{})
@@ -567,11 +541,11 @@ func TestUndeliverableCancellationsDoNotStarveNewInvitations(t *testing.T) {
 	}
 	for i := 0; i < 4; i++ {
 		invitationID := uuid.NewString()
-		var original store.RTCInvitation
-		if err := s.db.First(&original, "id = ?", n.InvitationID).Error; err != nil {
+		var original store.RTCIntegrationInvitation
+		if err := s.db.First(&original, "invitation_id = ?", n.InvitationID).Error; err != nil {
 			t.Fatal(err)
 		}
-		original.ID, original.Status = invitationID, "cancelled"
+		original.InvitationID, original.Status = invitationID, "cancelled"
 		if err := s.db.Create(&original).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -619,5 +593,20 @@ func TestUndeliverableCancellationsDoNotStarveNewInvitations(t *testing.T) {
 	}
 	if cancellations != 4 {
 		t.Fatalf("unexpected cancellation deliveries: %d", cancellations)
+	}
+}
+
+func pushMirror(t *testing.T, s *Service, n store.RTCNotification) store.RTCIntegrationInvitation {
+	t.Helper()
+	var row store.RTCIntegrationInvitation
+	if err := s.db.First(&row, "invitation_id=?", n.InvitationID).Error; err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+func updatePushMirror(t *testing.T, s *Service, n store.RTCNotification, updates map[string]any) {
+	t.Helper()
+	if err := s.db.Model(&store.RTCIntegrationInvitation{}).Where("invitation_id=?", n.InvitationID).Updates(updates).Error; err != nil {
+		t.Fatal(err)
 	}
 }

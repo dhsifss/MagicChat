@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { RTCAudioPlayback } from "../../../../shared/rtc-audio-playback"
+import { RTCAudioPlayback } from "@chaitin/magicmeet/rtc-audio-playback"
 
 function track(sid: string) {
   const element = document.createElement("audio")

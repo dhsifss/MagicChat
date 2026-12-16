@@ -13,6 +13,7 @@ import (
 
 	"app/internal/config"
 	"app/internal/store"
+
 	"golang.org/x/crypto/bcrypt"
 )
 

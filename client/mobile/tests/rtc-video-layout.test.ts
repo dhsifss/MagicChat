@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { rtcMobileVideoLayout } from "../src/domain/rtc/video-layout.ts";
-import { applyRTCSubscriptions, rtcMainVideo } from "../../shared/rtc-subscriptions.ts";
+import { applyRTCSubscriptions, rtcMainVideo } from "@chaitin/magicmeet/rtc-subscriptions";
 
 function participant(identity: string, speaking = false, sharing = false) {
   const publication = (source: string, isMuted = false) => ({

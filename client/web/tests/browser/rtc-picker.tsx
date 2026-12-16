@@ -2,9 +2,9 @@
 import type {} from "../../../desktop/src/renderer/global"
 import "../../src/index.css"
 import { createRoot } from "react-dom/client"
-import type { RTCTransport } from "../../../shared/rtc"
-import type { RTCMeetingPageQuery } from "../../../shared/rtc-meeting-pages"
-import type { RTCMeetingTargets } from "../../../shared/rtc-meeting-targets"
+import type { RTCTransport } from "@chaitin/magicmeet"
+import type { RTCMeetingPageQuery } from "@chaitin/magicmeet/rtc-meeting-pages"
+import type { RTCMeetingTargets } from "@chaitin/magicmeet/rtc-meeting-targets"
 import {
   DropdownMenu,
   DropdownMenuTrigger,

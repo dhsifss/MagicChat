@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest"
-import { RTCMeetingPages } from "../../../../shared/rtc-meeting-pages"
-import type { RTCMeetingTargetPage } from "../../../../shared/rtc-meeting-pages"
+import { RTCMeetingPages } from "@chaitin/magicmeet/rtc-meeting-pages"
+import type { RTCMeetingTargetPage } from "@chaitin/magicmeet/rtc-meeting-pages"
 
 it("loads one bounded page and coalesces repeated near-bottom scroll requests", async () => {
   let finish!: (page: RTCMeetingTargetPage) => void

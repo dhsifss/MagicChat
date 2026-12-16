@@ -12,7 +12,7 @@ import {
   type RTCSession,
   type RTCTransport,
   type RTCJoinResult,
-} from "../../../../shared/rtc"
+} from "@chaitin/magicmeet"
 
 type MockRoom = InstanceType<ReturnType<typeof mockLiveKit>["Room"]>
 const sdk = vi.hoisted(() => ({

@@ -6,9 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"app/internal/application/conversationaccess"
-	"app/internal/application/rtcaccess"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -129,116 +128,7 @@ func (s *Service) expandRTCNotifications(ctx context.Context, limit int) error {
 	return nil
 }
 func (s *Service) rtcEligible(ctx context.Context, n store.RTCNotification, grant store.UserPushGrant) (bool, error) {
-	now := s.now().UTC()
-	db := s.db.WithContext(ctx)
-	if !n.ExpiresAt.After(now) || grant.Status != GrantStatusActive || !grant.ExpiresAt.After(now) {
-		return false, nil
-	}
-	var count int64
-	if err := db.Model(&store.UserSession{}).Joins("JOIN users ON users.id=user_sessions.user_id").Where("user_sessions.id = ? AND user_sessions.user_id = ? AND users.status = 'active' AND (user_sessions.expires_at > ? OR (user_sessions.refresh_expires_at > ? AND user_sessions.refresh_absolute_expires_at > ?))", grant.SessionID, n.UserID, now, now, now).Count(&count).Error; err != nil || count == 0 {
-		return false, err
-	}
-	var invitation store.RTCInvitation
-	if err := db.First(&invitation, "id = ? AND user_id = ?", n.InvitationID, n.UserID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
-	}
-	if n.Event == "rtc.invitation.cancelled" {
-		return invitation.Status != "pending" || !invitation.ExpiresAt.After(now), nil
-	}
-	// An invitation can wait in the queue while the recipient enters another
-	// call. All occupancy states reserve that account; cancellation still passes
-	// through above so an already presented incoming call can be cleared.
-	if err := db.Model(&store.RTCUserLease{}).Where("user_id = ? AND session_id <> ?", n.UserID, n.SessionID).Count(&count).Error; err != nil || count > 0 {
-		return false, err
-	}
-	deviceID := grant.RTCDeviceID
-	if deviceID == "" {
-		deviceID = grant.InstallationID
-	}
-	var device store.RTCDevicePreference
-	preferenceResult := db.Where("user_id = ? AND device_id = ?", n.UserID, deviceID).Limit(1).Find(&device)
-	if preferenceResult.Error != nil {
-		return false, preferenceResult.Error
-	}
-	if preferenceResult.RowsAffected > 0 && !device.RingEnabled {
-		return false, nil
-	}
-	if invitation.Status != "pending" || !invitation.ExpiresAt.After(now) {
-		return false, nil
-	}
-	var session store.RTCSession
-	if err := db.First(&session, "id = ?", n.SessionID).Error; err != nil {
-		return false, err
-	}
-	if session.Status == "preparing" || session.Status == "ended" {
-		return false, nil
-	}
-	if session.Targeted || session.HasTargets {
-		for _, user := range []string{n.UserID, invitation.InviterID} {
-			allowed, err := rtcaccess.CanAccess(db, session.ID, user)
-			if err != nil || !allowed {
-				return false, err
-			}
-		}
-	} else {
-		access, err := conversationaccess.Load(db, session.ConversationID, false)
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		if access.Conversation.Status != store.ConversationStatusActive {
-			return false, nil
-		}
-		if _, err := conversationaccess.RequireUserMember(db, access, invitation.InviterID); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-		var inviterActive int64
-		if err := db.Model(&store.User{}).Where("id = ? AND status = ?", invitation.InviterID, store.UserStatusActive).Count(&inviterActive).Error; err != nil || inviterActive == 0 {
-			return false, err
-		}
-
-		if _, err = conversationaccess.RequireUserMember(db, access, n.UserID); err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return false, nil
-			}
-			return false, err
-		}
-	}
-	var removed int64
-	if err := db.Model(&store.RTCParticipant{}).Where("session_id = ? AND user_id = ? AND removed = ?", session.ID, n.UserID, true).Count(&removed).Error; err != nil || removed > 0 {
-		return false, err
-	}
-	var preference store.RTCPreference
-	result := db.Where("user_id = ?", n.UserID).Limit(1).Find(&preference)
-	if result.Error != nil {
-		return false, result.Error
-	}
-	if preference.DoNotDisturb || preference.ReceiveCalls == "nobody" {
-		return false, nil
-	}
-	var err error
-	// Re-evaluate block and friendship policy at actual send time.
-	if err = db.Model(&store.UserBlock{}).Where("blocker_user_id = ? AND blocked_user_id = ?", n.UserID, invitation.InviterID).Count(&count).Error; err != nil || count > 0 {
-		return false, err
-	}
-	if preference.ReceiveCalls == "friends" {
-		lo, hi := n.UserID, invitation.InviterID
-		if lo > hi {
-			lo, hi = hi, lo
-		}
-		if err = db.Model(&store.UserFriendship{}).Where("user_id_low = ? AND user_id_high = ?", lo, hi).Count(&count).Error; err != nil || count == 0 {
-			return false, err
-		}
-	}
-	return true, nil
+	return s.remoteRTCEligible(ctx, n, grant)
 }
 func (s *Service) dispatchRTC(ctx context.Context, job store.RTCNotificationDelivery) error {
 	var n store.RTCNotification
@@ -252,7 +142,7 @@ func (s *Service) dispatchRTC(ctx context.Context, job store.RTCNotificationDeli
 	}
 	eligible, err := s.rtcEligible(ctx, n, grant)
 	if err != nil {
-		return err
+		return s.finishRTC(ctx, job, "retry", "meeting_authority_unavailable", s.now().UTC().Add(time.Second))
 	}
 	if !eligible {
 		return s.finishRTC(ctx, job, "suppressed", "invitation_inactive", time.Time{})
@@ -320,25 +210,9 @@ func (s *Service) resolveRTC(ctx context.Context, user, token string) (Route, er
 	if !eligible {
 		return Route{}, failure("route_not_found", "来电已结束或已在其他设备接听")
 	}
-	var session store.RTCSession
-	if err = db.First(&session, "id = ?", n.SessionID).Error; err != nil {
+	var invitation store.RTCIntegrationInvitation
+	if err := db.First(&invitation, "invitation_id=?", n.InvitationID).Error; err != nil {
 		return Route{}, err
 	}
-	conversationID := session.ConversationID
-	if session.Targeted || session.HasTargets {
-		var targets []store.RTCTarget
-		if err := db.Table("rtc_targets t").Select("t.*").
-			Joins("JOIN conversations c ON c.id=t.conversation_id AND c.status='active'").
-			Joins("JOIN conversation_members m ON m.conversation_id=c.id AND m.member_type='user' AND m.member_id=? AND m.left_at IS NULL", n.UserID).
-			Joins("JOIN conversation_members a ON a.conversation_id=c.id AND a.member_type='user' AND a.member_id=COALESCE(t.inviter_id,?) AND a.left_at IS NULL", session.CreatedBy).
-			Where("t.session_id=? AND (t.type='group' OR t.id=?)", session.ID, n.UserID).
-			Order("t.type DESC,t.conversation_id").Limit(1).Find(&targets).Error; err != nil {
-			return Route{}, err
-		}
-		if len(targets) > 0 {
-			conversationID = targets[0].ConversationID
-		}
-	}
-
-	return Route{ConversationID: conversationID, RTCSessionID: session.ID, RTCInvitationID: n.InvitationID}, nil
+	return Route{ConversationID: invitation.ConversationID, RTCSessionID: n.SessionID, RTCInvitationID: n.InvitationID}, nil
 }

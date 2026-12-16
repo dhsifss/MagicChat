@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"app/internal/store"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"github.com/livekit/mediatransportutil/pkg/pacer"
@@ -75,6 +74,7 @@ type rtcBotSocketBuffers struct {
 }
 
 type rtcBotAPI struct {
+	fixture         *rtcMediaFixture
 	url, livekitURL string
 	client          *http.Client
 	cookies         []*http.Cookie
@@ -237,48 +237,27 @@ func (g *rtcBotGroup) stop() {
 }
 
 func rtcBotRequest(ctx context.Context, f *rtcBotAPI, user int, method, path string, body any) (map[string]any, error) {
-	var input io.Reader
+	caller, err := f.fixture.nativeClient(user, fmt.Sprintf("load-bot-%d", user))
+	if err != nil {
+		return nil, err
+	}
+	command := map[string]any{}
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
+		raw, _ := json.Marshal(body)
+		if err := json.Unmarshal(raw, &command); err != nil {
 			return nil, err
 		}
-		input = bytes.NewReader(raw)
+	} else {
+		command = nil
 	}
-	req, err := http.NewRequestWithContext(ctx, method, f.url+"/api/client/rtc"+path, input)
-	if err != nil {
-		return nil, err
-	}
-	req.AddCookie(f.cookies[user])
-	req.Header.Set("Origin", f.url)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-RTC-Device-ID", fmt.Sprintf("load-bot-%d", user))
-	req.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
-	response, err := f.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer response.Body.Close()
-	var result struct {
-		Data  map[string]any `json:"data"`
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if err = json.NewDecoder(response.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s %s: HTTP %d %s", method, path, response.StatusCode, result.Error.Code)
-	}
-	return result.Data, nil
+	return caller.request(ctx, method, path, command)
 }
 
 func registerRTCBotFixture(t *testing.T, f *rtcMediaFixture, router *echo.Echo, dir string) {
-	api := &rtcBotAPI{url: f.server.URL, livekitURL: f.cfg.RTC.LiveKitURL, client: f.server.Client(), cookies: f.cookies, ctx: f.ctx}
+	api := &rtcBotAPI{fixture: f, url: f.server.URL, livekitURL: f.livekitURL, client: f.server.Client(), cookies: f.cookies, ctx: f.ctx}
 	api.dutIdentity = func(ctx context.Context, session string) (string, error) {
-		var dut store.RTCConnection
-		err := f.db.WithContext(ctx).Where("session_id = ? AND user_id = ? AND status <> 'left'", session, f.users[0].ID).First(&dut).Error
+		var dut struct{ Identity string }
+		err := f.remoteDB.WithContext(ctx).Table("rtc_connections c").Select("c.identity").Joins("JOIN principals p ON p.id=c.principal_id").Where("c.session_id=? AND p.subject=? AND c.status<>'left'", session, f.users[0].ID).Scan(&dut).Error
 		return dut.Identity, err
 	}
 	if os.Getenv("LIVEKIT_BROWSER_BOT_PROCESS") == "separate" {
@@ -470,7 +449,8 @@ func (g *rtcBotGroup) add(ctx context.Context, f *rtcBotAPI, session string, ind
 		videoLimit := 4
 		if len(g.thumbnail) > 0 {
 			videoLimit = 8
-			if os.Getenv("LIVEKIT_BROWSER_LAYOUT_REMOTE_VIDEOS") == "9" {
+			layout := os.Getenv("LIVEKIT_BROWSER_LAYOUT_REMOTE_VIDEOS")
+			if layout == "9" || (layout == "auto" && total >= 18) {
 				videoLimit = 9
 			}
 		}

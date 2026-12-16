@@ -7,7 +7,7 @@ import {
   type RTCMediaPort,
   type RTCSession,
   type RTCTransport,
-} from "../../../../shared/rtc"
+} from "@chaitin/magicmeet"
 
 function snapshot(patch: Partial<RTCSession> = {}): RTCSession {
   return {
@@ -1046,14 +1046,22 @@ it("a late poll cannot roll back a newer mutation snapshot", async () => {
     transport((path, method) => {
       if (path === "/rtc/capabilities") return { enabled: true }
       if (path === "/rtc/preferences") return {}
-      if (path.startsWith("/rtc/sessions/active"))
-        return { sessions: [latest], next_offset: 0 }
+      if (path.startsWith("/rtc/sessions/active")) {
+        // The SDK reuses selected snapshots from the active page; hold that
+        // response to exercise an actual stale poll alongside a mutation.
+        reads++
+        return pendingRead
+          ? pendingRead.then((session) => ({
+              sessions: [session],
+              next_offset: 0,
+            }))
+          : { sessions: [latest], next_offset: 0 }
+      }
       if (method === "PATCH") {
         latest = { ...latest, version: 5, locked: true }
         return latest
       }
-      reads++
-      return pendingRead ?? latest
+      return latest
     }),
     media(),
     "me"

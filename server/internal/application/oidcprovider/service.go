@@ -20,6 +20,7 @@ import (
 
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/go-jose/go-jose/v3"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -103,7 +104,7 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 func (s *Service) Discovery(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
-	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
+	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check", "directory.relationships.check", "messages.notifications.send", "notifications.events.send"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
 }
 func (s *Service) JWKS(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)

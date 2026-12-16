@@ -2,7 +2,7 @@
 
 MagicChat 作为 OpenID Provider，使用固定版本 `github.com/ory/fosite v0.49.0`。实现范围对应 [OIDC 设计](oidc-design.md) 的身份提供方：发现、JWKS、Authorization Code + PKCE S256、Client ID + Client Secret（`client_secret_basic`）、轮换刷新、UserInfo、撤销、RP 退出、Back-Channel Logout、原生事务引导和受限父登录检查。`sub` 为不可复用的用户 UUID，`sid` 为客户端隔离的父登录引用。
 
-此功能默认关闭。文档模块直接进入独立 MagicDoc 工作台，身份提供方的启用本身不迁移已有正文。MagicDoc 的登录会话、ACL、反向校验和持续资源保护需以对应部署完成联调；用户/群组目录、当前群组/项目关系检查及文档通知已实现，契约见[集成 API](integration-api.md)；文档资源创建和管理由独立文档服务负责。现有 `external_auth` 仍负责消费外部身份源。
+此功能默认关闭。文档模块直接进入独立 MagicDoc 工作台，身份提供方的启用本身不迁移已有正文。MagicDoc 的登录会话、ACL和持续资源保护需以对应部署完成联调；用户/群组目录、当前群组/项目关系检查及文档通知已实现，契约见[集成 API](integration-api.md)；文档资源创建和管理由独立文档服务负责。现有 `external_auth` 仍负责消费外部身份源。
 
 ## 管理后台配置
 
@@ -13,7 +13,7 @@ MagicChat 作为 OpenID Provider，使用固定版本 `github.com/ory/fosite v0.
 3. 按需勾选用户和服务访问范围；`openid` 必选，`email` 需要单独批准。默认批准用户 `openid profile` 和服务 `identity.sessions.check`。用户委托与服务能力分别配置。
 4. 保存客户端后，服务端自动生成 Client Secret，仅在本次响应和页面中展示一次。将 Client ID 和 Client Secret 保存到接入方后端，认证方式选择 `client_secret_basic`。服务端仅保存 bcrypt 摘要，普通读取及编辑不会返回 Secret 或摘要；接入方无需生成认证密钥或上传 JWKS。
 5. 启用服务，将页面展示的 issuer、Client ID 和 Client Secret 配置到 MagicDoc。issuer 由 MagicChat 的公开地址生成，页面不可任意修改。
-6. 需要文档通知时，登记已启用的通知应用及 document_access_check_uri，按[反向校验协议](document-notification-protocol.md)联调。反查地址可使用独立内网后端；未配置时拒绝新发送。业务 integration_id 直接使用 Client ID。
+6. 需要文档通知时，批准通知 scope。来源服务完成资源授权后提交通知标题、格式和目标，本服务核验调用方和投递资格；业务 integration_id 直接使用 Client ID。
 
 升级前使用客户端公钥的登记会保留 Client ID、回调及访问范围，旧认证方式停止接受；页面显示需重置 Secret。管理员点击「重置 Secret」后，将新 Secret 配置到接入方。无法找回已关闭展示页的 Secret，可再次重置。重置会撤销现有授权和关联登录，旧 Secret 立即失效。
 
@@ -45,7 +45,7 @@ MagicChat 作为 OpenID Provider，使用固定版本 `github.com/ory/fosite v0.
 | /api/admin/oidc/clients/:id/reset-secret | POST | expected_version；一次性返回新 client_secret |
 | /api/admin/oidc/signing-keys/rotate | POST | expected_version |
 
-client 包含 name、client_id、disabled、redirect_uris、post_logout_redirect_uris、backchannel_logout_uri、scopes、service_scopes、可选的 notification_app_id 和 document_access_check_uri；响应另含 secret_configured。创建和重置响应的顶层 client_id / client_secret 为一次性凭据。generation 由服务端管理，调用方传入值不生效。客户端认证摘要由服务端管理，拒绝注入非空 client_secret_hash；JSON 不接受 jwks、明文 client_secret、服务端签名密钥等额外字段。
+client 包含 name、client_id、disabled、redirect_uris、post_logout_redirect_uris、backchannel_logout_uri、scopes、service_scopes、；响应另含 secret_configured。创建和重置响应的顶层 client_id / client_secret 为一次性凭据。generation 由服务端管理，调用方传入值不生效。客户端认证摘要由服务端管理，拒绝注入非空 client_secret_hash；JSON 不接受 jwks、明文 client_secret、服务端签名密钥等额外字段。
 
 ## 协议和会话
 
@@ -75,9 +75,9 @@ Token/revoke 只接受 `application/x-www-form-urlencoded`，客户端通过 HTT
 
 ## 业务集成接口
 
-最新需求符合性与性能证据见[接入契约核对](magicdoc-contract-verification.md)。批量通知、资源卡片和反向校验适配已实现；实际 MagicDoc 反向接口及端到端撤权仍需联调，性能实测范围见核对记录。
+通知、资源卡片及目录/关系 API 的契约和测试范围见[接入契约核对](magicdoc-contract-verification.md)。资源服务的实际 ACL 和端到端撤权仍需以部署验收确认。
 
-批准的集成 scope 对应实际端点：users、groups、projects、memberships/check、project-relationships/check、document-notifications。凭据类型、候选范围、通知应用配置及请求示例见[集成 API](integration-api.md)。通知不授予文档权限。正式发送要求反向 access-check；部署尚未接入反查时拒绝新发送。
+批准的集成 scope 对应 users、groups、projects、memberships/check、relationships/check、project-relationships/check 和 notifications 等端点。通知仅负责投递，不授予资源权限，来源服务发送前自行校验授权。请求示例见[集成 API](integration-api.md)。
 
 ## 原生引导契约
 
@@ -124,4 +124,4 @@ Token/revoke 只接受 `application/x-www-form-urlencoded`，客户端通过 HTT
 OIDC_BROWSER_TEST=1 go test ./internal/application/oidcprovider -run '^TestBrowserLogoutConfirmation$' -v
 ```
 
-完整环境、结果、复测方法和未测范围统一见[契约与性能验证](magicdoc-contract-verification.md)。MagicDoc 的实际反查和已打开编辑器撤权仍需联调。
+完整环境、结果和复测方法见[契约与性能验证](magicdoc-contract-verification.md)。资源服务的持续鉴权及已打开编辑器撤权仍需部署验收。

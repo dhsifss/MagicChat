@@ -14,6 +14,7 @@ import (
 
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/google/uuid"
 )
 
@@ -338,38 +339,16 @@ func TestPostgresManagedConfigurationLocksAndConcurrentWrites(t *testing.T) {
 	}
 }
 
-func TestManagerBindsOnlyExistingEnabledNotificationApps(t *testing.T) {
+func TestManagerNotificationScopesNeedNoApplication(t *testing.T) {
 	f := setup(t)
-	if f.db.Dialector.Name() == "sqlite" {
-		if err := f.db.AutoMigrate(&store.App{}); err != nil {
-			t.Fatal(err)
-		}
-	}
 	manager := NewManager(f.db, f.s.Config.Issuer)
 	state := mustState(t, manager)
-	client := config.OIDCClient{ID: "notify", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "messages.documents.send"}, NotificationAppID: "invalid"}
-	if _, err := manager.SaveClient(context.Background(), state.Version, client, true); err == nil {
-		t.Fatal("invalid UUID accepted")
-	}
-	app := store.App{ID: "f9168c5e-ceb2-4faa-b6bf-329bf39fa1e4", Name: "Notifier", ConnectionSecret: "integration-config-test", Enabled: true, Visibility: store.AppVisibilityPublic}
-	client.NotificationAppID = app.ID
-	if _, err := manager.SaveClient(context.Background(), state.Version, client, true); err == nil {
-		t.Fatal("missing app accepted")
-	}
-	if err := f.db.Create(&app).Error; err != nil {
-		t.Fatal(err)
-	}
-	updated, err := manager.SaveClient(context.Background(), state.Version, client, true)
+	client := config.OIDCClient{ID: "notifier", Name: "Document service", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "messages.documents.send", "messages.notifications.send"}}
+	result, err := manager.SaveClient(context.Background(), state.Version, client, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Clients[0].NotificationAppID != app.ID {
-		t.Fatal("binding not persisted")
-	}
-	if err := f.db.Model(&app).Update("enabled", false).Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manager.SaveClient(context.Background(), updated.Version, client, false); err == nil {
-		t.Fatal("disabled app accepted")
+	if len(result.Clients) != 1 || result.Clients[0].ID != "notifier" {
+		t.Fatal("notification client not saved")
 	}
 }

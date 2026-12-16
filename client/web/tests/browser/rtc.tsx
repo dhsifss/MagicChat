@@ -8,7 +8,7 @@ import {
   RTCProvider,
   RTCSettingsButton,
 } from "../../src/features/rtc/rtc-provider"
-import type { RTCTransport } from "../../../shared/rtc"
+import type { RTCTransport } from "@chaitin/magicmeet"
 import { observeRTCMedia } from "./rtc-media-observer"
 
 const device = crypto.randomUUID()

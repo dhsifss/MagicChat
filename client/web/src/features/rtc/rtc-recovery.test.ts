@@ -6,14 +6,14 @@ import {
   type RTCMediaPort,
   type RTCSession,
   type RTCTransport,
-} from "../../../../shared/rtc"
+} from "@chaitin/magicmeet"
 import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
   type RTCMediaEvent,
-} from "../../../../shared/rtc-media-recovery"
-import { RTCScreenAudio } from "../../../../shared/rtc-screen-audio"
+} from "@chaitin/magicmeet/rtc-media-recovery"
+import { RTCScreenAudio } from "@chaitin/magicmeet/rtc-screen-audio"
 
 const controllers: RTCController[] = []
 beforeEach(() => {
@@ -180,7 +180,10 @@ function harness() {
     if (gate) await gate
     if (fetchFailure) throw fetchFailure
     if (path.startsWith("/rtc/sessions/active"))
-      return { sessions: [latest], next_offset: 1 } as T
+      return {
+        sessions: [{ ...latest, server_time: new Date().toISOString() }],
+        next_offset: 1,
+      } as T
     if (method === "POST" && (path.endsWith("/leave") || path.endsWith("/end")))
       latest = { ...latest, status: "ended", version: latest.version + 1 }
     return { ...latest, server_time: new Date().toISOString() } as T

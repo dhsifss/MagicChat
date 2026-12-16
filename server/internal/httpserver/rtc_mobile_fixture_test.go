@@ -1,11 +1,9 @@
 package httpserver
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +16,7 @@ import (
 	"time"
 
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	lk "github.com/livekit/protocol/livekit"
@@ -28,18 +27,11 @@ import (
 
 // Loopback-only fixture for the independently packaged native application test.
 // All test control routes exist exclusively in this Go test binary.
-func TestRTCMobileAppFixture(t *testing.T) {
-	path, nonce := os.Getenv("LIVEKIT_MOBILE_FIXTURE_PATH"), os.Getenv("RTC_MOBILE_TEST_NONCE")
-	if path == "" {
-		t.Skip("LIVEKIT_MOBILE_FIXTURE_PATH is not configured")
-	}
-	if nonce == "" || os.Getenv("POSTGRES_TEST_DSN") == "" {
-		t.Fatal("isolated PostgreSQL and test nonce required")
-	}
-	f := newRTCMediaFixture(t, "devkey", "secretsecretsecretsecretsecretsecret", nil, "direct")
+
+func runRTCMobileAppFixture(t *testing.T, f *rtcMediaFixture, path, nonce string) {
 	// The Go SDK uses a private WebSocket dialer. A loopback proxy trusts only
 	// this fixture's CA and preserves the real gateway admission path.
-	target, _ := url.Parse(f.server.URL)
+	target, _ := url.Parse(f.meetingURL)
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = f.server.Client().Transport
 	callerSignal := httptest.NewServer(proxy)
@@ -53,36 +45,17 @@ func TestRTCMobileAppFixture(t *testing.T) {
 	var peers sync.WaitGroup
 	defer func() { cancel(); peers.Wait() }()
 	request := func(user int, path string, body map[string]any) (map[string]any, error) {
+		caller, err := f.nativeClient(user, "native-fixture-caller")
+		if err != nil {
+			return nil, err
+		}
 		method := "GET"
-		var raw []byte
 		if body != nil {
 			method = "POST"
-			raw, _ = json.Marshal(body)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, f.server.URL+"/api/client/rtc"+path, bytes.NewReader(raw))
-		if err != nil {
-			return nil, err
-		}
-		req.AddCookie(f.cookies[user])
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-RTC-Device-ID", "native-fixture-caller")
-		req.Header.Set("Idempotency-Key", uuid.Must(uuid.NewV7()).String())
-		resp, err := f.server.Client().Do(req)
-		if err != nil {
-			return nil, err
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("fixture RTC API status %d", resp.StatusCode)
-		}
-		var payload struct {
-			Data map[string]any `json:"data"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-			return nil, err
-		}
-		return payload.Data, nil
+		return caller.request(ctx, method, path, body)
 	}
+
 	wait := func(timeout time.Duration, check func() (bool, error)) error {
 		deadline := time.NewTimer(timeout)
 		defer deadline.Stop()
@@ -103,6 +76,11 @@ func TestRTCMobileAppFixture(t *testing.T) {
 		}
 	}
 	router := f.server.Config.Handler.(*echo.Echo)
+	originalErrorHandler := router.HTTPErrorHandler
+	router.HTTPErrorHandler = func(err error, c echo.Context) {
+		t.Logf("isolated mobile fixture %s: %v", c.Path(), err)
+		originalErrorHandler(err, c)
+	}
 	group := router.Group("/__rtc-mobile", func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			if c.Request().Header.Get("Authorization") != "Bearer "+nonce {
@@ -134,8 +112,10 @@ func TestRTCMobileAppFixture(t *testing.T) {
 	group.GET("/status", func(c echo.Context) error {
 		mu.Lock()
 		defer mu.Unlock()
-		var connections []store.RTCConnection
-		if err := f.db.Find(&connections).Error; err != nil {
+		var connections []struct{ Status, TransportStatus, MediaAuthorizationStatus, SID string }
+		stateDB := f.remoteDB
+		leaseTable := "rtc_principal_leases"
+		if err := stateDB.Table("rtc_connections").Find(&connections).Error; err != nil {
 			return err
 		}
 		states := []map[string]any{}
@@ -143,10 +123,10 @@ func TestRTCMobileAppFixture(t *testing.T) {
 			states = append(states, map[string]any{"status": connection.Status, "transport": connection.TransportStatus, "authorization": connection.MediaAuthorizationStatus, "sid": connection.SID})
 		}
 		var leases, rooms int64
-		if err := f.db.Model(&store.RTCUserLease{}).Count(&leases).Error; err != nil {
+		if err := stateDB.Table(leaseTable).Count(&leases).Error; err != nil {
 			return err
 		}
-		if err := f.db.Model(&store.RTCRoom{}).Where("status <> 'closed' OR cleanup_status <> 'succeeded'").Count(&rooms).Error; err != nil {
+		if err := stateDB.Table("rtc_rooms").Where("status <> 'closed' OR cleanup_status <> 'succeeded'").Count(&rooms).Error; err != nil {
 			return err
 		}
 		return c.JSON(200, map[string]any{"events": events, "receivedPackets": received.Load(), "connections": states, "activeLeases": leases, "unconfirmedRooms": rooms})
@@ -163,10 +143,14 @@ func TestRTCMobileAppFixture(t *testing.T) {
 		}); err != nil {
 			return err
 		}
-		var invitation store.RTCInvitation
-		if err := f.db.Where("session_id = ? AND user_id = ?", id, f.users[1].ID).First(&invitation).Error; err != nil {
+		var invitation store.RTCIntegrationInvitation
+		if err := wait(10*time.Second, func() (bool, error) {
+			result := f.db.Where("session_id=? AND user_id=? AND status='pending'", id, f.users[1].ID).Find(&invitation)
+			return result.RowsAffected == 1, result.Error
+		}); err != nil {
 			return err
 		}
+
 		var login store.UserSession
 		if err := f.db.Where("user_id = ?", f.users[1].ID).Order("created_at DESC").First(&login).Error; err != nil {
 			return err
@@ -178,7 +162,7 @@ func TestRTCMobileAppFixture(t *testing.T) {
 			return err
 		}
 		var notification store.RTCNotification
-		if err := f.db.Where("invitation_id = ? AND event = ?", invitation.ID, "rtc.invitation.created").First(&notification).Error; err != nil {
+		if err := f.db.Where("invitation_id = ? AND event = ?", invitation.InvitationID, "rtc.invitation.created").First(&notification).Error; err != nil {
 			return err
 		}
 		route := uuid.NewString() + uuid.NewString()
@@ -207,7 +191,7 @@ func TestRTCMobileAppFixture(t *testing.T) {
 				}
 				return
 			}
-			room, err := lksdk.ConnectToRoomWithToken(callerSignal.URL+"/api/client/rtc/livekit", join["token"].(string), &lksdk.RoomCallback{ParticipantCallback: lksdk.ParticipantCallback{
+			room, err := lksdk.ConnectToRoomWithToken(callerSignal.URL, join["token"].(string), &lksdk.RoomCallback{ParticipantCallback: lksdk.ParticipantCallback{
 				OnTrackSubscribed: func(track *webrtc.TrackRemote, _ *lksdk.RemoteTrackPublication, _ *lksdk.RemoteParticipant) {
 					go func() {
 						for {
@@ -257,7 +241,7 @@ func TestRTCMobileAppFixture(t *testing.T) {
 			}
 		}()
 		return c.JSON(200, map[string]any{"event": "rtc.invitation.created", "event_id": notification.ID, "grant_id": grantID,
-			"call_uuid": invitation.ID, "route_token": route, "call_expires_at": invitation.ExpiresAt.UnixMilli(), "session_id": id})
+			"call_uuid": invitation.InvitationID, "route_token": route, "call_expires_at": invitation.ExpiresAt.UnixMilli(), "session_id": id})
 	})
 	group.POST("/stop", func(c echo.Context) error {
 		select {
@@ -267,11 +251,15 @@ func TestRTCMobileAppFixture(t *testing.T) {
 		return c.NoContent(204)
 	})
 	certificate := path + ".pem"
-	if err := os.WriteFile(certificate, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: f.server.Certificate().Raw}), 0600); err != nil {
+	certificatePEM, err := os.ReadFile(f.caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certificate, certificatePEM, 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(certificate) })
-	raw, _ := json.Marshal(map[string]string{"url": f.server.URL, "certificate": certificate})
+	raw, _ := json.Marshal(map[string]string{"url": f.server.URL, "certificate": certificate, "media_url": f.livekitURL})
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}

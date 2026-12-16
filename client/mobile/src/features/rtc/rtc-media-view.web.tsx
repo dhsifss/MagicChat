@@ -1,9 +1,9 @@
-import type { RTCSession } from "../../../../shared/rtc";
+import type { RTCSession } from "@chaitin/magicmeet";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";
 import { Track, type VideoTrack } from "livekit-client";
 import { MobileRTCMedia } from "./rtc-media.web";
-import { rtcMainVideo, rtcVideoSource } from "../../../../shared/rtc-subscriptions";
+import { rtcMainVideo, rtcVideoSource } from "@chaitin/magicmeet/rtc-subscriptions";
 import { XGUIButton } from "@/xgui";
 import { rtcMobileVideoLayout } from "@/domain/rtc/video-layout";
 export function RTCMediaView({

@@ -4,8 +4,8 @@ import {
   type RTCSession,
   type RTCTransport,
   type RTCMediaPort,
-} from "../../../../shared/rtc"
-import type { RTCPreferences } from "../../../../shared/rtc-preferences"
+} from "@chaitin/magicmeet"
+import type { RTCPreferences } from "@chaitin/magicmeet/rtc-preferences"
 
 const controllers: RTCController[] = []
 afterEach(() => {

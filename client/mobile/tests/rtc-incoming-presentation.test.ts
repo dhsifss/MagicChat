@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
-import { incomingRTCInvitations, type RTCSession } from "../../shared/rtc.ts"
+import { incomingRTCInvitations, type RTCSession } from "@chaitin/magicmeet"
 
 const source = ts.transpileModule(
   (await readFile(
@@ -59,6 +59,8 @@ for (const scenario of [
   "recovering-meeting",
   "clock-ahead",
   "clock-behind",
+  "disabled-incoming",
+  "disabled-active",
 ])
   test(`mobile incoming controls with ${scenario} selection`, async () => {
     const skew =
@@ -89,6 +91,7 @@ for (const scenario of [
     if (
       [
         "active",
+        "disabled-active",
         "joining",
         "recovering",
         "blocked",
@@ -106,7 +109,7 @@ for (const scenario of [
         generation: 1,
         status: "connected",
         connection_phase:
-          scenario === "active" || scenario.includes("blocked")
+          scenario.endsWith("active") || scenario.includes("blocked")
             ? "connected"
             : scenario.includes("joining")
               ? "joining"
@@ -127,6 +130,7 @@ for (const scenario of [
         phase_deadline: null,
         recovery_deadline: null,
       }
+    if (scenario === "disabled-active") selected.allowed_actions = ["leave"]
     let closes = 0,
       leaves = 0
     const state = {
@@ -139,7 +143,7 @@ for (const scenario of [
       syncError: "",
       busy: false,
       recovering: scenario.includes("recovering"),
-      mediaActive: scenario === "active",
+      mediaActive: scenario.endsWith("active"),
     }
     const accepted: RTCSession[] = [],
       rejected: RTCSession[] = []
@@ -184,6 +188,14 @@ for (const scenario of [
     runInNewContext(source, {
       exports,
       require: (name: string) => {
+        if (name === "expo-clipboard") return { setStringAsync: async () => {} }
+        if (name === "@chaitin/magicmeet/participant")
+          return {
+            participantID: (v: any) => v.principal_id ?? v.user_id,
+            participantMatches: (v: any, id: string) =>
+              v.principal_id === id || v.user_id === id,
+          }
+
         if (name === "react/jsx-runtime")
           return {
             jsx: (type: unknown, props: unknown) => ({ type, props }),
@@ -192,14 +204,18 @@ for (const scenario of [
         if (name === "react")
           return {
             createContext: () => ({}),
-            useContext: () => ({ controller, media }),
+            useContext: () => ({
+              controller,
+              media,
+              moduleEnabled: !scenario.startsWith("disabled-"),
+            }),
             useSyncExternalStore: (_subscribe: unknown, get: () => unknown) =>
               get(),
             useState: (initial: unknown) => [initial, () => {}],
             useCallback: (fn: unknown) => fn,
             useEffect() {},
           }
-        if (name.endsWith("shared/rtc")) return { incomingRTCInvitations }
+        if (name.endsWith("magicmeet")) return { incomingRTCInvitations }
         if (name === "react-native")
           return {
             Modal: "Modal",
@@ -214,6 +230,10 @@ for (const scenario of [
       },
     })
     const tree = exports.CallHost()
+    if (scenario === "disabled-incoming") {
+      assert.equal(tree, null, "disabled modules hide incoming controls")
+      return
+    }
     const buttons: any[] = []
     function visit(node: any) {
       if (!node || typeof node !== "object") return
@@ -279,6 +299,7 @@ for (const scenario of [
     if (
       [
         "active",
+        "disabled-active",
         "joining",
         "recovering",
         "blocked",
@@ -290,6 +311,15 @@ for (const scenario of [
     ) {
       assert.equal(accept, undefined)
       assert.equal(reject, undefined)
+      if (scenario === "disabled-active") {
+        const leave = buttons.find((b) => b.props.children === "离开通话")
+        assert.ok(
+          leave,
+          "disabling the module retains the active call's leave action",
+        )
+        await leave.props.onPress()
+        assert.equal(leaves, 1)
+      }
     } else {
       assert.equal(tree.type, "Modal")
       assert.ok(accept)

@@ -18,6 +18,7 @@ import (
 
 	"app/internal/config"
 	"app/internal/store"
+
 	"github.com/glebarez/sqlite"
 	"github.com/go-jose/go-jose/v3"
 	jwtv5 "github.com/golang-jwt/jwt/v5"

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"app/internal/store"
+
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 )
@@ -17,16 +18,8 @@ import (
 // Opt-in loopback fixture for tests/browser/rtc.html. It uses the real RTC API,
 // workers and signaling gateway against an isolated SFU. Never enable on a
 // deployed server; this endpoint exists only in the Go test binary.
-func TestRTCBrowserFixture(t *testing.T) {
-	path := os.Getenv("LIVEKIT_BROWSER_FIXTURE_PATH")
-	if path == "" {
-		t.Skip("LIVEKIT_BROWSER_FIXTURE_PATH is not configured")
-	}
-	if os.Getenv("POSTGRES_TEST_DSN") == "" {
-		t.Fatal("browser fixture requires an isolated POSTGRES_TEST_DSN")
-	}
-	f := newRTCMediaFixture(t, "devkey", "secretsecretsecretsecretsecretsecret", nil, "group")
 
+func runRTCBrowserFixture(t *testing.T, f *rtcMediaFixture, path string) {
 	now := time.Now().UTC()
 	direct := store.Conversation{ID: uuid.NewString(), Name: "RTC browser direct", Kind: "direct", Status: "active", PostingPolicy: "open", CreatedByUserID: f.users[0].ID, CreatedAt: now, UpdatedAt: now}
 	if err := f.db.Create(&direct).Error; err != nil {
@@ -55,7 +48,9 @@ func TestRTCBrowserFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.users = append(f.users, user)
-		f.cookies = append(f.cookies, loginAsUser(t, f.server, user.Email))
+		loginServer := *f.server
+		loginServer.URL = "https://" + f.server.Listener.Addr().String()
+		f.cookies = append(f.cookies, loginRTCTestUser(t, &loginServer, user.Email))
 	}
 	done := make(chan struct{}, 1)
 	router := f.server.Config.Handler.(*echo.Echo)
@@ -85,7 +80,11 @@ func TestRTCBrowserFixture(t *testing.T) {
 		cookie.Domain = ""
 		cookie.Path = "/"
 		c.SetCookie(&cookie)
-		return c.JSON(http.StatusOK, map[string]any{"userId": f.users[index].ID, "peerId": f.users[(index+1)%len(f.users)].ID, "groupId": f.conversation.ID, "directId": direct.ID, "name": f.users[index].Name})
+		caller, err := f.nativeClient(index, "browser-fixture")
+		if err != nil {
+			return err
+		}
+		return c.JSON(http.StatusOK, map[string]any{"meetingUrl": f.meetingURL, "meetingToken": caller.token, "meetingDevice": "browser-fixture", "userId": f.users[index].ID, "peerId": f.users[(index+1)%len(f.users)].ID, "groupId": f.conversation.ID, "directId": direct.ID, "name": f.users[index].Name})
 	})
 	router.POST("/__rtc-test/stop", func(c echo.Context) error {
 		select {
@@ -96,10 +95,11 @@ func TestRTCBrowserFixture(t *testing.T) {
 	})
 	router.GET("/__rtc-test/rtc-status", func(c echo.Context) error {
 		var leases, rooms int64
-		if err := f.db.Model(&store.RTCUserLease{}).Count(&leases).Error; err != nil {
+		db, leaseTable := f.remoteDB, "rtc_principal_leases"
+		if err := db.Table(leaseTable).Count(&leases).Error; err != nil {
 			return err
 		}
-		if err := f.db.Model(&store.RTCRoom{}).Where("status <> 'closed' OR cleanup_status <> 'succeeded'").Count(&rooms).Error; err != nil {
+		if err := db.Table("rtc_rooms").Where("status <> 'closed' OR cleanup_status <> 'succeeded'").Count(&rooms).Error; err != nil {
 			return err
 		}
 		return c.JSON(http.StatusOK, map[string]int64{"active_leases": leases, "unconfirmed_rooms": rooms})

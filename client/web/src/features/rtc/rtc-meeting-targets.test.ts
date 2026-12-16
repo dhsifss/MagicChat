@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest"
-import { resolveRTCMeetingTargets } from "../../../../shared/rtc-meeting-targets"
+import { resolveRTCMeetingTargets } from "@chaitin/magicmeet/rtc-meeting-targets"
 
 it("keeps group destinations and resolves each selected user once", async () => {
   const targets = {

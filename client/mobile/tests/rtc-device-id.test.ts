@@ -24,10 +24,13 @@ async function load(storage: {
   runInNewContext(compiled, {
     exports,
     require(name: string) {
+      if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
+      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+
       if (name === "@react-native-async-storage/async-storage")
         return { __esModule: true, default: storage }
       if (name === "react-native") return { Platform: { OS: "ios" } }
-      if (name.endsWith("shared/rtc-device-id"))
+      if (name.endsWith("magicmeet/rtc-device-id"))
         return {
           rtcDeviceID: () => {
             throw new Error("native must use Expo UUID")

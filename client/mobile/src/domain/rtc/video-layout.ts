@@ -1,4 +1,4 @@
-import { rtcVideoSource } from "../../../../shared/rtc-subscriptions";
+import { rtcVideoSource } from "@chaitin/magicmeet/rtc-subscriptions";
 
 type VideoParticipant = {
   identity: string;

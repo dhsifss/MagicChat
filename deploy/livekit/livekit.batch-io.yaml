@@ -1,7 +1,0 @@
-# Optional fragment to merge into the Linux LiveKit RTC configuration.
-# Requires rtc.udp_port (UDP mux); keep the same ports in Compose/firewall.
-# Re-run the workload and latency checks on the target media host before use.
-rtc:
-  batch_io:
-    batch_size: 64
-    max_flush_interval: 1ms

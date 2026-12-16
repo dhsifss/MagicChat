@@ -40,11 +40,11 @@ MAGICDOC_PUBLIC_URL=http://10.10.4.141:18084
 1. 按 [OIDC 配置](oidc-provider.md) 登记 MagicDoc 客户端，设置精确登录、退出回调和批准范围，将 Client ID / Secret 交给 MagicDoc 后端。
 2. 确认独立浏览器与原生文档视图都能完成 OIDC 登录；密码、验证码和受控第三方重新认证均走当前身份源。
 3. 接入 [集成 API](integration-api.md) 的目录、会话及群成员批量检查。MagicDoc 根据这些关系事实计算文档权限。
-4. 需要聊天通知时，登记通知应用及反向权限校验地址，按 [反向校验协议](document-notification-protocol.md) 联调后启用发送。
+4. 需要聊天通知时，为 OIDC 客户端批准通知 scope。来源服务完成授权后提交标题、格式和目标，按[集成 API](integration-api.md)发送。
 
 `integration_id` 直接复用 OIDC Client ID。新卡片使用 `/documents/external/{client_id}/{resource_id}`，三端核对当前文档模块与登记来源后打开对应资源。发送、转发、撤回或删除卡片均不改变文档授权。
 
-MagicChat 已实现核心集成接口、批量通知和反向校验适配。部署的 MagicDoc 是否已支持所需 ACL、反查及持续撤权，必须以对应部署的联调结果确认，不能用登录成功代替资源鉴权验收。
+MagicChat 已实现核心集成接口、批量通知。部署的 MagicDoc 是否已支持所需 ACL 及持续撤权，必须以对应部署的联调结果确认，不能用登录成功代替资源鉴权验收。
 
 ## 旧文档迁移
 
@@ -54,9 +54,9 @@ MagicChat 已实现核心集成接口、批量通知和反向校验适配。部�
 
 当前升级启动只执行数据库结构迁移，尚未交付完整的独立文档迁移命令或自动迁移任务。所需接收端能力、权限转换、可恢复任务及发布条件见 [迁移可行性与实施方案](upgrade-migration-feasibility.md)。迁移前备份数据库、私有文件和旧编辑器状态，完成旧会话保存并冻结源数据。
 
-仓库保留的 `scripts/migrate-external-documents.py` 和 `/documents/:id/external-session` 属于旧项目绑定方案，不能作为当前独立迁移的操作手册：旧脚本使用账号登录、将富文本导入原生 JSON，并继续建立项目绑定，也没有对齐当前 MagicDoc 的受限迁移认证及 ACL 导入。`native-rich` 修复接口同样不属于当前 DOCX 迁移方向。
+现有 `/documents/:id/external-session` 属于旧项目绑定方案，不能作为当前独立迁移的入口，也不负责当前 MagicDoc 的受限迁移认证及 ACL 导入。`native-rich` 修复接口同样不属于当前 DOCX 迁移方向。
 
-[document-server](../../document-server/README.md) 仅提供离线转换组件，不是在线服务，也未自动包含在 Go 发行镜像中。
+[离线转换工具](../../tools/document-migration/README.md) 校验本地源快照摘要并导出 Markdown 或 DOCX，不进行账号登录、远端写入或项目绑定，也未包含在 Go 发行镜像中。
 
 ## 验证与发布
 
@@ -81,4 +81,4 @@ MagicChat 已实现核心集成接口、批量通知和反向校验适配。部�
 | 原生视图 | 保守保存确认、重连取消、账号隔离、主题、会议浮层与移动端导出清理 |
 | 迁移 | 正文/附件/归属/权限核对、重复执行、断点恢复、已编辑远端资源保护；不以旧链接兼容作为成功条件 |
 
-本机采用 Electron、浏览器及移动端模拟测试，未完成 iOS/Android 真机文件面板验收。MagicDoc 反向接口及真实编辑器十秒撤权目标仍需共同联调；测试通过的范围和部署限制应一并记录。
+本机采用 Electron、浏览器及移动端模拟测试，未完成 iOS/Android 真机文件面板验收。真实编辑器十秒撤权目标仍需共同联调；测试通过的范围和部署限制应一并记录。

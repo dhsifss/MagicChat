@@ -85,3 +85,26 @@ test("RTC IPC permits bounded target pages and group-member pages", () => {
   ])
     assert.equal(isRTCRequestAllowed({ ...base, path, method: "GET" }), false)
 })
+
+test("RTC sharing stays on fixed meeting paths for every method", () => {
+  for (const method of ["GET", "POST", "PATCH", "DELETE"]) {
+    assert.equal(
+      isRTCRequestAllowed({
+        targetId: "target",
+        deviceId: "device",
+        path: "/rtc/sessions/11111111-1111-4111-8111-111111111111/share-link",
+        method,
+        key: "request",
+      }),
+      true,
+    )
+  }
+  assert.equal(
+    isRTCRequestAllowed({
+      deviceId: "device",
+      path: "https://external.invalid/share-link",
+      method: "DELETE",
+    }),
+    false,
+  )
+})

@@ -12,18 +12,25 @@ import (
 type ModuleSettings struct {
 	DocumentServiceURL string `json:"document_service_url"`
 	DocumentPublicURL  string `json:"document_public_url"`
+	MeetingPublicURL   string `json:"meeting_public_url"`
 }
 
 func (s *Service) moduleSettings(value store.AppSettings) ModuleSettings {
+	result := ModuleSettings{}
 	if value.DocumentServiceURL == nil {
 		if s.documentDefaults.Enabled {
-			return ModuleSettings{DocumentServiceURL: s.documentDefaults.ExternalURL, DocumentPublicURL: s.documentDefaults.EditorURL}
+			result.DocumentServiceURL, result.DocumentPublicURL = s.documentDefaults.ExternalURL, s.documentDefaults.EditorURL
 		}
-		return ModuleSettings{}
+	} else {
+		result.DocumentServiceURL = *value.DocumentServiceURL
+		if value.DocumentPublicURL != nil {
+			result.DocumentPublicURL = *value.DocumentPublicURL
+		}
 	}
-	result := ModuleSettings{DocumentServiceURL: *value.DocumentServiceURL}
-	if value.DocumentPublicURL != nil {
-		result.DocumentPublicURL = *value.DocumentPublicURL
+	if value.MeetingPublicURL != nil {
+		result.MeetingPublicURL = *value.MeetingPublicURL
+	} else if s.meetingDefaults.Enabled {
+		result.MeetingPublicURL = s.meetingDefaults.PublicURL
 	}
 	return result
 }
@@ -60,15 +67,28 @@ func (s *Service) UpdateModules(ctx context.Context, input ModuleSettings) (Modu
 	if serviceURL == "" {
 		publicURL = ""
 	}
+	meetingURL, err := config.NormalizeMagicMeetURL(input.MeetingPublicURL)
+	if err != nil {
+		return ModuleSettings{}, newError(CodeInvalidRequest, "会议服务地址必须是 HTTPS 地址（本机允许 HTTP），不能包含路径、查询参数、凭据或片段", err)
+	}
 	if _, err := s.getOrCreate(ctx); err != nil {
 		return ModuleSettings{}, internalError(err)
 	}
 	if err := s.db.WithContext(ctx).Model(&store.AppSettings{}).Where("id = ?", store.AppSettingsID).Updates(map[string]any{
 		"document_service_url": serviceURL, "document_public_url": publicURL, "updated_at": s.now(),
+		"meeting_public_url": meetingURL,
 	}).Error; err != nil {
 		return ModuleSettings{}, internalError(err)
 	}
-	return ModuleSettings{DocumentServiceURL: serviceURL, DocumentPublicURL: publicURL}, nil
+	return ModuleSettings{DocumentServiceURL: serviceURL, DocumentPublicURL: publicURL, MeetingPublicURL: meetingURL}, nil
+}
+
+func (s *Service) MeetingConfig(ctx context.Context) (config.MagicMeetConfig, error) {
+	value, err := s.GetModules(ctx)
+	if err != nil {
+		return config.MagicMeetConfig{}, err
+	}
+	return config.MagicMeetConfig{PublicURL: value.MeetingPublicURL, Enabled: value.MeetingPublicURL != ""}, nil
 }
 
 func (s *Service) DocumentConfig(ctx context.Context) (config.MagicDocConfig, error) {

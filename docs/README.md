@@ -2,18 +2,13 @@
 
 从[项目总览](../README.md)了解产品；开发与运维按下面的主题进入。当前配置、执行方法、已测结果分别维护；只持久保留结果与结论，避免把历史实验当成默认行为。
 
-## 音视频会议（rtc/）
+## 音视频宿主接入（rtc/）
 
 | 文档 | 查什么 |
 | --- | --- |
-| [媒体配置](rtc/media-config.md) | 当前360p／720p、主15 fps、小180p／5 fps、码率与编码选择、画质依据 |
-| [音频订阅与生命周期](rtc/audio.md) | 16路活跃麦克风、轮换策略、播放资源、SFU配套补丁和修复证据 |
-| [压测指南](rtc/load-testing.md) | 视频14组／语音11组矩阵、构建执行、采集、统计及报告生成 |
-| [最新全量压测结果](rtc/results.md) | 完整人数／分辨率结果、均值与采样范围、测试条件及本地测试边界 |
-| [优化结论与后续方向](rtc/optimizations.md) | 已采用／撤回的方案、关键历史结果及后续方向 |
-| [功能与发布验收](rtc/testing.md) | 准入、恢复、真实媒体、Web／Electron／移动真机及发布时延检查 |
-| [部署与运维](rtc/deployment.md) | 配置、密钥轮换、网络、监控、SFU镜像部署 |
-| [通话与会议设计](rtc/design.md) | 状态机、权限、协议、数据一致性与生命周期 |
+| [宿主接入设计](rtc/design.md) | 当前账号委托、固定命令代理、聊天关系、通知与客户端适配 |
+| [部署与切换](rtc/deployment.md) | 本服务配置、OIDC 客户端登记、mTLS、排空与导出 |
+| [宿主验收](rtc/testing.md) | 本仓库服务端和 Web／Electron／移动端验证 |
 
 ## 文档协作（documents/）
 
@@ -24,10 +19,9 @@
 | [OIDC身份服务配置](documents/oidc-provider.md) | 已实现的 Provider、Client ID / Secret 配置及接口 |
 | [OIDC与文档授权设计](documents/oidc-design.md) | 身份、文档权限、关系租约、通知与迁移的职责边界 |
 | [集成 API](documents/integration-api.md) | 目录、批量会话/群关系、通知及错误契约 |
-| [通知反向权限校验](documents/document-notification-protocol.md) | 专用签名请求、权限反查及接入要求 |
 | [契约与性能验证](documents/magicdoc-contract-verification.md) | 实现范围、本机压测、复测方法与未测边界 |
 | [升级迁移方案](documents/upgrade-migration-feasibility.md) | 来源盘点、DOCX/Markdown 转换、归属与权限恢复及接收端前提 |
-| [离线迁移工具](../document-server/README.md) | 旧协作状态解码和格式转换工具 |
+| [离线迁移工具](../tools/document-migration/README.md) | 旧协作状态解码和格式转换工具 |
 
 ## 服务端（server/）
 
