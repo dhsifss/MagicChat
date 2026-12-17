@@ -1,9 +1,10 @@
+import { integrationErrorMessage } from "../../../../shared/integration-error"
 import {
   MeetingLaunchContext as Context,
   useOpenMeeting as useOpen,
 } from "./rtc-launch-context"
 import { useEffect, useState, type ReactNode } from "react"
-import type { MeetingLaunchRequest } from "../../../../shared/meeting-page"
+import type { IntegrationClient } from "../../../../sdk/typescript/integrations"
 import { MeetingFrame } from "./meeting-frame"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
@@ -11,47 +12,37 @@ import { Button } from "@/components/ui/button"
 type Launch = { url: string; enabled: boolean }
 export function RTCProvider({
   children,
-  request,
+  sdk,
 }: {
   children: ReactNode
-  request: MeetingLaunchRequest
+  sdk: IntegrationClient | null
 }) {
   const [error, setError] = useState("")
   const [configuration, setConfiguration] = useState<{
-    request: MeetingLaunchRequest
+    sdk: IntegrationClient | null
     launch: Launch
   } | null>(null)
   const [page, setPage] = useState<{
-    request: MeetingLaunchRequest
+    sdk: IntegrationClient | null
     url: string
     active: boolean
   } | null>(null)
   const launch =
-    configuration?.request === request ? configuration.launch : null
+    configuration && configuration.sdk === sdk ? configuration.launch : null
   useEffect(() => {
+    if (!sdk) return
     let cancelled = false
-    let loading = false
-    const refresh = async () => {
-      if (loading) return
-      loading = true
-      try {
-        const value = await request<Launch>("/rtc/launch")
-        if (!cancelled) setConfiguration({ request, launch: value })
-      } catch {
-        if (!cancelled) setConfiguration(null)
-      } finally {
-        loading = false
+    const stop = sdk.subscribe((event) => {
+      if (event.name === 'integrations.changed' && !cancelled) {
+        const launch = event.data.meetings
+        setConfiguration(launch ? { sdk, launch } : null)
       }
-    }
-    void refresh()
-    const timer = window.setInterval(refresh, 30000)
-    window.addEventListener("focus", refresh)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-      window.removeEventListener("focus", refresh)
-    }
-  }, [request])
+    })
+    void sdk.modules.watch().catch(() => {})
+    const focus = () => { void sdk.modules.setForeground(true).catch(() => {}) }
+    window.addEventListener('focus', focus)
+    return () => { cancelled = true; stop(); window.removeEventListener('focus', focus) }
+  }, [sdk])
   return (
     <Context.Provider
       value={
@@ -59,27 +50,26 @@ export function RTCProvider({
           ? {
               ...launch,
               reportError: setError,
-              openPage: (url) => {
-                setPage((current) =>
-                  current?.request === request &&
-                  (current.active || current.url === url)
-                    ? current
-                    : { request, url, active: false }
-                )
+              open: (path, params) => {
+                if (!sdk) return
+                void sdk.meetings.open({ path, params }).then(({ url }) => {
+                  setPage((current) => current?.sdk === sdk && (current.active || current.url === url)
+                    ? current : { sdk, url, active: false })
+                }).catch((reason) => setError(integrationErrorMessage(reason, '打开会议失败')))
               },
             }
           : null
       }
     >
       {children}
-      {page?.request === request && (
+      {page?.sdk === sdk && (
         <MeetingFrame
           key={page.url}
           url={page.url}
           onClose={() => setPage(null)}
           onActivity={(active) =>
             setPage((current) =>
-              current?.request === request && current.url === page.url
+              current?.sdk === sdk && current.url === page.url
                 ? { ...current, active }
                 : current
             )

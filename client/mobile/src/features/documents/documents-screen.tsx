@@ -1,4 +1,9 @@
-import { useDocumentModule } from "@/data/auth/auth-hooks";
+import { integrationErrorMessage } from "../../../../shared/integration-error";
+import * as Crypto from "expo-crypto";
+import {
+  useIntegrations,
+  useIntegrationModules,
+} from "@/providers/integration-provider";
 import {
   isStandaloneDocumentNavigation,
   isStandaloneDocumentEditor,
@@ -34,7 +39,7 @@ export function DocumentsScreen() {
   const session = useAuthenticatedSession();
   const { generation } = useAuth();
   const { integrationId, resourceId } = useLocalSearchParams();
-  const modules = useDocumentModule(session);
+  const modules = useIntegrationModules();
   const scope = JSON.stringify([
     session.id,
     session.url,
@@ -42,14 +47,14 @@ export function DocumentsScreen() {
     generation,
   ]);
   const [enabledScope, setEnabledScope] = useState<string | null>(null);
-  const enabled = modules.data?.documentsEnabled === true;
+  const enabled = modules?.documentsEnabled === true;
   if (enabled && enabledScope !== scope) setEnabledScope(scope);
   if (!enabled && enabledScope !== scope)
     return (
       <View>
         <ContentState
-          loading={modules.isPending}
-          message={modules.isPending ? "正在加载文档配置" : "文档服务未配置"}
+          loading={!modules}
+          message={!modules ? "正在加载文档配置" : "文档服务未配置"}
         />
       </View>
     );
@@ -78,6 +83,7 @@ function createDocumentDownloadRuntime(target: AuthenticatedTarget) {
 }
 
 function DocumentWorkspaceScreen() {
+  const sdk = useIntegrations();
   const { integrationId, resourceId } = useLocalSearchParams<{
     integrationId?: string;
     resourceId?: string;
@@ -87,9 +93,13 @@ function DocumentWorkspaceScreen() {
   const navigation = useNavigation();
   const { colors, colorScheme } = useXGUITheme();
   const themeScript = documentWorkspaceThemeScript(colorScheme, target.url);
+  const providerTheme = (origin?: string) =>
+    `if(location.origin===${JSON.stringify(origin ?? "")})window.magicdocAppearance?.set(${JSON.stringify(colorScheme)});true;`;
   const webview = useRef<WebView>(null);
   const exportContext = useRef<WorkspaceExportContext | null>(null);
   const currentPage = useRef("");
+  const authorizing = useRef(false);
+  const resumedAuthorization = useRef("");
   const committedPage = useRef("");
   const identityNavigation = useRef<DocumentIdentityNavigation | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -107,9 +117,13 @@ function DocumentWorkspaceScreen() {
   const injectedScript =
     themeScript +
     ";\n" +
+    providerTheme(source?.editorOrigin) +
+    ";\n" +
     documentBlobExportScript(source?.editorOrigin ?? null, target.url);
   useEffect(() => {
-    webview.current?.injectJavaScript(themeScript);
+    webview.current?.injectJavaScript(
+      themeScript + providerTheme(source?.editorOrigin),
+    );
   }, [themeScript, source]);
   const identity = useMemo(
     () => `${target.id}:${target.url}:${target.userId}`,
@@ -121,7 +135,15 @@ function DocumentWorkspaceScreen() {
     currentPage.current = "";
     committedPage.current = "";
     identityNavigation.current = null;
-    void createDocumentWorkspaceSource(target, { integrationId, resourceId })
+    if (!sdk) return;
+    void sdk
+      .then((client) =>
+        createDocumentWorkspaceSource(
+          target,
+          { integrationId, resourceId },
+          client,
+        ),
+      )
       .then((value) => {
         if (active) {
           identityNavigation.current = new DocumentIdentityNavigation(
@@ -132,12 +154,12 @@ function DocumentWorkspaceScreen() {
       })
       .catch((reason) => {
         if (active)
-          setError(reason instanceof Error ? reason.message : "打开文档失败");
+          setError(integrationErrorMessage(reason, "打开文档失败"));
       });
     return () => {
       active = false;
     };
-  }, [target, identity, attempt, integrationId, resourceId]);
+  }, [sdk, target, identity, attempt, integrationId, resourceId]);
   usePreventRemove(dirty, ({ data }) =>
     Alert.alert("文档尚未保存", "离开前请确认更改已保存。", [
       { text: "继续编辑", style: "cancel" },
@@ -206,7 +228,11 @@ function DocumentWorkspaceScreen() {
           source={source}
           injectedJavaScriptBeforeContentLoaded={injectedScript}
           injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
-          onLoadEnd={() => webview.current?.injectJavaScript(themeScript)}
+          onLoadEnd={() =>
+            webview.current?.injectJavaScript(
+              themeScript + providerTheme(source?.editorOrigin),
+            )
+          }
           onNavigationStateChange={({ url, loading }) => {
             if (!loading) {
               committedPage.current = url;
@@ -231,6 +257,73 @@ function DocumentWorkspaceScreen() {
           mixedContentMode="never"
           originWhitelist={["http://*", "https://*", "blob:*"]}
           onShouldStartLoadWithRequest={(request) => {
+            const navigation = new URL(request.url, source.uri);
+            if (
+              navigation.origin === source.workspace.identity_origin &&
+              navigation.pathname === "/oidc/native-session"
+            )
+              return (
+                request.isTopFrame !== false &&
+                authorizing.current &&
+                request.url === source.uri
+              );
+            if (
+              navigation.origin === source.workspace.identity_origin &&
+              navigation.pathname === "/oidc/authorize" &&
+              request.isTopFrame !== false
+            ) {
+              if (resumedAuthorization.current === request.url) {
+                resumedAuthorization.current = "";
+                authorizing.current = false;
+                return true;
+              }
+              if (authorizing.current || !sdk) return false;
+              try {
+                if (
+                  !source.workspace.origins.includes(
+                    new URL(navigation.searchParams.get("redirect_uri") ?? "")
+                      .origin,
+                  )
+                )
+                  return false;
+              } catch {
+                return false;
+              }
+              authorizing.current = true;
+              const transaction = Crypto.randomUUID();
+              const authorizeUrl = request.url;
+              void sdk
+                .then((client) =>
+                  client.identity.bootstrap({
+                    authorizeUrl,
+                    transaction,
+                    issuer: source.workspace.identity_origin,
+                  }),
+                )
+                .then((grant) => {
+                  resumedAuthorization.current = authorizeUrl;
+                  setSource({
+                    ...source,
+                    uri:
+                      source.workspace.identity_origin + "/oidc/native-session",
+                    method: "POST",
+                    body: new URLSearchParams({
+                      code: grant.code,
+                      view_transaction: transaction,
+                    }).toString(),
+                    headers: {
+                      "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                  });
+                })
+                .catch((reason) => {
+                  authorizing.current = false;
+                  setError(
+                    integrationErrorMessage(reason, "文档登录失败"),
+                  );
+                });
+              return false;
+            }
             if (/^blob:/i.test(request.url)) {
               download(request.url);
               return false;

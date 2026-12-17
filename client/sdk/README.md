@@ -1,13 +1,28 @@
-# 点报 Client SDK · 0.19.0
+# 点报 Client SDK · 0.20.0
 
 独立的 IM SDK，使用 Rust/WASM 内核、纯 TypeScript API 和异步宿主。首版供开发集成与验证，不依赖 React，不需要改造已有客户端。协议以仓库的 `docs/server-sync-v2-design.md` 为准。
 
+
+## 文档与会议接入（0.20.0）
+
+新增 `documents`、`meetings`、`push`、`modules` 和受限的 `identity.bootstrap` API。Rust Core 负责目标地址、模块配置、会议设备会话、OIDC/PKCE 事务、请求白名单、幂等写入和快照版本；TypeScript API 提供参数、结果和订阅。媒体 SDK、系统接听、窗口、WebView 和文件分享由 Host 执行。
+
+已有客户端使用 `createIntegrations({ serverId, serverUrl, userId, host })` 接入同一内核，Host 复用现有不可变账号认证边界。此模式不建立 IM 数据库或第二条实时连接，不接管刷新凭据。完整 `Client` 提供相同 API；只有移交整个账号认证后才能启用其账号管理器。各模式均须在账号切换时关闭旧实例。
+
+`modules.watch()` 在前台定期刷新配置，通过 `integrations.changed` 发布快照；宿主使用 `setForeground()` 上报生命周期。`documents.open()` 返回受限的文档目标和配置，`meetings.open()` 解析会议入口。`identity.bootstrap()` 只返回绑定授权事务的一次性码，原生浏览器将其提交到已核准身份源的 `/oidc/native-session`，页面不接收账号 Token。
+
+原生会议先调用 `meetings.configureNative()` 绑定运行时及振铃设备，再使用 `meetings.request()`。会议会话凭据仅由 Core 持有，经 Host 执行请求，不进入状态订阅。服务配置变化时，已建立的会议仍绑定原服务；离开后宿主关闭该会议会话才允许重新绑定。HTTP 响应丢失后使用原命令及正文重试，Core 保留原幂等键；查询成功不会清除未确认写入。
+
+`hosts/meeting-media-controller` 是可复用的媒体协调器：将平台权限、音视频轨道、媒体连接回调与页面展示状态连接起来。服务端业务状态与认证操作始终经 Core，LiveKit 和原生模块不进入 Interface。文档和会议消息的已知字段由 `readMessageBody` 投影，原始正文和未知扩展继续保留。
+
+仓库内通过 `node scripts/build-client-sdk.mjs` 构建同版本 WASM、TypeScript 和移动 Web Worker。Android/iOS 的 `client-sdk` Expo 模块在专用后台执行器中解释同一份 WASM。构建要求 Rust 的 `wasm32-unknown-unknown` 及目标平台工具链；生成文件不入库。
+
 ## 1. 发行包与运行环境
 
-安装 `dianbao-client-sdk-0.19.0.tgz` 即可使用已编译内核、ESM、类型声明和 Web SQLite WASM。Android AAR 和 iOS Swift Package 另见 `client-sdk-0.19.0-mobile.zip`。从 0.18.0 升级沿用 SQLite v5 和现有服务端协议。浏览器请整体替换 Worker、相对目录和 WASM，移动端同步替换原生包，不能将新附件句柄与旧内核混用。
+安装 `dianbao-client-sdk-0.20.0.tgz` 即可使用已编译内核、ESM、类型声明和 Web SQLite WASM。Android AAR 和 iOS Swift Package 另见 `client-sdk-0.20.0-mobile.zip`。从 0.18.0 升级沿用 SQLite v5 和现有服务端协议。浏览器请整体替换 Worker、相对目录和 WASM，移动端同步替换原生包，不能将新附件句柄与旧内核混用。
 
 ```sh
-npm install ./dianbao-client-sdk-0.19.0.tgz
+npm install ./dianbao-client-sdk-0.20.0.tgz
 ```
 
 | 入口 | 作用与要求 |
@@ -458,7 +473,7 @@ Android 与 iOS 使用相同的 Rust 原生宿主，在后台串行队列中通�
 
 ```kotlin
 dependencies {
-    implementation(files("libs/dianbao-sdk-0.19.0.aar"))
+    implementation(files("libs/dianbao-sdk-0.20.0.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 ```

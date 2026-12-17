@@ -8,3 +8,6 @@ await cp(sqlite, 'dist/hosts/sqlite', {
   recursive: true,
   filter: (path) => !path.endsWith('node.mjs') && !path.endsWith('.d.mts'),
 })
+
+await mkdir('dist/hosts/meeting-media', { recursive: true })
+await copyFile('hosts/meeting-media/LICENSE', 'dist/hosts/meeting-media/LICENSE')

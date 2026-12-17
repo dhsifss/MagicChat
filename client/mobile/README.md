@@ -1,5 +1,8 @@
 # MagicChat Mobile
 
+共享客户端逻辑位于 `client/sdk`，开发和构建命令会先生成同版本 WASM 与 TypeScript。需安装 Rust stable 及 `wasm32-unknown-unknown` target；原生移动构建还需对应平台 Rust target。统一接口、账号与平台边界见[客户端 SDK 接入](../../docs/clients/integrations.md)。
+
+
 MagicChat 的 Expo / React Native 手机客户端，包含：
 
 - 多服务器管理与原生 Bearer 登录（1 小时访问凭据、90 天闲置过期的轮换刷新凭据；最长 365 天，安全存于 SecureStore）

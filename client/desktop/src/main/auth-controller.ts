@@ -1,3 +1,5 @@
+import { createDesktopIntegrations } from "./integration-sdk"
+import type { IntegrationClient } from "../../../sdk/typescript/integrations"
 import { randomUUID } from "node:crypto"
 import { BrowserWindow, type Session } from "electron"
 import {
@@ -74,6 +76,7 @@ export class AuthController {
   private readonly accountData: AccountDataFacade
   private readonly servers: ServerManager
   private readonly settings: AppSettingsManager
+  private integrationRuntime?: { active: ActiveConnection; client: Promise<IntegrationClient> }
   private busy = false
   private readonly cooldowns = new Map<string, number>()
   private refreshTask: {
@@ -273,7 +276,8 @@ export class AuthController {
     return this.exclusive(async () => {
       const active = this.requireTarget(targetId)
       const state = this.accountRuntime?.getSyncState()
-      const invalid = state?.state === "failed" && state.error && isAuthenticationFailure(state.error.code)
+      const invalid =
+        state?.state === "failed" && state.error && isAuthenticationFailure(state.error.code)
       if (invalid) {
         const accountKey = active.user ? createAccountKey(active.server.url, active.user.id) : null
         if (accountKey) await this.forgetStoredAccount(accountKey)
@@ -311,6 +315,11 @@ export class AuthController {
   }
 
   async rtc(...args: Parameters<AccountDataFacade["rtc"]>) {
+    const input = args[0]
+    await this.initialized
+    const active = this.requireTarget(input?.targetId)
+    if (input.path === "/rtc/launch" && input.method === "GET")
+      return (await this.integrations(active)).meetings.launch()
     return this.accountData.rtc(...args)
   }
 
@@ -1047,38 +1056,88 @@ export class AuthController {
   }
 
   private destroyAccountRuntime() {
+    const integration = this.integrationRuntime
+    this.integrationRuntime = undefined
+    void integration?.client.then((client) => client.close()).catch(() => {})
     this.accountRuntime?.close()
     this.accountRuntime = undefined
+  }
+
+  private integrations(active: ActiveConnection) {
+    if (this.integrationRuntime?.active === active) return this.integrationRuntime.client
+    const target = {
+      serverId: active.server.id,
+      serverUrl: active.server.url,
+      userId: active.user!.id,
+    }
+    const assertCurrent = () => {
+      if (
+        this.active !== active ||
+        active.server.url !== target.serverUrl ||
+        active.user?.id !== target.userId
+      )
+        throw new AuthFailure("stale_target", "账号已切换")
+    }
+    const client = createDesktopIntegrations(target, async (operation, signal) => {
+      assertCurrent()
+      const send = async (token: string) => {
+        assertCurrent()
+        return active.session.fetch(target.serverUrl + "/api/client" + operation.path, {
+          method: operation.method,
+          credentials: "omit",
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: operation.body ? JSON.stringify(operation.body) : undefined,
+        })
+      }
+      const token = await this.accessToken(active)
+      let response = await send(token)
+      if (response.status === 401) {
+        await response.body?.cancel()
+        response = await send(await this.accessToken(active, token))
+      }
+      const payload = (await response.json()) as {
+        success?: boolean
+        data?: unknown
+        error?: { code?: string; message?: string }
+      }
+      assertCurrent()
+      if (!response.ok || (!operation.raw && !payload.success))
+        throw new AuthFailure(
+          payload.error?.code ?? "network",
+          payload.error?.message ?? "服务暂不可用",
+        )
+      return operation.raw ? payload : payload.data
+    })
+    this.integrationRuntime = { active, client }
+    void client.catch(() => {
+      if (this.integrationRuntime?.client === client) this.integrationRuntime = undefined
+    })
+    return client
   }
 
   documentWorkspaceCredentials(targetId: unknown) {
     const active = this.requireTarget(targetId)
     if (!active.user || !active.credential) throw new AuthFailure("unauthorized", "请先登录")
+    const current = async () => {
+      if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+      const sdk = await this.integrations(active)
+      if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
+      return sdk
+    }
     return {
       targetId: active.targetId,
       serverUrl: active.server.url,
       userId: active.user.id,
-      workspace: async () => {
-        const token = await this.accessToken(active)
-        const data = await request(
-          active.session,
-          active.server.url,
-          "/api/client/documents/workspace",
-          undefined,
-          10_000,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            omitOrigin: true,
-          },
-        )
-        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
-        return data
-      },
-      token: async () => {
-        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
-        const value = await this.accessToken(active)
-        if (this.active !== active) throw new AuthFailure("stale_target", "账号已切换")
-        return value
+      workspace: async () => (await current()).documents.workspace(),
+      launch: async () => (await current()).meetings.launch(),
+      openMeeting: async (path?: string, params?: Record<string, string>) =>
+        (await current()).meetings.open({ path, params }),
+      bootstrap: async (authorizeUrl: string, transaction: string, issuer: string) =>
+        (await current()).identity.bootstrap({ authorizeUrl, transaction, issuer }),
+      assertCurrent: async () => {
+        await current()
       },
     }
   }

@@ -1,3 +1,4 @@
+import { testSDK } from "./test-sdk"
 import {
   render,
   screen,
@@ -24,14 +25,14 @@ it("embeds one persistent meeting page, minimizes it and closes only on a truste
   }))
   const open = vi.spyOn(window, "open").mockReturnValue(null)
   render(
-    <RTCProvider request={request as MeetingLaunchRequest}>
+    <RTCProvider sdk={testSDK(request as MeetingLaunchRequest)}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />
     </RTCProvider>
   )
   fireEvent.click(await screen.findByText("视频通话"))
-  const frame = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  const frame = await screen.findByTitle("MagicMeet 会议") as HTMLIFrameElement
   const source = new URL(frame.src)
   expect(source.origin).toBe("https://meet.example")
   expect(source.searchParams.get("conversation_id")).toBe("group")
@@ -79,16 +80,17 @@ it("navigates settings and ended records while retaining a trusted active call",
     enabled: true,
   }))
   render(
-    <RTCProvider request={request as MeetingLaunchRequest}>
+    <RTCProvider sdk={testSDK(request as MeetingLaunchRequest)}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="record" />
       <RTCNotificationSettings />
     </RTCProvider>
   )
   fireEvent.click(await screen.findByText("会议通知设置"))
-  const settings = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  const settings = await screen.findByTitle("MagicMeet 会议") as HTMLIFrameElement
   expect(new URL(settings.src).searchParams.get("settings")).toBe("1")
   fireEvent.click(screen.getByText("打开会议"))
+  await waitFor(() => expect(new URL((screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement).src).pathname).toBe("/meetings/record"))
   const record = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
   expect(new URL(record.src).pathname).toBe("/meetings/record")
   const status = (origin: string, source: Window | null, active: unknown) =>
@@ -103,6 +105,7 @@ it("navigates settings and ended records while retaining a trusted active call",
   status("https://evil.test", record.contentWindow, true)
   status("https://meet.example", window, true)
   fireEvent.click(screen.getByText("语音通话"))
+  await waitFor(() => expect(new URL((screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement).src).searchParams.get("media_mode")).toBe("audio"))
   const call = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
   expect(new URL(call.src).searchParams.get("media_mode")).toBe("audio")
   status("https://meet.example", call.contentWindow, true)
@@ -111,15 +114,12 @@ it("navigates settings and ended records while retaining a trusted active call",
   expect(screen.getByTitle("MagicMeet 会议")).toBe(call)
   status("https://meet.example", call.contentWindow, false)
   fireEvent.click(screen.getByText("打开会议"))
-  expect(
-    new URL((screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement).src)
-      .pathname
-  ).toBe("/meetings/record")
+  await waitFor(() => expect(new URL((screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement).src).pathname).toBe("/meetings/record"))
 })
 it("hides all meeting actions and settings when unconfigured", async () => {
   const request = vi.fn(async () => ({ url: "", enabled: false }))
   render(
-    <RTCProvider request={request as MeetingLaunchRequest}>
+    <RTCProvider sdk={testSDK(request as MeetingLaunchRequest)}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />
@@ -132,7 +132,7 @@ it("hides all meeting actions and settings when unconfigured", async () => {
 it("refreshes configuration on focus and hides actions after clearing it", async () => {
   const request = vi.fn(async () => ({ url: "", enabled: false }))
   render(
-    <RTCProvider request={request as MeetingLaunchRequest}>
+    <RTCProvider sdk={testSDK(request as MeetingLaunchRequest)}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />

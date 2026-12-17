@@ -1,3 +1,10 @@
+FROM rust:1.100-bookworm AS sdk-core
+RUN rustup target add wasm32-unknown-unknown
+WORKDIR /sdk
+COPY client/sdk/Cargo.toml client/sdk/Cargo.lock ./
+COPY client/sdk/core ./core
+RUN cargo build --locked --release --target wasm32-unknown-unknown
+
 FROM node:24-bookworm-slim AS client-build
 
 WORKDIR /src/client/web
@@ -10,11 +17,15 @@ RUN corepack enable && corepack prepare pnpm@10.32.1 --activate
 COPY client/web/package.json client/web/pnpm-lock.yaml client/web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 
+COPY client/sdk/ /src/client/sdk/
+COPY scripts/build-client-sdk.mjs /src/scripts/build-client-sdk.mjs
+COPY --from=sdk-core /sdk/target/wasm32-unknown-unknown/release/dianbao_core.wasm /src/client/sdk/target/wasm32-unknown-unknown/release/dianbao_core.wasm
+RUN cd /src/client/sdk && npm ci --ignore-scripts && node scripts/copy.mjs && npm exec tsc
 COPY client/web/ ./
 COPY client/shared/ /src/client/shared/
 COPY assets/fonts/ /src/assets/fonts/
 COPY client/admin/public/assets/avatars/builtin /src/client/admin/public/assets/avatars/builtin
-RUN pnpm build
+RUN pnpm exec tsc -b && pnpm exec vite build
 
 FROM node:24-bookworm-slim AS admin-build
 

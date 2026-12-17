@@ -1,3 +1,4 @@
+import { cpSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { defineConfig } from "electron-vite"
@@ -6,7 +7,18 @@ import renderer from "./vite.renderer.config"
 const directory = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig({
-  main: {},
+  main: {
+    plugins: [
+      {
+        name: "client-sdk-assets",
+        writeBundle() {
+          cpSync(path.join(directory, "../sdk/dist"), path.join(directory, "out/sdk"), {
+            recursive: true,
+          })
+        },
+      },
+    ],
+  },
   preload: {
     build: {
       rollupOptions: {

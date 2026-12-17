@@ -28,7 +28,8 @@ export interface SDKErrorInfo {
 export function errorInfo(code: string): SDKErrorInfo {
   let category: ErrorCategory = 'unknown'
   if (['network', 'offline', 'rate_limited', 'timeout'].includes(code)) category = 'network'
-  else if (['unauthorized', 'account_changed', 'auth_expired'].includes(code)) category = 'auth'
+  else if (['unauthorized', 'account_changed', 'auth_expired', 'stale_account'].includes(code))
+    category = 'auth'
   else if (['forbidden', 'conversation_unavailable', 'attachment_unavailable'].includes(code))
     category = 'permission'
   else if (code === 'storage') category = 'storage'
@@ -45,11 +46,16 @@ export function errorInfo(code: string): SDKErrorInfo {
 export class SDKError extends Error implements SDKErrorInfo {
   readonly category: ErrorCategory
   readonly retryable: boolean
-  constructor(
-    public readonly code: string,
-    public readonly outcome: 'not_started' | 'unknown' = 'unknown',
-  ) {
-    super(code)
+  readonly code: string
+  readonly status?: number
+  readonly outcome: 'not_started' | 'unknown'
+  constructor(code: string, outcome: 'not_started' | 'unknown' = 'unknown') {
+    const http = /^http:(\d{3}):([a-z_0-9]+)$/.exec(code)
+    super(http?.[2] ?? code)
+    this.status = http ? Number(http[1]) : undefined
+    code = http?.[2] ?? code
+    this.code = code
+    this.outcome = outcome
     const info = errorInfo(code)
     this.category = info.category
     this.retryable = info.retryable

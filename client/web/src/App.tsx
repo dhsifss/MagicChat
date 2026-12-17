@@ -1,3 +1,4 @@
+import { IntegrationProvider } from "@/components/integration-provider"
 import { DocumentModuleGate } from "@/components/document-module-gate"
 import { WebRTC } from "@/features/rtc/web-rtc"
 import { Navigate, Outlet, Route, Routes } from "react-router"
@@ -171,6 +172,7 @@ function AuthenticatedWorkspace() {
           <ClientUserDirectoryRealtimeSync />
           <ClientEntityRealtimeSync />
           <NamecardDialogHost />
+          <IntegrationProvider>
           {nativeWorkspace ? (
             <Outlet />
           ) : (
@@ -178,6 +180,7 @@ function AuthenticatedWorkspace() {
               <Outlet />
             </WebRTC>
           )}
+          </IntegrationProvider>
         </ClientDataProvider>
       </ClientRealtimeProvider>
     </>

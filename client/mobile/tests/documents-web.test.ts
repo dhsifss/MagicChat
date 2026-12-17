@@ -1,3 +1,4 @@
+import { integrationErrorMessage } from "../../shared/integration-error.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -43,6 +44,23 @@ for (const [protocol, origin, embedded] of [
     let scopeRef: { current: unknown } | undefined;
     const jsx = (type: unknown, props: unknown) => ({ type, props });
     const exports: any = {};
+    const sdk = Promise.resolve({
+      documents: {
+        open: async () => {
+          requests.push("/api/client/documents/workspace");
+          const workspace = parseStandaloneDocuments(
+            response
+              ? await response
+              : {
+                  url: `${origin}/studio/`,
+                  origins: [origin],
+                  identity_origin: target.url,
+                },
+          );
+          return { workspace, url: standaloneDocumentURL(workspace) };
+        },
+      },
+    });
     runInNewContext(code, {
       exports,
       Error,
@@ -50,6 +68,9 @@ for (const [protocol, origin, embedded] of [
         location: { protocol, replace: (url: string) => replaced.push(url) },
       },
       require(name: string) {
+        if (name.endsWith("/integration-error")) return { integrationErrorMessage };
+        if (name === "@/providers/integration-provider")
+          return { useIntegrations: () => sdk };
         if (name === "react")
           return {
             useRef(initial: unknown) {

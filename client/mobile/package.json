@@ -81,7 +81,12 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "lint": "expo lint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sdk:build": "node ../../scripts/build-client-sdk.mjs",
+    "prestart": "pnpm sdk:build",
+    "preandroid": "pnpm sdk:build",
+    "preios": "pnpm sdk:build",
+    "preweb": "pnpm sdk:build"
   },
   "private": true,
   "packageManager": "pnpm@10.32.1"

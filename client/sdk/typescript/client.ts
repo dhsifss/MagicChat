@@ -3,6 +3,7 @@ import type { AuthUser } from '../hosts/auth/types.js'
 import { openChannel, type Host } from './common/channel.js'
 import type { Options } from './common/types.js'
 import { businessRequest } from './business.js'
+import { integrationsAPI } from './integrations.js'
 import { accountAPI } from './account.js'
 import { avatarsAPI } from './avatars.js'
 import { contactsAPI } from './contacts.js'
@@ -34,6 +35,8 @@ export async function prepareClient(config: Config) {
     start: () =>
       call<{ userId: string }>('start', {
         userId: target.userId,
+        serverId: target.serverId,
+        serverUrl: target.serverUrl,
         online: config.online ?? true,
         attachments: config.attachments,
       }),
@@ -41,6 +44,7 @@ export async function prepareClient(config: Config) {
     subscribe,
     /** 复用当前账号的认证和调度，返回成功响应的 data；不进入离线队列。 */
     request: businessRequest(call),
+    ...integrationsAPI(call),
     contacts: contactsAPI(call, subscribe),
     typing: typingAPI(call, subscribe),
     notifications: notificationsAPI(call, subscribe),

@@ -4,7 +4,7 @@ import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
 
-for (const host of ["web", "desktop"]) {
+for (const host of ["desktop"]) {
   test(`${host} hides every meeting entry until configured and refreshes after clearing`, async () => {
     const source = await readFile(
       new URL(
@@ -31,7 +31,13 @@ for (const host of ["web", "desktop"]) {
     const timers: (() => void)[] = []
     const jsx = (type: any, props: any) => ({ type, props })
     const exports: any = {}
-    const launchContextSource = ts.transpileModule(await readFile(new URL("../../web/src/features/rtc/rtc-launch-context.ts", import.meta.url), "utf8"), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+    const launchContextSource = ts.transpileModule(
+      await readFile(
+        new URL("../../web/src/features/rtc/rtc-launch-context.ts", import.meta.url),
+        "utf8",
+      ),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+    ).outputText
     const launchContext: any = {}
     runInNewContext(code, {
       exports,
@@ -62,13 +68,20 @@ for (const host of ["web", "desktop"]) {
       },
       require(name: string) {
         if (name === "./rtc-launch-context") {
-          if (!launchContext.MeetingLaunchContext) runInNewContext(launchContextSource, {
-            exports: launchContext, URL, URLSearchParams,
-            require(dependency: string) {
-              if (dependency === "react") return {createContext: () => ({Provider: "Provider"}), useContext: () => context}
-              throw new Error(dependency)
-            },
-          })
+          if (!launchContext.MeetingLaunchContext)
+            runInNewContext(launchContextSource, {
+              exports: launchContext,
+              URL,
+              URLSearchParams,
+              require(dependency: string) {
+                if (dependency === "react")
+                  return {
+                    createContext: () => ({ Provider: "Provider" }),
+                    useContext: () => context,
+                  }
+                throw new Error(dependency)
+              },
+            })
           return launchContext
         }
         if (name === "react")

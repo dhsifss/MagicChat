@@ -1,23 +1,17 @@
-import { parseDocumentLink } from "./document-workspace.ts"
-import type { MeetingReference } from "./meeting-reference"
+import { parseDocumentLink } from "./document-workspace.ts";
+import type { MeetingReference } from "./meeting-reference";
 
-export type DocumentFormat =
-  | "document"
-  | "rich"
-  | "spreadsheet"
-  | "presentation"
-  | "markdown"
-  | "docx"
-  | "xlsx"
-  | "pptx"
-  | "md"
-  | "pdf"
-  | "diagram"
-export type DocumentSource = "native" | "upload"
-export type DocumentCardMetadata = {
-  format?: DocumentFormat
-  source?: DocumentSource
-}
+import {
+  normalizeDocumentCardMetadata,
+  type DocumentFormat,
+  type DocumentCardMetadata,
+} from "../sdk/typescript/document-card.ts";
+export {
+  normalizeDocumentCardMetadata,
+  type DocumentFormat,
+  type DocumentSource,
+  type DocumentCardMetadata,
+} from "../sdk/typescript/document-card.ts";
 export type ResourceCardPresentation = {
   icon:
     | "document"
@@ -27,7 +21,7 @@ export type ResourceCardPresentation = {
     | "pdf"
     | "diagram"
     | "video"
-    | "phone"
+    | "phone";
   tone:
     | "blue"
     | "green"
@@ -35,12 +29,12 @@ export type ResourceCardPresentation = {
     | "purple"
     | "destructive"
     | "indigo"
-    | "neutral"
-  label: string
-  badge: string
-  action: string
-  detail?: string
-}
+    | "neutral";
+  label: string;
+  badge: string;
+  action: string;
+  detail?: string;
+};
 const catalog = {
   document: ["document", "blue", "在线文档", "在线"],
   rich: ["document", "blue", "在线文档", "在线"],
@@ -53,35 +47,19 @@ const catalog = {
   md: ["markdown", "purple", "Markdown 文档", "MD"],
   pdf: ["pdf", "destructive", "PDF 文档", "PDF"],
   diagram: ["diagram", "indigo", "图表文档", "图表"],
-} as const
-export function normalizeDocumentCardMetadata(
-  value: unknown,
-): DocumentCardMetadata {
-  if (!value || typeof value !== "object") return {}
-  const raw = value as Record<string, unknown>
-  const format =
-    typeof raw.format === "string"
-      ? raw.format.trim().toLowerCase().replace(/^\./, "")
-      : ""
-  if (!Object.hasOwn(catalog, format)) return {}
-  return {
-    format: format as DocumentFormat,
-    ...(raw.source === "native" || raw.source === "upload"
-      ? { source: raw.source }
-      : {}),
-  }
-}
+} as const;
 export function documentCardPresentation(
   card: { url: string; description: string } & DocumentCardMetadata,
 ): ResourceCardPresentation | undefined {
-  let format = normalizeDocumentCardMetadata(card).format
+  let format = normalizeDocumentCardMetadata(card).format;
   if (!format && parseDocumentLink(card.url)) {
     const byLabel = Object.entries(catalog).find(
       ([, data]) => data[2] === card.description.trim(),
-    )
-    format = byLabel?.[0] as DocumentFormat | undefined
+    );
+    format = byLabel?.[0] as DocumentFormat | undefined;
     format ??= parseDocumentLink(card.url)?.documentType as
-      DocumentFormat | undefined
+      | DocumentFormat
+      | undefined;
     if (!format)
       return {
         icon: "document",
@@ -89,35 +67,35 @@ export function documentCardPresentation(
         label: "文档",
         badge: "文档",
         action: "打开文档",
-      }
+      };
   }
-  if (!format) return
+  if (!format) return;
   let [icon, tone, label, badge]: [
     ResourceCardPresentation["icon"],
     ResourceCardPresentation["tone"],
     string,
     string,
-  ] = [...catalog[format]]
+  ] = [...catalog[format]];
   if (card.source === "native") {
-    if (icon === "document") label = "在线文档"
-    if (icon === "table") label = "在线表格"
-    if (icon === "slides") label = "在线幻灯片"
-    if (["document", "table", "slides"].includes(icon)) badge = "在线"
+    if (icon === "document") label = "在线文档";
+    if (icon === "table") label = "在线表格";
+    if (icon === "slides") label = "在线幻灯片";
+    if (["document", "table", "slides"].includes(icon)) badge = "在线";
   } else if (card.source === "upload") {
     if (icon === "document") {
-      label = "Word 文档"
-      badge = "DOCX"
+      label = "Word 文档";
+      badge = "DOCX";
     }
     if (icon === "table") {
-      label = "Excel 表格"
-      badge = "XLSX"
+      label = "Excel 表格";
+      badge = "XLSX";
     }
     if (icon === "slides") {
-      label = "PowerPoint 演示文稿"
-      badge = "PPTX"
+      label = "PowerPoint 演示文稿";
+      badge = "PPTX";
     }
   }
-  const detail = card.description.trim()
+  const detail = card.description.trim();
   return {
     icon,
     tone,
@@ -127,7 +105,7 @@ export function documentCardPresentation(
     ...(detail && !Object.values(catalog).some((data) => data[2] === detail)
       ? { detail }
       : {}),
-  }
+  };
 }
 export function meetingCardPresentation(
   reference: MeetingReference,
@@ -135,17 +113,17 @@ export function meetingCardPresentation(
 ): ResourceCardPresentation {
   const video = reference.media_mode
     ? reference.media_mode === "video"
-    : content.includes("视频")
+    : content.includes("视频");
   const call = reference.kind
     ? reference.kind === "call"
     : reference.purpose === "call_started" ||
-      (content.includes("通话") && !content.includes("会议"))
-  const ended = reference.purpose === "session_ended"
-  const duration = reference.duration_seconds
+      (content.includes("通话") && !content.includes("会议"));
+  const ended = reference.purpose === "session_ended";
+  const duration = reference.duration_seconds;
   const time =
     duration === undefined
       ? undefined
-      : `${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}`
+      : `${String(Math.floor(duration / 60)).padStart(2, "0")}:${String(duration % 60).padStart(2, "0")}`;
   return {
     icon: video ? "video" : "phone",
     tone: ended ? "neutral" : video ? "indigo" : "blue",
@@ -153,5 +131,5 @@ export function meetingCardPresentation(
     badge: ended ? "已结束" : call ? "通话邀请" : "会议邀请",
     action: ended ? "查看记录" : "打开会议",
     detail: ended && time ? `通话时长 ${time}` : content,
-  }
+  };
 }

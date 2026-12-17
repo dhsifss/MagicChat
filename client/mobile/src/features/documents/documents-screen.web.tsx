@@ -1,18 +1,16 @@
+import { integrationErrorMessage } from "../../../../shared/integration-error";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocalSearchParams } from "expo-router";
 import { View, Linking } from "react-native";
 import { Text } from "@/components/mi-sans-text";
 import { XGUIButton } from "@/xgui";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
-import { createProtectedApiClient } from "@/data/protected-api-client";
-import {
-  parseStandaloneDocuments,
-  standaloneDocumentURL,
-} from "../../../../shared/standalone-documents";
+import { useIntegrations } from "@/providers/integration-provider";
 
 // Document cards open this route synchronously in a new tab. Resolve the
 // configured provider here and continue in that tab, preserving the chat page.
 export function DocumentsScreen() {
+  const sdk = useIntegrations();
   const target = useAuthenticatedSession();
   const { generation } = useAuth();
   const { integrationId, resourceId } = useLocalSearchParams<{
@@ -43,16 +41,11 @@ export function DocumentsScreen() {
   const url = current?.url ?? "";
   useEffect(() => {
     let cancelled = false;
-    void createProtectedApiClient(target)
-      .request("/api/client/documents/workspace", {
-        errorMessage: "加载文档服务失败",
-      })
-      .then((value) => {
+    if (!sdk) return;
+    void sdk
+      .then((client) => client.documents.open({ integrationId, resourceId }))
+      .then(({ url: destination }) => {
         if (cancelled || activeScope.current !== scope) return;
-        const destination = standaloneDocumentURL(
-          parseStandaloneDocuments(value),
-          { integrationId, resourceId },
-        );
         setResolved({ scope, url: destination, error: "" });
         if (resourceId) window.location.replace(destination);
       })
@@ -61,13 +54,13 @@ export function DocumentsScreen() {
           setResolved({
             scope,
             url: "",
-            error: reason instanceof Error ? reason.message : "打开文档失败",
+            error: integrationErrorMessage(reason, "打开文档失败"),
           });
       });
     return () => {
       cancelled = true;
     };
-  }, [target, integrationId, resourceId, scope]);
+  }, [sdk, target, integrationId, resourceId, scope]);
   const mixedContent =
     typeof window !== "undefined" &&
     window.location.protocol === "https:" &&

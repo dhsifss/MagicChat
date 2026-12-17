@@ -10,7 +10,10 @@
     "format": "prettier --write \"**/*.{ts,tsx}\"",
     "test": "vitest run",
     "typecheck": "tsc -b",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "sdk:build": "node ../../scripts/build-client-sdk.mjs",
+    "prebuild": "pnpm sdk:build",
+    "predev": "pnpm sdk:build"
   },
   "dependencies": {
     "@base-ui/react": "^1.6.0",

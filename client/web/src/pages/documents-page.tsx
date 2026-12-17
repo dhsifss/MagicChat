@@ -1,11 +1,9 @@
+import { integrationErrorMessage } from "../../../shared/integration-error"
+import { useIntegrations } from "@/lib/integration-context"
 import { useEffect, useState } from "react"
 import { Link, useParams } from "react-router"
 import { ClientDocumentTitle } from "@/components/client-document-title"
 import { Button } from "@/components/ui/button"
-import {
-  parseStandaloneDocuments,
-  standaloneDocumentURL,
-} from "../../../shared/standalone-documents"
 
 export function DocumentsPage() {
   const { integrationId, resourceId, documentType, documentId } = useParams()
@@ -36,27 +34,16 @@ function DocumentLauncher({
   documentType?: string
   documentId?: string
 }) {
+  const sdk = useIntegrations()
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
   const [url, setURL] = useState("")
   const [testCrossSiteLogin, setTestCrossSiteLogin] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
-    void fetch("/api/client/documents/workspace", {
-      credentials: "include",
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        const payload = await response.json()
-        if (!response.ok || !payload.success)
-          throw new Error(payload.error?.message ?? "加载文档服务失败")
-        const workspace = parseStandaloneDocuments(payload.data)
-        const destination = standaloneDocumentURL(workspace, {
-          integrationId,
-          resourceId,
-          documentType,
-          documentId,
-        })
+    if (!sdk) return
+    void sdk.documents.open({ integrationId, resourceId }, { signal: controller.signal })
+      .then(({ workspace, url: destination }) => {
         if (controller.signal.aborted) return
         setURL(destination)
         setTestCrossSiteLogin(workspace.test_cross_site_login === true)
@@ -76,10 +63,10 @@ function DocumentLauncher({
       })
       .catch((reason) => {
         if (!controller.signal.aborted)
-          setError(reason instanceof Error ? reason.message : "打开文档失败")
+          setError(integrationErrorMessage(reason, "打开文档失败"))
       })
     return () => controller.abort()
-  }, [attempt, integrationId, resourceId, documentType, documentId])
+  }, [sdk, attempt, integrationId, resourceId, documentType, documentId])
   const mixedContent =
     window.location.protocol === "https:" && url.startsWith("http:")
   if (url && !resourceId && !documentId && !error && !mixedContent)

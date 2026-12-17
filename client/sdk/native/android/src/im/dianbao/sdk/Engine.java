@@ -39,6 +39,7 @@ public final class Engine implements AutoCloseable {
     private long handle;
     private WebSocket socket;
     private long generation;
+    private final java.util.HashSet<Long> integrationReplies = new java.util.HashSet<>();
 
     /** sessionJson 为服务端 mobile_session；传 null 时恢复本账号已保存的凭证。 */
     public Engine(Context context, String serverId, String serverUrl, String userId, String sessionJson,
@@ -106,7 +107,8 @@ public final class Engine implements AutoCloseable {
             try {
                 JSONObject input = new JSONObject(frame);
                 String type = input.getString("t");
-                if (!type.equals("call") && !type.equals("cancel"))
+                if (type.equals("done") && !integrationReplies.remove(input.getLong("id"))) throw new JSONException("invalid_reply");
+                if (!type.equals("call") && !type.equals("cancel") && !type.equals("done"))
                     throw new JSONException("frame");
                 if (input.optString("op").equals("start")
                         && !userId.equals(input.getJSONObject("args").getString("userId")))
@@ -151,6 +153,10 @@ public final class Engine implements AutoCloseable {
                         break;
                     case "delay":
                         loop.schedule(() -> done(id, null, null), f.getLong("args"), TimeUnit.MILLISECONDS);
+                        break;
+                    case "integration":
+                        integrationReplies.add(id);
+                        listener.onFrame(f.toString());
                         break;
                     case "http":
                         JSONObject args = f.getJSONObject("args");

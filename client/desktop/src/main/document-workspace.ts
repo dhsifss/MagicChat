@@ -1,3 +1,4 @@
+import { documentIdentity } from "./document-identity"
 import {
   parseStandaloneDocuments,
   isStandaloneDocumentNavigation,
@@ -31,7 +32,12 @@ type Credentials = {
   targetId: string
   serverUrl: string
   userId: string
-  token: () => Promise<string>
+  assertCurrent: () => Promise<void>
+  bootstrap: (
+    authorizeUrl: string,
+    transaction: string,
+    issuer: string,
+  ) => Promise<{ code: string }>
   workspace: () => Promise<unknown>
 }
 export type WorkspaceBounds = { x: number; y: number; width: number; height: number }
@@ -84,9 +90,10 @@ export class DocumentWorkspace {
   ) {
     if (!this.resourceWindow && (input.resourceId || input.documentId))
       return this.openResource(credentials, input)
-    const url = documentWorkspaceEntry(credentials.serverUrl, input)
+    documentWorkspaceEntry(credentials.serverUrl, input)
     const standalone = parseStandaloneDocuments(await credentials.workspace())
     const providerURL = standaloneDocumentURL(standalone, input)
+    const url = providerURL
     const resourcePath = documentWorkspacePath(input)
     const window = this.getMainWindow()
     if (!window || window.isDestroyed()) throw new Error("主窗口不可用")
@@ -155,10 +162,26 @@ export class DocumentWorkspace {
       number,
       { contents: WebContents; identity: DocumentIdentityNavigation }
     >()
-    let bootstrapPending = true
+    const nativeIdentity = documentIdentity(view.webContents, {
+      issuer: standalone.identity_origin,
+      providerOrigins: standalone.origins,
+      bootstrap: credentials.bootstrap,
+      assertCurrent: credentials.assertCurrent,
+    })
     isolated.webRequest.onBeforeSendHeaders(async (details, done) => {
       try {
         const request = new URL(details.url)
+        if (
+          details.webContentsId === view.webContents.id &&
+          details.resourceType === "mainFrame" &&
+          nativeIdentity.consume(details.url, details.method)
+        ) {
+          for (const key of Object.keys(details.requestHeaders))
+            if (["authorization", "origin", "sec-fetch-site"].includes(key.toLowerCase()))
+              delete details.requestHeaders[key]
+          done({ requestHeaders: details.requestHeaders })
+          return
+        }
         if (details.webContentsId !== view.webContents.id) {
           const popup =
             details.webContentsId === undefined ? undefined : popups.get(details.webContentsId)
@@ -244,41 +267,8 @@ export class DocumentWorkspace {
             request.origin === standalone.identity_origin) &&
           request.pathname.startsWith("/api/client/")
         ) {
-          const mainFrame = view.webContents.mainFrame
-          const bootstrap =
-            bootstrapPending &&
-            details.method === "GET" &&
-            details.resourceType === "mainFrame" &&
-            details.url === url &&
-            details.frame === mainFrame
-          const requestingURL = details.frame?.url
-          const trustedFrame =
-            details.frame === mainFrame &&
-            requestingURL &&
-            isDocumentWorkspaceNavigation(requestingURL, credentials.serverUrl)
-          const origin = Object.entries(details.requestHeaders).find(
-            ([key]) => key.toLowerCase() === "origin",
-          )?.[1]
-          const trustedOrigin = !origin || origin === serverOrigin || origin === workspaceOrigin
-          const downloadNavigation =
-            details.method === "GET" &&
-            /^\/api\/client\/documents\/[0-9a-f-]+\/(?:download|original)$/.test(request.pathname)
-          if (
-            !bootstrap &&
-            (!trustedFrame ||
-              !trustedOrigin ||
-              (details.resourceType === "mainFrame" && !downloadNavigation) ||
-              details.resourceType === "subFrame")
-          ) {
-            // Cancel rather than merely omitting injection: same-site cookies
-            // may otherwise authenticate a no-CORS mutation from an editor frame.
-            done({ cancel: true })
-            return
-          }
-          if (bootstrap) bootstrapPending = false
-          const token = await credentials.token()
-          details.requestHeaders.Authorization = `Bearer ${token}`
-          details.requestHeaders.Cookie = `user_session=${encodeURIComponent(token)}`
+          done({ cancel: true })
+          return
         } else if (
           standalone.origins.includes(request.origin) ||
           identityNavigation.providerRequest(details.url)
@@ -315,14 +305,16 @@ export class DocumentWorkspace {
       if (!this.resourceWindow && providerEditor(url)) {
         event.preventDefault()
         openProviderEditor(url)
-      } else if (!allow(url)) event.preventDefault()
+      } else if (!allow(url) && url !== standalone.identity_origin + "/oidc/native-session")
+        event.preventDefault()
     })
     view.webContents.on("did-navigate", (_event, url) => identityNavigation.committed(url))
     view.webContents.on("will-redirect", (event, url) => {
       if (!this.resourceWindow && providerEditor(url)) {
         event.preventDefault()
         openProviderEditor(url)
-      } else if (!allow(url)) event.preventDefault()
+      } else if (!allow(url) && url !== standalone.identity_origin + "/oidc/native-session")
+        event.preventDefault()
       else if (isDocumentWorkspaceNavigation(url, credentials.serverUrl))
         workspaceOrigin = new URL(url).origin
     })
@@ -454,6 +446,7 @@ export class DocumentWorkspace {
       attached: false,
       dirty: false,
       clear: () => {
+        nativeIdentity.close()
         nativeTheme.removeListener("updated", updateTheme)
         isolated.webRequest.onBeforeSendHeaders(null)
         void isolated.clearStorageData().catch(() => undefined)
@@ -471,7 +464,14 @@ export class DocumentWorkspace {
     // Includes nested editor navigations, while coalescing all frame loads.
     view.webContents.on("did-stop-loading", updateTheme)
     this.layout(credentials.targetId, input.bounds)
-    entry.opening = loadWorkspacePage(view, url)
+    entry.opening = loadWorkspacePage(view, url).catch((error) => {
+      if (
+        nativeIdentity.isAuthorizing &&
+        ["ERR_ABORTED", "ERR_FAILED"].includes((error as { code?: string }).code ?? "")
+      )
+        return
+      throw error
+    })
     try {
       await entry.opening
     } catch (error) {
@@ -487,7 +487,7 @@ export class DocumentWorkspace {
     // Validate and fence the immutable account before exposing or reusing a view.
     const generation = this.generation
     documentWorkspacePath(input)
-    await credentials.token()
+    await credentials.assertCurrent()
     if (generation !== this.generation) throw new Error("账号已切换，请重新打开文档")
     const key = JSON.stringify([
       credentials.targetId,
@@ -527,7 +527,7 @@ export class DocumentWorkspace {
     try {
       const { width, height } = window.getContentBounds()
       await workspace.open(credentials, { ...input, bounds: { x: 0, y: 0, width, height } })
-      await credentials.token()
+      await credentials.assertCurrent()
       if (generation !== this.generation) throw new Error("账号已切换，请重新打开文档")
       if (!window.isDestroyed()) {
         layout()
@@ -555,12 +555,18 @@ export class DocumentWorkspace {
       return
     const url = entry.view.webContents.getURL()
     // Only our authenticated application receives the native preference.
-    if (!isDocumentWorkspaceNavigation(url, entry.serverUrl)) return
+    if (
+      !isDocumentWorkspaceNavigation(url, entry.serverUrl) &&
+      !entry.standalone.origins.includes(new URL(url).origin)
+    )
+      return
     const dark =
       preference === "dark" || (preference === "system" && nativeTheme.shouldUseDarkColors)
     entry.view.setBackgroundColor(dark ? "#191919" : "#ffffff")
     await entry.view.webContents.executeJavaScript(
-      documentWorkspaceThemeScript(preference, entry.serverUrl),
+      entry.standalone.origins.includes(new URL(url).origin)
+        ? "window.magicdocAppearance?.set(" + JSON.stringify(preference) + ")"
+        : documentWorkspaceThemeScript(preference, entry.serverUrl),
     )
     if (
       revision !== this.themeRevision ||

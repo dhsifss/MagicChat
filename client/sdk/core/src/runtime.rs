@@ -144,6 +144,7 @@ impl Client {
         if !self.online.get() {
             return Err("offline".into());
         }
+        let raw_response = request["raw_response"] == true;
         let ticket = self.queue.borrow_mut().enter(p)?;
         ticket.await.map_err(|_| "closed".to_string())?;
         let response = async {
@@ -168,7 +169,14 @@ impl Client {
         if !self.ready.get() {
             return Err("closed".into());
         }
-        response_data(raw)
+        if raw_response {
+            let value: Value = serde_json::from_str(raw.as_str().ok_or("bad_response")?)
+                .map_err(|_| "bad_response")?;
+            validate_numbers(&value)?;
+            Ok(value)
+        } else {
+            response_data(raw)
+        }
     }
 }
 

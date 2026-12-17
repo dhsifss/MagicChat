@@ -1,3 +1,5 @@
+import { installIntegrationFactory } from "@/data/integration-runtime"
+import { testIntegrations } from "./sdk-test-host.ts"
 import assert from "node:assert/strict"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
@@ -82,3 +84,5 @@ test("push runtime requires exact account generation and target", () => {
   setActiveRemotePushTarget(null)
   setCurrentPushIdentity(null)
 })
+
+installIntegrationFactory((target, options) => testIntegrations(target, options.fetcher, options.authenticated))

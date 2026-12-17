@@ -23,8 +23,8 @@ test("记录路由只有内存快照ID，不携带消息内容或会话ID", asyn
   assert.deepEqual(buildChatRecordHref("record-1"), { pathname: "/chat-records/[recordId]", params: { recordId: "record-1" } })
   assert.match(await source("app/(app)/chat-records/[recordId].tsx"), /ChatRecordScreen as default/)
   const layout = await source("app/(app)/_layout.tsx")
-  assert.match(layout, /Stack\.Screen name="chat-records\/\[recordId\]"/)
-  assert.match(layout, /ChatRecordProvider scopeKey=\{JSON\.stringify\(\[session\?\.id, session\?\.url, session\?\.userId, generation\]\)\}/)
+  assert.match(layout, /Stack\.Screen\s+name="chat-records\/\[recordId\]"/)
+  assert.match(layout, /ChatRecordProvider\s+scopeKey=\{JSON\.stringify\(\[\s*session\?\.id,\s*session\?\.url,\s*session\?\.userId,\s*generation,?\s*\]\)\}/)
 })
 
 test("快照独立于源消息更新，未知或已关闭的ID不暴露数据", () => {

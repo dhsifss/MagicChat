@@ -2,6 +2,16 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { MemoryRouter, Routes, Route } from "react-router"
 import { DocumentsPage } from "./documents-page"
+vi.mock("@/lib/integration-context", () => { const sdk = { documents: {
+  open: async (target: { integrationId?: string; resourceId?: string }, options: { signal: AbortSignal }) => {
+    const response = await fetch('/api/client/documents/workspace', { credentials: 'include', signal: options.signal })
+    const value = await response.json()
+    if (!response.ok || !value.success) throw new Error(value.error?.message ?? '加载文档服务失败')
+    const { parseStandaloneDocuments, standaloneDocumentURL } = await import('../../../shared/standalone-documents')
+    const workspace = parseStandaloneDocuments(value.data)
+    return { workspace, url: standaloneDocumentURL(workspace, target) }
+  }
+} }; return { useIntegrations: () => sdk } })
 vi.mock("@/components/client-document-title", () => ({
   ClientDocumentTitle: () => null,
 }))

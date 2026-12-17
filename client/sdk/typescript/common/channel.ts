@@ -30,7 +30,12 @@ export async function openChannel(host: Host, target: Target) {
       return
     }
     if (frame.t === 'reply' && typeof frame.id === 'number') {
-      waiting.get(frame.id)?.({ t: 'reply', id: frame.id, value: frame.value, error: frame.error })
+      waiting.get(frame.id)?.({
+        t: 'reply',
+        id: frame.id,
+        value: frame.value,
+        error: frame.error,
+      })
       return
     }
     if (expired) return
@@ -64,7 +69,10 @@ export async function openChannel(host: Host, target: Target) {
     if (signal?.aborted) return Promise.reject(new SDKError('cancelled', 'not_started'))
     if (waiting.size >= 2048) return Promise.reject(new SDKError('busy', 'not_started'))
     try {
-      if (!isJsonInput(args) || (priority !== undefined && !['high', 'normal', 'low'].includes(priority))) {
+      if (
+        !isJsonInput(args) ||
+        (priority !== undefined && !['high', 'normal', 'low'].includes(priority))
+      ) {
         return Promise.reject(new SDKError('invalid_arguments', 'not_started'))
       }
     } catch {
@@ -80,7 +88,10 @@ export async function openChannel(host: Host, target: Target) {
           waiting.set(id, (reply) => {
             waiting.delete(id)
             if (!reply.error)
-              void call('attachments.release', { fileId: args.fileId, lease: args.lease }).catch(() => {})
+              void call('attachments.release', {
+                fileId: args.fileId,
+                lease: args.lease,
+              }).catch(() => {})
           })
           return
         }
@@ -97,7 +108,13 @@ export async function openChannel(host: Host, target: Target) {
       waiting.set(id, finish)
       signal?.addEventListener('abort', cancel, { once: true })
       try {
-        channel.post({ t: 'call', id, op, args, priority } satisfies ClientCommand)
+        channel.post({
+          t: 'call',
+          id,
+          op,
+          args,
+          priority,
+        } satisfies ClientCommand)
       } catch {
         finish({ t: 'reply', id, error: 'invalid_arguments' })
       }
@@ -112,7 +129,7 @@ export async function openChannel(host: Host, target: Target) {
     }
   }
   let reportsDevice = false
-  function shutdown(logout: boolean): Promise<void> {
+  function shutdown(logout: boolean, finalCommand?: string): Promise<void> {
     if (closing) {
       if (logout && !signingOut) return Promise.reject(new SDKError('closed'))
       return !logout && signingOut ? closing.catch(() => {}) : closing
@@ -120,11 +137,14 @@ export async function openChannel(host: Host, target: Target) {
     // 先切断业务入口和旧等待者，再等设备租约释放；只有本次关闭命令需要回执。
     signingOut = logout
     detach('closed')
-    const final = logout
-      ? call<void>('logout')
-      : reportsDevice && !closed && !expired
-        ? call<void>('device.release').catch(() => {})
-        : Promise.resolve()
+    const final =
+      finalCommand && !closed && !expired
+        ? call<void>(finalCommand).catch(() => {})
+        : logout
+          ? call<void>('logout')
+          : reportsDevice && !closed && !expired
+            ? call<void>('device.release').catch(() => {})
+            : Promise.resolve()
     closing = final.finally(async () => {
       closed = true
       await channel.close()

@@ -4,7 +4,7 @@ type Launch = { url: string; enabled: boolean }
 export const MeetingLaunchContext = createContext<
   | (Launch & {
       reportError: (message: string) => void
-      openPage: (url: string) => void
+      open: (path: string, params?: Record<string, string>) => void
     })
   | null
 >(null)
@@ -15,16 +15,7 @@ export function useOpenMeeting() {
     enabled: !!launch?.enabled && !!launch?.url,
     open: (path = "/", params?: Record<string, string>) => {
       if (!launch?.enabled || !launch.url) return
-      try {
-        const base = new URL(launch.url)
-        if (!["https:", "http:"].includes(base.protocol))
-          throw new Error("会议地址无效")
-        const url = new URL(path, base)
-        if (params) url.search = new URLSearchParams(params).toString()
-        launch.openPage(url.href)
-      } catch (e) {
-        launch.reportError((e as Error).message)
-      }
+      launch.open(path, params)
     },
   }
 }

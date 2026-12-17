@@ -1,3 +1,5 @@
+import { integrationNetwork, integrationError } from './integration-network.js'
+import type { IntegrationTransport } from './integrations.js'
 import type { Host, Channel } from '../typescript/index.js'
 import type { WorkerOutput } from './common/frames.js'
 export { login, createNativeAuth as createAuth, AuthError } from './auth/index.js'
@@ -37,9 +39,11 @@ export interface NativeEngine {
 }
 export function nativeMobileHost(
   open: (target: Target, emit: (frame: string) => void) => NativeEngine,
+  integration: IntegrationTransport = integrationNetwork,
 ): Host {
   return (target, receive) =>
     new Promise((resolve, reject) => {
+      const integrationAbort = new AbortController()
       let engine: NativeEngine
       let stopped = false
       let acknowledged: (() => void) | undefined
@@ -48,17 +52,44 @@ export function nativeMobileHost(
       const close = () =>
         (closing ??= (async () => {
           stopped = true
+          integrationAbort.abort()
           await engine.close()
           // 新引擎异步收尾。原生账号锁和最后一次凭据轮换都完成后才允许重开。
           await released
         })())
       engine = open(target, (raw) =>
         queueMicrotask(() => {
-          let frame: WorkerOutput
+          let frame:
+            | WorkerOutput
+            | {
+                t: 'io'
+                op: 'integration'
+                id: number
+                args: import('./common/protocol.js').IntegrationOperation
+              }
           try {
             frame = JSON.parse(raw)
           } catch {
             frame = { t: 'fatal', error: 'bad_native_frame' }
+          }
+          if (frame.t === 'io') {
+            if (stopped) return
+            void integration(frame.args, integrationAbort.signal).then(
+              (value) => {
+                if (!stopped) engine.post(JSON.stringify({ t: 'done', id: frame.id, value }))
+              },
+              (error) => {
+                if (!stopped)
+                  engine.post(
+                    JSON.stringify({
+                      t: 'done',
+                      id: frame.id,
+                      error: integrationError(error),
+                    }),
+                  )
+              },
+            )
+            return
           }
           if (frame.t === 'closed') {
             acknowledged?.()
@@ -70,7 +101,10 @@ export function nativeMobileHost(
               released = new Promise<void>((done) => {
                 acknowledged = done
               })
-            resolve({ post: (request) => engine.post(JSON.stringify(request)), close })
+            resolve({
+              post: (request) => engine.post(JSON.stringify(request)),
+              close,
+            })
           } else if (frame.t === 'fatal') {
             receive(frame)
             reject(new Error(frame.error ?? 'native_failure'))

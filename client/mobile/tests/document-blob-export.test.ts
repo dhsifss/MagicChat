@@ -92,6 +92,7 @@ function screenFixture(
   const exports: any = {};
   runInNewContext(code, {
     exports,
+    useIntegrations: () => Promise.resolve({}),
     useAuthenticatedSession: () => target,
     useLocalSearchParams: () => ({}),
     useRouter: () => ({ back() {} }),

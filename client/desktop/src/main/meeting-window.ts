@@ -1,6 +1,7 @@
+import { integrationErrorMessage } from "../../../shared/integration-error"
 import { randomUUID } from "node:crypto"
-import { BrowserWindow, desktopCapturer, dialog, net, session } from "electron"
-import { meetingPageURL, type MeetingLaunch } from "../../../shared/meeting-page"
+import { BrowserWindow, desktopCapturer, dialog, session } from "electron"
+import { type MeetingLaunch } from "../../../shared/meeting-page"
 import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 
 export class MeetingWindow {
@@ -10,22 +11,33 @@ export class MeetingWindow {
       targetId: string
       serverUrl: string
       userId: string
-      token: () => Promise<string>
+      assertCurrent: () => Promise<void>
+      bootstrap: (
+        authorizeUrl: string,
+        transaction: string,
+        issuer: string,
+      ) => Promise<{ code: string }>
+      openMeeting: (path?: string, params?: Record<string, string>) => Promise<{ url: string }>
       launch: () => Promise<MeetingLaunch>
     },
     path = "/",
     params?: Record<string, string>,
   ) {
     const configuration = await credentials.launch()
-    await credentials.token()
+    await credentials.assertCurrent()
     if (!configuration.enabled || !configuration.url) throw new Error("会议服务尚未配置")
-    const destination = meetingPageURL(configuration.url, path, params)
+    const destination = (await credentials.openMeeting(path, params)).url
     const origin = new URL(destination).origin
     const identity = new URL(configuration.identity_origin)
     if (
-      identity.protocol !== "https:" || identity.username || identity.password ||
-      identity.pathname !== "/" || identity.search || identity.hash
-    ) throw new Error("会议身份服务地址无效")
+      identity.protocol !== "https:" ||
+      identity.username ||
+      identity.password ||
+      identity.pathname !== "/" ||
+      identity.search ||
+      identity.hash
+    )
+      throw new Error("会议身份服务地址无效")
     const issuer = identity.origin
     if (this.entry && this.entry.targetId !== credentials.targetId) this.closeAll()
     if (this.entry) {
@@ -33,11 +45,11 @@ export class MeetingWindow {
       existing.window.show()
       existing.window.focus()
       // Unknown/loading pages stay put until the meeting site reports its state.
-      const active = await existing.window.webContents.executeJavaScript(
-        "window.__magicMeetActive"
-      ).catch(() => undefined)
+      const active = await existing.window.webContents
+        .executeJavaScript("window.__magicMeetActive")
+        .catch(() => undefined)
       if (this.entry !== existing || existing.window.isDestroyed()) return null
-      await credentials.token()
+      await credentials.assertCurrent()
       if (this.entry !== existing || existing.window.isDestroyed()) return null
       if (active !== false) return null
       if (existing.origin === origin) {
@@ -154,20 +166,9 @@ export class MeetingWindow {
       initialNavigationReplaced = true
       void (async () => {
         const transaction = randomUUID()
-        const token = await credentials.token()
-        // Host credentials stay on the authenticated connection. The canonical
-        // issuer consumes only the one-use bootstrap code in its own cookie jar.
-        const response = await net.fetch(new URL("/api/client/auth/oidc-bootstrap", credentials.serverUrl).href, {
-          method: "POST",
-          credentials: "omit",
-          redirect: "error",
-          signal: AbortSignal.timeout(10000),
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ authorize_url: url.href, view_transaction: transaction }),
-        })
-        const value = (await response.json()) as { code?: string }
-        await credentials.token() // Fence account changes while the request was pending.
-        if (!response.ok || !value.code || window.isDestroyed()) throw new Error("会议自动登录失败")
+        const value = await credentials.bootstrap(url.href, transaction, issuer)
+        await credentials.assertCurrent()
+        if (!value.code || window.isDestroyed()) throw new Error("会议自动登录失败")
         consumed = false
         resumedAuthorization = url.href
         await window.loadURL(issuer + "/oidc/native-session", {
@@ -184,7 +185,7 @@ export class MeetingWindow {
       })()
         .catch((error) => {
           if (!window.isDestroyed())
-            void dialog.showMessageBox(window, { type: "error", message: error.message })
+            void dialog.showMessageBox(window, { type: "error", message: integrationErrorMessage(error, "会议自动登录失败") })
         })
         .finally(() => {
           bootstrapping = false

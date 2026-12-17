@@ -63,7 +63,11 @@ const server = createServer(async (req, res) => {
         success: true,
         data: {
           urls: [
-            { file_id: fileId, size_bytes: 5, url: 'http://127.0.0.1:' + server.address().port + '/file' },
+            {
+              file_id: fileId,
+              size_bytes: 5,
+              url: 'http://127.0.0.1:' + server.address().port + '/file',
+            },
           ],
         },
       }),
@@ -128,7 +132,10 @@ const server = createServer(async (req, res) => {
   }
   try {
     const data = await readFile(file)
-    res.setHeader('content-type', extname(file) === '.wasm' ? 'application/wasm' : 'text/javascript')
+    res.setHeader(
+      'content-type',
+      extname(file) === '.wasm' ? 'application/wasm' : 'text/javascript',
+    )
     res.end(data)
   } catch {
     res.writeHead(404)
@@ -153,7 +160,11 @@ try {
     const auth = createAuth({ serverId: 'test', serverUrl: location.origin })
     const user = await auth.login({ email: 'sdk@example.test', code: '01234567' })
     const restored = await auth.restore()
-    return { id: user.userId, restored: restored.userId, leak: 'session' in user || 'token' in user.user }
+    return {
+      id: user.userId,
+      restored: restored.userId,
+      leak: 'session' in user || 'token' in user.user,
+    }
   })
   assert.deepEqual(account, { id: currentUser, restored: currentUser, leak: false })
   const result = await page.evaluate(async () => {
@@ -189,7 +200,12 @@ try {
     async ({ currentUser, fileId }) => {
       const { webHost } = await import('/hosts/web.js')
       const { createClient } = await import('/typescript/index.js')
-      const target = { userId: currentUser, serverId: 'media', serverUrl: location.origin, host: webHost() }
+      const target = {
+        userId: currentUser,
+        serverId: 'media',
+        serverUrl: location.origin,
+        host: webHost(),
+      }
       const c = await createClient(target)
       await c.start()
       await c.device.setForeground(false)
@@ -208,7 +224,8 @@ try {
       await c.close()
       const offline = await createClient({ ...target, online: false })
       await offline.start()
-      if ((await offline.contacts.listUsers())[0]?.id !== currentUser) throw new Error('目录未持久化')
+      if ((await offline.contacts.listUsers())[0]?.id !== currentUser)
+        throw new Error('目录未持久化')
       const restored = await offline.avatars.get('user', currentUser)
       if ((await (await fetch(restored.localUri)).arrayBuffer()).byteLength !== avatar.sizeBytes)
         throw new Error('离线头像内容不一致')
@@ -280,6 +297,37 @@ try {
     }
   }, currentUser)
   assert.equal(mismatch, 'account_mismatch')
+  const integration = await page.evaluate(async () => {
+    const { createIntegrations } = await import('/typescript/integrations.js')
+    const { integrationWorkerHost } = await import('/hosts/integrations.js')
+    const client = await createIntegrations({
+      serverId: 'web-integrations',
+      serverUrl: location.origin,
+      userId: crypto.randomUUID(),
+      host: integrationWorkerHost(
+        (receive, fail) => {
+          const worker = new Worker('/hosts/integration-web-worker.js', { type: 'module' })
+          worker.onmessage = (event) => receive(event.data)
+          worker.onerror = fail
+          worker.postMessage({ t: 'init', value: location.origin + '/core.wasm' })
+          return worker
+        },
+        async () => ({
+          url: 'https://docs.test/studio/',
+          origins: ['https://docs.test'],
+          identity_origin: 'https://chat.test',
+          integrations: ['doc'],
+        }),
+      ),
+    })
+    const opened = await client.documents.open({
+      integrationId: 'doc',
+      resourceId: 'browser-resource',
+    })
+    await client.close()
+    return opened.url
+  })
+  assert.equal(integration, 'https://docs.test/studio/docs/browser-resource')
   console.log('通过：Chromium Worker、WASM、SQLite OPFS 目录离线恢复与账号隔离。')
 } finally {
   await browser?.close()

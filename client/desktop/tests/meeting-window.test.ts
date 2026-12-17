@@ -1,3 +1,4 @@
+import { integrationErrorMessage } from "../../shared/integration-error.ts"
 import assert from "node:assert/strict"
 import { EventEmitter } from "node:events"
 import { readFile } from "node:fs/promises"
@@ -100,6 +101,7 @@ function harness(interruptInitial = false) {
     AbortSignal,
     process: { platform: "linux" },
     require(name: string) {
+      if (name.endsWith("/integration-error")) return { integrationErrorMessage }
       if (name === "node:crypto") return { randomUUID: () => "random-window" }
       if (name.endsWith("/meeting-page")) return { meetingPageURL }
       if (name === "./rtc-display-capture") return { createRTCDisplayMediaHandler }
@@ -123,8 +125,22 @@ function harness(interruptInitial = false) {
     targetId: "account",
     serverUrl: "https://chat.test",
     userId: "alice",
-    token: async () => "host-token",
-    launch: async () => ({ url: "https://meet.test", enabled: true, identity_origin: "https://chat.test" }),
+    assertCurrent: async () => {},
+    openMeeting: async (path = "/", params?: Record<string, string>) => ({
+      url: meetingPageURL("https://meet.test", path, params),
+    }),
+    bootstrap: async (authorize: string, transaction: string) => {
+      network.push({
+        url: credentials.serverUrl + "/api/client/auth/oidc-bootstrap",
+        init: { body: JSON.stringify({ authorize_url: authorize, view_transaction: transaction }) },
+      })
+      return { code: "one-use-bootstrap" }
+    },
+    launch: async () => ({
+      url: "https://meet.test",
+      enabled: true,
+      identity_origin: "https://chat.test",
+    }),
   }
   return {
     manager: new exports.MeetingWindow(),
@@ -212,7 +228,7 @@ test("only the configured issuer's exact RP authorization is bootstrapped, witho
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(h.network.length, 1)
   assert.equal(h.network[0].url, "https://chat.test/api/client/auth/oidc-bootstrap")
-  assert.equal(h.network[0].init.headers.Authorization, "Bearer host-token")
+  assert.equal(h.network[0].init.headers, undefined, "the window only calls the SDK bootstrap API")
   assert.equal(window.urls.at(-1).url, "https://chat.test/oidc/native-session")
   const body = window.urls.at(-1).options.postData[0].bytes.toString()
   assert.match(body, /code=one-use-bootstrap/)
@@ -243,17 +259,32 @@ test("an intercepted initial authorization redirect does not destroy the replace
 
 test("alternate connection origins bootstrap the configured canonical issuer without forwarding host credentials", async () => {
   const h = harness()
-  const credentials = { ...h.credentials, serverUrl: "http://10.10.6.234:20080" }
+  const credentials = {
+    ...h.credentials,
+    serverUrl: "http://10.10.6.234:20080",
+    bootstrap: async (authorize: string, transaction: string) => {
+      h.network.push({
+        url: "http://10.10.6.234:20080/api/client/auth/oidc-bootstrap",
+        init: { body: JSON.stringify({ authorize_url: authorize, view_transaction: transaction }) },
+      })
+      return { code: "one-use-bootstrap" }
+    },
+  }
   await h.manager.open(credentials)
   const window = h.windows[0]
-  const navigate = (url: string) => window.webContents.emit("will-redirect", { preventDefault() {} }, url)
-  navigate("http://10.10.6.234:20080/oidc/authorize?redirect_uri=https%3A%2F%2Fmeet.test%2Fauth%2Fcallback")
+  const navigate = (url: string) =>
+    window.webContents.emit("will-redirect", { preventDefault() {} }, url)
+  navigate(
+    "http://10.10.6.234:20080/oidc/authorize?redirect_uri=https%3A%2F%2Fmeet.test%2Fauth%2Fcallback",
+  )
   assert.equal(h.network.length, 0, "connection origin is not the configured issuer")
-  navigate("https://chat.test/oidc/authorize?redirect_uri=https%3A%2F%2Fmeet.test%2Fauth%2Fcallback")
+  navigate(
+    "https://chat.test/oidc/authorize?redirect_uri=https%3A%2F%2Fmeet.test%2Fauth%2Fcallback",
+  )
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(h.network.length, 1)
   assert.equal(h.network[0].url, "http://10.10.6.234:20080/api/client/auth/oidc-bootstrap")
-  assert.equal(h.network[0].init.headers.Authorization, "Bearer host-token")
+  assert.equal(h.network[0].init.headers, undefined, "the window only calls the SDK bootstrap API")
   assert.equal(window.urls.at(-1).url, "https://chat.test/oidc/native-session")
   assert.equal(Object.keys(h.handlers.bootstrapHeaders).length, 0)
   const post = window.urls.at(-1).options.postData[0].bytes.toString()
@@ -265,11 +296,21 @@ test("alternate connection origins bootstrap the configured canonical issuer wit
 })
 
 test("invalid identity configuration cannot select an arbitrary bootstrap destination", async () => {
-  for (const identity_origin of ["http://identity.test", "https://u:p@identity.test", "https://identity.test/path", "https://identity.test?query=1", "https://identity.test#fragment"]) {
+  for (const identity_origin of [
+    "http://identity.test",
+    "https://u:p@identity.test",
+    "https://identity.test/path",
+    "https://identity.test?query=1",
+    "https://identity.test#fragment",
+  ]) {
     const h = harness()
-    await assert.rejects(h.manager.open({ ...h.credentials,
-      launch: async () => ({ url: "https://meet.test", enabled: true, identity_origin }),
-    }), /身份服务地址无效/)
+    await assert.rejects(
+      h.manager.open({
+        ...h.credentials,
+        launch: async () => ({ url: "https://meet.test", enabled: true, identity_origin }),
+      }),
+      /身份服务地址无效/,
+    )
     assert.equal(h.windows.length, 0)
     assert.equal(h.network.length, 0)
   }

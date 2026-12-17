@@ -9,6 +9,7 @@ mod dispatch;
 mod drafts;
 mod groups;
 mod history;
+mod integrations;
 mod messages;
 mod protocol;
 mod realtime;

@@ -46,3 +46,20 @@ export type {
   UploadInput,
 } from './attachments.js'
 export type { Target } from '../hosts/common/protocol.js'
+
+export {
+  createIntegrations,
+  type IntegrationClient,
+  type DocumentWorkspace,
+  type DocumentTarget,
+  type MeetingLaunch,
+  type ModuleSnapshot,
+} from './integrations.js'
+export type * from './meeting-media.js'
+export { normalizeMeetingReference, type MeetingReference } from './meeting-reference.js'
+export {
+  normalizeDocumentCardMetadata,
+  type DocumentCardMetadata,
+  type DocumentFormat,
+  type DocumentSource,
+} from './document-card.js'

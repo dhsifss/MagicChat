@@ -1,5 +1,8 @@
 # 即应 Web 客户端
 
+共享客户端逻辑位于 `client/sdk`，开发和构建命令会先生成同版本 WASM 与 TypeScript。需安装 Rust stable 及 `wasm32-unknown-unknown` target；原生移动构建还需对应平台 Rust target。统一接口、账号与平台边界见[客户端 SDK 接入](../../docs/clients/integrations.md)。
+
+
 基于 React、TypeScript、Vite 和 Tailwind CSS，会议界面通过独立页面接入。项目总览见[仓库说明](../../README.md)，专项设计与部署入口见[文档目录](../../docs/README.md)。
 
 ## 本地开发

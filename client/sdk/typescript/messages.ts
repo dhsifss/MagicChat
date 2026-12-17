@@ -1,3 +1,5 @@
+import { normalizeMeetingReference, type MeetingReference } from './meeting-reference.js'
+import { normalizeDocumentCardMetadata, type DocumentCardMetadata } from './document-card.js'
 import type { Call, Subscribe, Event, Options, JsonObject } from './common/types.js'
 import { watchQuery } from './common/subscription.js'
 import { withSource, type AttachmentKind, type AttachmentMessage } from './attachments.js'
@@ -22,8 +24,17 @@ export type ForwardResult = {
   sentCount: number
   failedCount: number
   results: (
-    | { conversationId: string; status: 'sent'; syncPending: boolean; messageIds: string[] }
-    | { conversationId: string; status: 'failed'; error: { code: string; message: string } }
+    | {
+        conversationId: string
+        status: 'sent'
+        syncPending: boolean
+        messageIds: string[]
+      }
+    | {
+        conversationId: string
+        status: 'failed'
+        error: { code: string; message: string }
+      }
   )[]
 }
 export type MessageResults = { items: Message[]; nextCursor: string | null }
@@ -41,7 +52,13 @@ export type FileQuery = {
   limit?: number
 }
 export type MessageBody =
-  | { type: 'text' | 'markdown'; content: string }
+  | { type: 'text' | 'markdown'; content: string; rtc?: MeetingReference }
+  | ({
+      type: 'card'
+      title: string
+      description: string
+      url: string
+    } & DocumentCardMetadata)
   | {
       type: AttachmentKind
       fileId?: string
@@ -63,7 +80,25 @@ export type MessageBody =
 export function readMessageBody(body: JsonObject | undefined): MessageBody | undefined {
   if (!body) return undefined
   const { type, content, selection, options } = body
-  if ((type === 'text' || type === 'markdown') && typeof content === 'string') return { type, content }
+  if ((type === 'text' || type === 'markdown') && typeof content === 'string')
+    return {
+      type,
+      content,
+      ...(normalizeMeetingReference(body.rtc) ? { rtc: normalizeMeetingReference(body.rtc) } : {}),
+    }
+  if (
+    type === 'card' &&
+    typeof body.title === 'string' &&
+    typeof body.url === 'string' &&
+    typeof body.description === 'string'
+  )
+    return {
+      type,
+      title: body.title,
+      description: body.description,
+      url: body.url,
+      ...normalizeDocumentCardMetadata(body),
+    }
   if (type === 'system') return { type, content: typeof content === 'string' ? content : undefined }
   if (
     type === 'choice' &&
@@ -74,13 +109,15 @@ export function readMessageBody(body: JsonObject | undefined): MessageBody | und
   )
     return { type, content, selection, options }
   if (type === 'image' || type === 'file' || type === 'voice' || type === 'video') {
-    const duration = typeof body.duration_ms === 'string' ? Number(body.duration_ms) : body.duration_ms
+    const duration =
+      typeof body.duration_ms === 'string' ? Number(body.duration_ms) : body.duration_ms
     return {
       type,
       fileId: typeof body.file_id === 'string' ? body.file_id : undefined,
       name: typeof body.name === 'string' ? body.name : undefined,
       sizeBytes: typeof body.size_bytes === 'number' ? body.size_bytes : undefined,
-      durationMs: typeof duration === 'number' && Number.isSafeInteger(duration) ? duration : undefined,
+      durationMs:
+        typeof duration === 'number' && Number.isSafeInteger(duration) ? duration : undefined,
       caption: typeof body.caption === 'string' ? body.caption : undefined,
     }
   }
@@ -104,14 +141,16 @@ export type Page = {
   gap: boolean
   sourceMessage: JsonObject | null
 }
-export type MessageQuery = { conversationId: string; limit?: number; refresh?: boolean } & (
-  | { beforeSeq?: number; afterSeq?: never }
-  | { afterSeq: number; beforeSeq?: never }
-)
-export type LocateQuery = { conversationId: string; before?: number; after?: number } & (
-  | { messageId: string; seq?: never }
-  | { seq: number; messageId?: never }
-)
+export type MessageQuery = {
+  conversationId: string
+  limit?: number
+  refresh?: boolean
+} & ({ beforeSeq?: number; afterSeq?: never } | { afterSeq: number; beforeSeq?: never })
+export type LocateQuery = {
+  conversationId: string
+  before?: number
+  after?: number
+} & ({ messageId: string; seq?: never } | { seq: number; messageId?: never })
 
 function concerns(event: Event, conversationId: string) {
   if (event.name === 'messages.changed') return event.data.conversationId === conversationId
@@ -125,7 +164,9 @@ export function messagesAPI(call: Call, subscribe: Subscribe) {
     input: AttachmentMessage & (K extends 'voice' ? { durationMs: number } : unknown),
     o?: Options,
   ) {
-    return withSource(input, (args) => call<Message>('messages.sendAttachment', { ...args, kind }, o))
+    return withSource(input, (args) =>
+      call<Message>('messages.sendAttachment', { ...args, kind }, o),
+    )
   }
   return {
     sendAttachment,
@@ -139,27 +180,46 @@ export function messagesAPI(call: Call, subscribe: Subscribe) {
     /** 在线检索最近一年内的授权消息，服务端最多返回 10 条，不写入本地历史。 */
     searchCloud: (query: CloudSearchQuery, o?: Options) =>
       call<{ items: CloudSearchHit[] }>('messages.searchCloud', query, o),
-    listAttachments: (a: FileQuery, o?: Options) => call<MessageResults>('messages.attachments', a, o),
+    listAttachments: (a: FileQuery, o?: Options) =>
+      call<MessageResults>('messages.attachments', a, o),
     /** 按服务端游标列出会话文件记录，不自动下载文件。 */
     listCloudAttachments: (query: CloudAttachmentQuery, o?: Options) =>
       call<HistoryPage<CloudAttachment>>('messages.cloudAttachments', query, o),
     pending: (o?: Options) => call<Message[]>('messages.pending', {}, o),
-    forward: (input: ForwardInput, o?: Options) => call<ForwardResult>('messages.forward', input, o),
+    forward: (input: ForwardInput, o?: Options) =>
+      call<ForwardResult>('messages.forward', input, o),
     listReactionUsers: (conversationId: string, messageId: string, text: string, o?: Options) =>
-      call<{ id: string; name: string; type?: 'user' | 'app'; profile?: LinkedProfile }[]>(
-        'messages.reactionUsers',
-        { conversationId, messageId, text },
-        o,
-      ),
+      call<
+        {
+          id: string
+          name: string
+          type?: 'user' | 'app'
+          profile?: LinkedProfile
+        }[]
+      >('messages.reactionUsers', { conversationId, messageId, text }, o),
     /** 成功仅表示本地受理。提交后取消等待不撤销发送，不要重新创建消息。 */
-    send: (a: { conversationId: string; body: JsonObject; replyToMessageId?: string }, o?: Options) =>
-      call<Message>('messages.send', a, o),
+    send: (
+      a: {
+        conversationId: string
+        body: JsonObject
+        replyToMessageId?: string
+      },
+      o?: Options,
+    ) => call<Message>('messages.send', a, o),
     retry: (localId: number, o?: Options) => call<Message>('messages.retry', { localId }, o),
     revoke: (conversationId: string, messageId: string, o?: Options) =>
       call<JsonObject>('messages.revoke', { conversationId, messageId }, o),
     react: (
       ...args:
-        | [{ conversationId: string; messageId: string; text: string; reacted: boolean }, Options?]
+        | [
+            {
+              conversationId: string
+              messageId: string
+              text: string
+              reacted: boolean
+            },
+            Options?,
+          ]
         | [string, string, string, boolean, Options?]
     ) => {
       if (typeof args[0] !== 'string')
@@ -178,18 +238,26 @@ export function messagesAPI(call: Call, subscribe: Subscribe) {
       return call<JsonObject>('vote', { conversationId, messageId, optionIds }, o)
     },
     list: (a: MessageQuery, o?: Options) => call<Page>('messages.list', a, o),
-    locate: (a: LocateQuery, o?: Options) => call<Page & { targetIndex: number }>('messages.locate', a, o),
+    locate: (a: LocateQuery, o?: Options) =>
+      call<Page & { targetIndex: number }>('messages.locate', a, o),
     subscribe: (conversationId: string, fn: (e: Event) => void) =>
       subscribe((e) => {
         if (concerns(e, conversationId)) fn(e)
       }),
     // 先订阅再抓取首屏，查询中的变化合并成一次重新读取，避免订阅空窗。
-    watch: (query: MessageQuery, handler: (page: Page) => void, onError?: (reason: unknown) => void) => {
+    watch: (
+      query: MessageQuery,
+      handler: (page: Page) => void,
+      onError?: (reason: unknown) => void,
+    ) => {
       let initial = true
       return watchQuery(
         subscribe,
         async () => {
-          const page = await call<Page>('messages.list', { ...query, localOnly: !initial })
+          const page = await call<Page>('messages.list', {
+            ...query,
+            localOnly: !initial,
+          })
           initial = false
           return page
         },

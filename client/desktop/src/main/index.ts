@@ -853,17 +853,7 @@ void app.whenReady().then(async () => {
     const targetId = input.targetId
     const credentials = auth.documentWorkspaceCredentials(targetId)
     return meetingWindow.open(
-      {
-        ...credentials,
-        launch: async () => {
-          return (await auth.rtc({
-            targetId,
-            deviceId: "launcher",
-            path: "/rtc/launch",
-            method: "GET",
-          })) as import("../../../shared/meeting-page").MeetingLaunch
-        },
-      },
+      credentials,
       input.path,
       input.params as Record<string, string> | undefined,
     )

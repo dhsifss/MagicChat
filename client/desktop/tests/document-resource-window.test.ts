@@ -69,7 +69,7 @@ function harness() {
     targetId: "account",
     serverUrl: "https://chat.test",
     userId: "alice",
-    token: async () => "token",
+    assertCurrent: async () => {},
     workspace: async () => ({}),
   }
   const input = {

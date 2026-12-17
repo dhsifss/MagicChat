@@ -1,8 +1,8 @@
-import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
-import test from "node:test"
-import { runInNewContext } from "node:vm"
-import ts from "typescript"
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 
 function component(
   path: string,
@@ -15,11 +15,11 @@ function component(
     ts.ScriptTarget.Latest,
     true,
     ts.ScriptKind.TSX,
-  )
+  );
   const fn = file.statements.find(
     (node) => ts.isFunctionDeclaration(node) && node.name?.text === name,
-  )
-  assert.ok(fn)
+  );
+  assert.ok(fn);
   const code = ts.transpileModule(
     `exports.Component = ${fn.getText(file).replace(/^export\s+/, "")}`,
     {
@@ -29,10 +29,11 @@ function component(
         jsx: ts.JsxEmit.React,
       },
     },
-  ).outputText
-  const slots: any[] = []
-  let cursor = 0
-  const exports: any = {}
+  ).outputText;
+  const stableSDK = Promise.resolve({});
+  const slots: any[] = [];
+  let cursor = 0;
+  const exports: any = {};
   runInNewContext(code, {
     exports,
     ...environment,
@@ -45,39 +46,39 @@ function component(
     ContentState: "ContentState",
     DocumentWorkspaceScreen: "Workspace",
     useState(initial: unknown) {
-      const index = cursor++
-      if (!(index in slots)) slots[index] = initial
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = initial;
       return [
         slots[index],
         (value: unknown) => {
-          slots[index] = value
+          slots[index] = value;
         },
-      ]
+      ];
     },
     useMemo(fn: () => unknown, deps: unknown[]) {
-      const index = cursor++
-      const current = slots[index]
+      const index = cursor++;
+      const current = slots[index];
       if (!current || deps.some((value, i) => value !== current.deps[i]))
-        slots[index] = { deps, value: fn() }
-      return slots[index].value
+        slots[index] = { deps, value: fn() };
+      return slots[index].value;
     },
     useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) =>
       snapshot(),
     useEffect() {},
-  })
+  });
   return () => {
-    cursor = 0
-    return exports.Component({ children: null })
-  }
+    cursor = 0;
+    return exports.Component({ children: null, sdk: stableSDK });
+  };
 }
 
 test("native meeting settings survive ordinary renders and close on account or login-generation changes", () => {
   let target = { id: "chat-a", url: "https://chat.test", userId: "alice" },
-    generation = 1
-  let runtimes = 0
+    generation = 1;
+  let runtimes = 0;
   const render = component(
     "../src/features/rtc/rtc-provider.tsx",
-    "MobileRTCProvider",
+    "ReadyMobileRTCProvider",
     {
       useRealtime: () => ({}),
       useAuth: () => ({ generation }),
@@ -91,59 +92,56 @@ test("native meeting settings survive ordinary renders and close on account or l
         },
       }),
     },
-  )
-  assert.equal(render().props.value.settings, false)
-  render().props.value.setSettings(true)
-  assert.equal(render().props.value.settings, true)
-  assert.equal(runtimes, 1)
-  generation++
-  assert.equal(render().props.value.settings, false)
-  render().props.value.setSettings(true)
-  assert.equal(render().props.value.settings, true)
-  target = { ...target, userId: "bob" }
-  assert.equal(render().props.value.settings, false)
-  assert.equal(runtimes, 3)
-})
+  );
+  assert.equal(render().props.value.settings, false);
+  render().props.value.setSettings(true);
+  assert.equal(render().props.value.settings, true);
+  assert.equal(runtimes, 1);
+  generation++;
+  assert.equal(render().props.value.settings, false);
+  render().props.value.setSettings(true);
+  assert.equal(render().props.value.settings, true);
+  target = { ...target, userId: "bob" };
+  assert.equal(render().props.value.settings, false);
+  assert.equal(runtimes, 3);
+});
 
 test("native document module retains an open workspace when disabled and isolates new accounts and resource routes", () => {
   let target = { id: "chat-a", url: "https://chat.test", userId: "alice" },
     generation = 1,
-    enabled = true
-  let params: Record<string, string> = {}
+    enabled = true;
+  let params: Record<string, string> = {};
   const render = component(
     "../src/features/documents/documents-screen.tsx",
     "DocumentsScreen",
     {
       useAuth: () => ({ generation }),
       useAuthenticatedSession: () => target,
-      useDocumentModule: () => ({
-        data: { documentsEnabled: enabled },
-        isPending: false,
-      }),
+      useIntegrationModules: () => ({ documentsEnabled: enabled }),
       useLocalSearchParams: () => params,
     },
-  )
-  const original = render()
-  assert.equal(original.type, "Workspace")
-  enabled = false
+  );
+  const original = render();
+  assert.equal(original.type, "Workspace");
+  enabled = false;
   assert.equal(
     render().props.key,
     original.props.key,
     "disabling a module must preserve an unsaved editor",
-  )
-  target = { ...target, userId: "bob" }
+  );
+  target = { ...target, userId: "bob" };
   assert.equal(
     render().type,
     "View",
     "a different account must not inherit the old editor",
-  )
-  enabled = true
-  const next = render()
-  assert.equal(next.type, "Workspace")
-  assert.notEqual(next.props.key, original.props.key)
-  generation++
-  assert.notEqual(render().props.key, next.props.key)
-  const current = render().props.key
-  params = { integrationId: "magicdoc", resourceId: "another-document" }
-  assert.notEqual(render().props.key, current)
-})
+  );
+  enabled = true;
+  const next = render();
+  assert.equal(next.type, "Workspace");
+  assert.notEqual(next.props.key, original.props.key);
+  generation++;
+  assert.notEqual(render().props.key, next.props.key);
+  const current = render().props.key;
+  params = { integrationId: "magicdoc", resourceId: "another-document" };
+  assert.notEqual(render().props.key, current);
+});

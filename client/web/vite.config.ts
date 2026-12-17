@@ -43,6 +43,7 @@ export default defineConfig({
         __dirname,
         path.resolve(__dirname, "../../assets"),
         path.resolve(__dirname, "../shared"),
+        path.resolve(__dirname, "../sdk"),
       ],
     },
     allowedHosts: ["maosite.cc"],

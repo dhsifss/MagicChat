@@ -3,8 +3,8 @@
   "version": "2.9.2",
   "buildId": 35,
   "private": true,
-  "description": "\u5373\u5e94\u65b0\u684c\u9762\u5ba2\u6237\u7aef",
-  "author": "\u5373\u5e94",
+  "description": "即应新桌面客户端",
+  "author": "即应",
   "type": "module",
   "main": "out/main/index.js",
   "packageManager": "pnpm@11.1.3",
@@ -26,7 +26,11 @@
     "typecheck": "tsc --noEmit",
     "format:check": "prettier --check .",
     "format": "prettier --write .",
-    "test:documents:electron": "node tests/electron/document-windows-smoke.mjs"
+    "test:documents:electron": "node tests/electron/document-windows-smoke.mjs",
+    "sdk:build": "node ../../scripts/build-client-sdk.mjs",
+    "prebuild": "pnpm sdk:build",
+    "predev": "pnpm sdk:build",
+    "test:sdk:electron": "node tests/electron/sdk-runtime.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

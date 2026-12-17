@@ -53,3 +53,7 @@ openspec/
 .qoder
 .monkeycode/
 .ohmyagent/
+
+# Generated shared WASM host assets
+/client/mobile/public/sdk/
+/client/mobile/modules/client-sdk/ios/build/

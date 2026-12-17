@@ -1,3 +1,5 @@
+import { installIntegrationFactory } from "@/data/integration-runtime"
+import { testIntegrations } from "./sdk-test-host.ts"
 import { installTestAccountRuntime } from "./auth-runtime-test-helper.ts"
 import assert from "node:assert/strict"
 import test from "node:test"
@@ -472,3 +474,5 @@ for (const failure of [
     assert.equal(requests, 1)
   })
 }
+
+installIntegrationFactory((target, options) => testIntegrations(target, options.fetcher, options.authenticated))

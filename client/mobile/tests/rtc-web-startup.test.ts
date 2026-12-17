@@ -1,9 +1,9 @@
-import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
-import test from "node:test"
-import { runInNewContext } from "node:vm"
-import ts from "typescript"
-import { meetingOrigin } from "../src/infrastructure/rtc/meeting-origin.ts"
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+import { meetingOrigin } from "../src/infrastructure/rtc/meeting-origin.ts";
 
 test("meeting origins accept HTTP domains and LAN addresses and normalize default ports", () => {
   for (const [input, expected] of [
@@ -12,7 +12,7 @@ test("meeting origins accept HTTP domains and LAN addresses and normalize defaul
     ["http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"],
     ["https://MEET.TEST:443", "https://meet.test"],
   ]) {
-    assert.equal(meetingOrigin(input!), expected)
+    assert.equal(meetingOrigin(input!), expected);
   }
   for (const input of [
     "ftp://meet.test",
@@ -21,9 +21,9 @@ test("meeting origins accept HTTP domains and LAN addresses and normalize defaul
     "http://meet.test?token=secret",
     "http://meet.test#fragment",
   ]) {
-    assert.throws(() => meetingOrigin(input))
+    assert.throws(() => meetingOrigin(input));
   }
-})
+});
 
 const code = ts.transpileModule(
   await readFile(
@@ -37,144 +37,181 @@ const code = ts.transpileModule(
       jsx: ts.JsxEmit.ReactJSX,
     },
   },
-).outputText
+).outputText;
 
 function browser(configured = true) {
-  const states: any[] = []
-  let providerDependencies: unknown[] | undefined
-  let pendingEffect: (() => () => void) | undefined
-  let providerCleanup: (() => void) | undefined
-  const requests: string[] = []
-  const listeners = new Map<string, () => Promise<void>>()
-  const target = { id: "server", url: "https://chat.test", userId: "alice" }
+  const states: any[] = [];
+  let providerDependencies: unknown[] | undefined;
+  let pendingEffect: (() => () => void) | undefined;
+  let providerCleanup: (() => void) | undefined;
+  const requests: string[] = [];
+  const listeners = new Map<string, () => Promise<void>>();
+  const target = { id: "server", url: "https://chat.test", userId: "alice" };
   let cursor = 0,
-    context: any = null
-  let frame: any
+    context: any = null;
+  let frame: any;
   let renderingRoute = false,
-    routeMounted = false
-  let routeEffect: (() => void) | undefined
-  let routeParams = { rtcSessionId: "" }
-  const consumed = { current: null as string | null }
+    routeMounted = false;
+  let routeEffect: (() => void) | undefined;
+  let routeParams = { rtcSessionId: "" };
+  const consumed = { current: null as string | null };
   let launch = {
     enabled: configured,
     url: configured ? "https://MEET.TEST:443" : "",
-  }
-  const exports: any = {}
-  const jsx = (type: any, props: any) => ({ type, props })
+  };
+  const exports: any = {};
+  const jsx = (type: any, props: any) => ({ type, props });
   const api = {
     request: async (path: string) => {
-      requests.push(path)
-      return launch
+      requests.push(path);
+      return launch;
     },
-  }
+  };
+  const sdkListeners = new Set<(event: any) => void>();
+  const sdk = Promise.resolve({
+    subscribe: (fn: (event: any) => void) => {
+      sdkListeners.add(fn);
+      return () => sdkListeners.delete(fn);
+    },
+    modules: {
+      get: async () => {
+        requests.push("/api/client/rtc/launch");
+        return {
+          meetings: {
+            ...launch,
+            url: launch.enabled ? meetingOrigin(launch.url) : "",
+          },
+        };
+      },
+    },
+    meetings: {
+      open: async ({
+        path = "/",
+        params,
+      }: {
+        path?: string;
+        params?: Record<string, string>;
+      }) => {
+        const url = new URL(path, launch.url);
+        if (params) url.search = new URLSearchParams(params).toString();
+        return { url: url.href };
+      },
+    },
+  });
+  listeners.set("focus", async () => {
+    for (const fn of sdkListeners)
+      fn({ name: "integrations.changed", data: { meetings: launch } });
+  });
   runInNewContext(code, {
     exports,
     URL,
     URLSearchParams,
     window: {
       setInterval(_fn: () => void, delay: number) {
-        assert.equal(delay, 30000)
-        return 1
+        assert.equal(delay, 30000);
+        return 1;
       },
       clearInterval() {},
       addEventListener(name: string, fn: () => Promise<void>) {
-        listeners.set(name, fn)
+        listeners.set(name, fn);
       },
       removeEventListener(name: string) {
-        listeners.delete(name)
+        listeners.delete(name);
       },
     },
     require(name: string) {
+      if (name === "@/providers/integration-provider")
+        return { useIntegrations: () => sdk };
       if (name === "./meeting-web-frame")
-        return { MeetingWebFrame: "MeetingWebFrame" }
-      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
+        return { MeetingWebFrame: "MeetingWebFrame" };
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "react")
         return {
           createContext: () => ({ Provider: "Provider" }),
           useContext: () => context,
           useState(initial: any) {
-            const index = cursor++
-            if (!(index in states)) states[index] = initial
+            const index = cursor++;
+            if (!(index in states)) states[index] = initial;
             return [
               states[index],
               (value: any) => {
                 states[index] =
-                  typeof value === "function" ? value(states[index]) : value
+                  typeof value === "function" ? value(states[index]) : value;
               },
-            ]
+            ];
           },
           useMemo: (fn: () => unknown) => fn(),
           useCallback: (fn: unknown) => fn,
           useRef: () => consumed,
           useEffect(fn: () => () => void, dependencies: unknown[]) {
-            if (renderingRoute) routeEffect = fn
+            if (renderingRoute) routeEffect = fn;
             else if (
               !providerDependencies ||
               dependencies.some(
                 (value, index) => value !== providerDependencies![index],
               )
             ) {
-              providerDependencies = dependencies
-              pendingEffect = fn
+              providerDependencies = dependencies;
+              pendingEffect = fn;
             }
           },
-        }
+        };
       if (name === "@/providers/auth-provider")
         return {
           useAuthenticatedSession: () => target,
           useAuth: () => ({ generation: 1 }),
-        }
+        };
       if (name === "@/data/protected-api-client")
         return {
           createProtectedApiClient: (value: unknown) => {
-            assert.equal(value, target)
-            return api
+            assert.equal(value, target);
+            return api;
           },
-        }
+        };
       if (name === "@/infrastructure/rtc/meeting-origin")
-        return { meetingOrigin }
+        return { meetingOrigin };
       if (name === "react-native")
         return {
           View: "View",
           Alert: {
             alert() {
-              throw new Error("unexpected alert")
+              throw new Error("unexpected alert");
             },
           },
-        }
+        };
       if (name === "lucide-react-native")
-        return { Phone: "Phone", Video: "Video" }
+        return { Phone: "Phone", Video: "Video" };
       if (name === "@/components/buttons/compact-icon-button")
-        return { CompactIconButton: "Button" }
-      if (name === "@/xgui") return { XGUIButton: "Button" }
+        return { CompactIconButton: "Button" };
+      if (name === "@/xgui") return { XGUIButton: "Button" };
       if (name === "expo-router")
-        return { useLocalSearchParams: () => routeParams }
+        return { useLocalSearchParams: () => routeParams };
       throw new Error(
         "Mobile Web must not import native transports or media: " + name,
-      )
+      );
     },
-  })
+  });
   const render = () => {
-    cursor = 0
-    const tree = exports.MobileRTCProvider({ children: "Chat" })
-    assert.equal(tree.props.children[0], "Chat")
-    context = tree.props.value
-    frame = tree.props.children[1]
+    cursor = 0;
+    const tree = exports.MobileRTCProvider({ children: "Chat" });
+    assert.equal(tree.props.children[0], "Chat");
+    context = tree.props.value;
+    frame = tree.props.children[1];
     if (pendingEffect) {
-      providerCleanup?.()
-      const effect = pendingEffect
-      pendingEffect = undefined
-      providerCleanup = effect()
+      providerCleanup?.();
+      const effect = pendingEffect;
+      pendingEffect = undefined;
+      providerCleanup = effect();
     }
     if (routeMounted) {
-      renderingRoute = true
-      exports.RTCNotificationRoute()
-      renderingRoute = false
-      routeEffect?.()
+      renderingRoute = true;
+      exports.RTCNotificationRoute();
+      renderingRoute = false;
+      routeEffect?.();
     }
-  }
-  render()
-  const cleanup = () => providerCleanup?.()
+  };
+  render();
+  const cleanup = () => providerCleanup?.();
   return {
     exports,
     requests,
@@ -183,180 +220,182 @@ function browser(configured = true) {
     render,
     cleanup,
     activity(active: boolean) {
-      frame.props.onActivity(active)
-      render()
+      frame.props.onActivity(active);
+      render();
     },
-    route(id: string) {
-      routeMounted = true
-      routeParams = { rtcSessionId: id }
-      render()
-      render()
+    async route(id: string) {
+      routeMounted = true;
+      routeParams = { rtcSessionId: id };
+      render();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      render();
     },
     close() {
-      frame.props.onClose()
-      render()
-      render()
+      frame.props.onClose();
+      render();
+      render();
     },
     get frame() {
-      return frame
+      return frame;
     },
     async settle() {
-      await new Promise<void>((resolve) => setImmediate(resolve))
-      render()
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      render();
     },
     async configure(enabled: boolean) {
-      launch = { enabled, url: enabled ? "https://meet.test" : "" }
-      await listeners.get("focus")!()
-      render()
+      launch = { enabled, url: enabled ? "https://meet.test" : "" };
+      await listeners.get("focus")!();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      render();
     },
-  }
+  };
 }
 
 test("mobile Web opens the configured meeting site and uses its browser login flow", async () => {
-  const h = browser()
+  const h = browser();
   try {
-    await h.settle()
+    await h.settle();
     const actions = h.exports.useRTCConversationActions({
       id: "group",
       type: "group",
-    })
-    assert.equal(actions.length, 2)
-    actions[0].onPress()
-    h.render()
+    });
+    assert.equal(actions.length, 2);
+    actions[0].onPress();
+    await h.settle();
     assert.equal(
       h.states[0].url,
       "https://meet.test/?conversation_id=group&media_mode=audio",
-    )
-    h.activity(true)
-    actions[1].onPress()
-    h.render()
+    );
+    h.activity(true);
+    actions[1].onPress();
+    await h.settle();
     assert.equal(
       h.states[0].url,
       "https://meet.test/?conversation_id=group&media_mode=audio",
       "existing meeting stays loaded",
-    )
-    h.activity(false)
-    h.exports.MobileRTCSettings().props.onPress()
-    h.render()
-    assert.equal(h.states[0].url, "https://meet.test/?settings=1")
-    h.exports.RTCRecordButton({ sessionId: "ended" }).props.onPress()
-    h.render()
-    assert.equal(h.states[0].url, "https://meet.test/meetings/ended")
+    );
+    h.activity(false);
+    h.exports.MobileRTCSettings().props.onPress();
+    await h.settle();
+    assert.equal(h.states[0].url, "https://meet.test/?settings=1");
+    h.exports.RTCRecordButton({ sessionId: "ended" }).props.onPress();
+    await h.settle();
+    assert.equal(h.states[0].url, "https://meet.test/meetings/ended");
     h.exports
       .useRTCConversationActions({ id: "other", type: "group" })[1]
-      .onPress()
-    h.render()
+      .onPress();
+    await h.settle();
     assert.equal(
       h.states[0].url,
       "https://meet.test/?conversation_id=other&media_mode=video",
-    )
+    );
     assert.deepEqual(
       h.requests,
       ["/api/client/rtc/launch"],
       "no native-code or native session endpoints are called from a browser",
-    )
+    );
   } finally {
-    h.cleanup()
+    h.cleanup();
   }
-})
+});
 
 test("mobile Web hides unconfigured modules and updates entries on focus", async () => {
-  const h = browser(false)
+  const h = browser(false);
   const hidden = () => {
     assert.equal(
       h.exports.useRTCConversationActions({ id: "group", type: "group" })
         .length,
       0,
-    )
-    assert.equal(h.exports.RTCRecordButton({ sessionId: "meeting" }), null)
-    assert.equal(h.exports.MobileRTCSettings(), null)
-  }
+    );
+    assert.equal(h.exports.RTCRecordButton({ sessionId: "meeting" }), null);
+    assert.equal(h.exports.MobileRTCSettings(), null);
+  };
   try {
-    await h.settle()
-    hidden()
-    await h.configure(true)
-    assert.ok(h.exports.RTCRecordButton({ sessionId: "meeting" }))
-    await h.configure(false)
-    hidden()
+    await h.settle();
+    hidden();
+    await h.configure(true);
+    assert.ok(h.exports.RTCRecordButton({ sessionId: "meeting" }));
+    await h.configure(false);
+    hidden();
   } finally {
-    h.cleanup()
+    h.cleanup();
   }
-})
+});
 
 test("mobile Web never exposes the previous account's meeting launcher during a switch", async () => {
-  const h = browser()
+  const h = browser();
   try {
-    await h.settle()
-    h.target.userId = "bob"
-    h.render()
-    assert.equal(h.exports.RTCRecordButton({ sessionId: "meeting" }), null)
+    await h.settle();
+    h.target.userId = "bob";
+    await h.settle();
+    assert.equal(h.exports.RTCRecordButton({ sessionId: "meeting" }), null);
     assert.equal(
       h.exports.useRTCConversationActions({ id: "group", type: "group" })
         .length,
       0,
-    )
+    );
   } finally {
-    h.cleanup()
+    h.cleanup();
   }
-})
+});
 
 test("notification navigation is consumed so normal and forced closure stay closed", async () => {
-  const h = browser()
-  const first = "11111111-1111-4111-8111-111111111111"
-  const second = "22222222-2222-4222-8222-222222222222"
+  const h = browser();
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "22222222-2222-4222-8222-222222222222";
   try {
-    await h.settle()
-    h.route(first)
-    assert.equal(h.frame.props.url, `https://meet.test/meetings/${first}`)
-    h.close() // Normal and forced close use the same onClose callback.
-    assert.equal(h.frame, false)
-    await h.configure(true) // A launch refresh creates a new context value.
-    h.render()
-    assert.equal(h.frame, false)
-    h.route(second)
-    assert.equal(h.frame.props.url, `https://meet.test/meetings/${second}`)
-    h.close()
-    assert.equal(h.frame, false)
-    h.route("")
-    h.route(second)
+    await h.settle();
+    await h.route(first);
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${first}`);
+    h.close(); // Normal and forced close use the same onClose callback.
+    assert.equal(h.frame, false);
+    await h.configure(true); // A launch refresh creates a new context value.
+    await h.settle();
+    assert.equal(h.frame, false);
+    await h.route(second);
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${second}`);
+    h.close();
+    assert.equal(h.frame, false);
+    await h.route("");
+    await h.route(second);
     assert.equal(
       h.frame.props.url,
       `https://meet.test/meetings/${second}`,
       "a fresh route can open the same meeting again",
-    )
-    h.close()
-    h.target.userId = "bob"
-    h.render()
-    assert.equal(h.frame, false)
-    await h.configure(true)
-    h.render()
+    );
+    h.close();
+    h.target.userId = "bob";
+    await h.settle();
+    assert.equal(h.frame, false);
+    await h.configure(true);
+    await h.settle();
     assert.equal(
       h.frame.props.url,
       `https://meet.test/meetings/${second}`,
       "navigation consumption is scoped to the authenticated account",
-    )
+    );
   } finally {
-    h.cleanup()
+    h.cleanup();
   }
-})
+});
 
 test("a notification waits for module configuration and ignores invalid meeting IDs", async () => {
-  const h = browser(false)
+  const h = browser(false);
   try {
-    await h.settle()
-    h.route("invalid")
-    await h.configure(true)
-    assert.equal(h.frame, false)
-    await h.configure(false)
-    const id = "11111111-1111-4111-8111-111111111111"
-    h.route(id)
-    assert.equal(h.frame, false)
-    await h.configure(true)
-    h.render()
-    assert.equal(h.frame.props.url, `https://meet.test/meetings/${id}`)
-    h.close()
-    assert.equal(h.frame, false)
+    await h.settle();
+    await h.route("invalid");
+    await h.configure(true);
+    assert.equal(h.frame, false);
+    await h.configure(false);
+    const id = "11111111-1111-4111-8111-111111111111";
+    await h.route(id);
+    assert.equal(h.frame, false);
+    await h.configure(true);
+    await h.settle();
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${id}`);
+    h.close();
+    assert.equal(h.frame, false);
   } finally {
-    h.cleanup()
+    h.cleanup();
   }
-})
+});

@@ -41,6 +41,7 @@ pub(crate) struct State {
     pub(crate) sync_lock: Mutex<()>,
     pub(crate) live: realtime::Live,
     pub(crate) flushing_reads: Cell<bool>,
+    pub(crate) integrations: integrations::Integrations,
 }
 
 impl Client {
@@ -59,6 +60,7 @@ impl Client {
                 live: Default::default(),
                 outbox: Default::default(),
                 flushing_reads: Cell::new(false),
+                integrations: Default::default(),
                 spawner,
                 output: RefCell::default(),
                 pending: RefCell::default(),
@@ -98,6 +100,8 @@ impl Client {
             return Err("already_started".into());
         }
         *self.account.borrow_mut() = id(a, "userId")?;
+        *self.integrations.target.borrow_mut() = a.clone();
+        self.integrations.foreground.set(true);
         self.init_db().await?;
         self.restore().await?;
         self.configure_files(&a["attachments"]);

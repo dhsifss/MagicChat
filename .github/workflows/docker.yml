@@ -36,6 +36,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -75,6 +78,14 @@ jobs:
             client/admin/pnpm-lock.yaml
             push-gateway-web/pnpm-lock.yaml
             tools/document-migration/pnpm-lock.yaml
+
+      - name: Verify shared client SDK
+        working-directory: client/sdk
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm run check:consumer
+          npm run test:native
 
       - name: Verify client web
         working-directory: client/web

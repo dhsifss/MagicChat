@@ -14,7 +14,7 @@ MagicChat 的“文档”入口在主界面嵌入 MagicDoc 工作台列表，查
 | macOS / Windows / Linux | 在主窗口的账号隔离 WebContentsView 中打开，保留应用导航和会议浮层；复用已有视图 |
 | iOS / Android | 在账号隔离的 WebView 中打开，提供返回和重新连接操作 |
 
-原生入口先用受信 MagicChat 请求建立 HttpOnly 文档浏览器子会话，再进入工作台及标准 OIDC 流程。登录凭证不放入 URL，不交给远端页面脚本。账号切换会重建隔离上下文。
+原生视图直接打开文档提供方，遇到受信身份源的授权跳转时，通过共享 SDK 请求绑定此次授权的一次性登录码，再 POST 到身份源建立隔离浏览器会话。WebView 和文档页面不接收账号长期 Token，账号切换会关闭旧 SDK 及隔离上下文。共享接口与平台边界见[客户端接入](../clients/integrations.md)。
 
 ## 卡片与文档定位
 

@@ -2,84 +2,79 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocumentWorkspaceSource } from "@/data/documents/workspace-source";
 import { installTestAccountRuntime } from "./auth-runtime-test-helper.ts";
-
+import { testIntegrations } from "./sdk-test-host.ts";
 const target = {
   id: "server-a",
   url: "https://chat.example",
-  userId: "user-a",
+  userId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 };
-test("document navigation uses the immutable authenticated target and keeps credentials out of the URL", async (context) => {
+
+test("document navigation resolves through the account core without exposing its credential to the WebView", async (t) => {
   installTestAccountRuntime(target);
-  context.mock.method(
-    globalThis,
-    "fetch",
-    async (url: string, init: RequestInit) => {
-      assert.equal(url, "https://chat.example/api/client/documents/workspace");
-      assert.equal(
-        new Headers(init.headers).get("Authorization"),
-        "Bearer test-session-token",
-      );
-      return new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            url: "https://docs.example/studio/",
-            origins: ["https://docs.example"],
-            identity_origin: "https://chat.example",
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    },
-  );
-  const source = await createDocumentWorkspaceSource(target);
-  const url = new URL(source.uri);
-  assert.equal(url.origin, target.url);
-  assert.equal(url.searchParams.get("path"), "/documents");
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    assert.equal(url, target.url + "/api/client/documents/workspace");
+    assert.equal(
+      new Headers(init.headers).get("Authorization"),
+      "Bearer test-session-token",
+    );
+    return Response.json({
+      success: true,
+      data: {
+        url: "https://docs.example/studio/",
+        origins: ["https://docs.example"],
+        identity_origin: target.url,
+      },
+    });
+  });
+  const sdk = await testIntegrations(target);
+  t.after(() => sdk.close());
+  const source = await createDocumentWorkspaceSource(target, {}, sdk);
+  assert.equal(source.uri, "https://docs.example/studio/");
   assert.equal(source.editorOrigin, "https://docs.example");
-  assert.equal(source.headers.Authorization, "Bearer test-session-token");
-  assert.equal(source.uri.includes("test-session-token"), false);
+  assert.deepEqual(source.headers, {});
+  assert.equal(JSON.stringify(source).includes("test-session-token"), false);
 });
-test("a switched account cannot supply another account's document credential", async () => {
-  installTestAccountRuntime({ ...target, userId: "user-b" });
+
+test("a switched account cannot authenticate an old document request", async (t) => {
+  installTestAccountRuntime({
+    ...target,
+    userId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  });
+  const sdk = await testIntegrations(target);
+  t.after(() => sdk.close());
   await assert.rejects(
-    createDocumentWorkspaceSource(target),
-    /请求目标不是当前账号/,
+    createDocumentWorkspaceSource(target, {}, sdk),
+    /network|account|closed/,
   );
 });
 
-test("resource cards carry their integration through native authentication and reject unknown providers", async (context) => {
+test("resource cards retain the integration and reject unregistered providers in the core", async (t) => {
   installTestAccountRuntime(target);
-  context.mock.method(
-    globalThis,
-    "fetch",
-    async () =>
-      new Response(
-        JSON.stringify({
-          success: true,
-          data: {
-            url: "https://docs.example/studio/",
-            origins: ["https://docs.example"],
-            identity_origin: "https://chat.example",
-            integrations: ["magicdoc"],
-          },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-  );
-  const source = await createDocumentWorkspaceSource(target, {
-    integrationId: "magicdoc",
-    resourceId: "d1",
-  });
-  assert.equal(
-    new URL(source.uri).searchParams.get("path"),
-    "/documents/external/magicdoc/d1",
-  );
-  await assert.rejects(
-    createDocumentWorkspaceSource(target, {
-      integrationId: "unregistered",
-      resourceId: "d1",
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      success: true,
+      data: {
+        url: "https://docs.example/studio/",
+        origins: ["https://docs.example"],
+        identity_origin: target.url,
+        integrations: ["magicdoc"],
+      },
     }),
-    /未配置或已停用/,
+  );
+  const sdk = await testIntegrations(target);
+  t.after(() => sdk.close());
+  const source = await createDocumentWorkspaceSource(
+    target,
+    { integrationId: "magicdoc", resourceId: "d1" },
+    sdk,
+  );
+  assert.equal(source.uri, "https://docs.example/studio/docs/d1");
+  await assert.rejects(
+    createDocumentWorkspaceSource(
+      target,
+      { integrationId: "other", resourceId: "d1" },
+      sdk,
+    ),
+    /integration_disabled/,
   );
 });

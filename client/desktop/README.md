@@ -1,5 +1,8 @@
 # 即应 · 新桌面客户端
 
+共享客户端逻辑位于 `client/sdk`，开发和构建命令会先生成同版本 WASM 与 TypeScript。需安装 Rust stable 及 `wasm32-unknown-unknown` target；原生移动构建还需对应平台 Rust target。统一接口、账号与平台边界见[客户端 SDK 接入](../../docs/clients/integrations.md)。
+
+
 **Electron 桌面客户端**位于 `client/desktop/`，与移动客户端独立。
 
 ## 启动

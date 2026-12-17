@@ -13,6 +13,7 @@ public final class Engine: @unchecked Sendable {
     private var closed = false
     private var socket: URLSessionWebSocketTask?
     private var generation = 0
+    private var integrationReplies = Set<Int>()
     private var folder: URL?
     private var transfers: [String:Task<Void,Never>] = [:]
     private typealias Object = [String:Any]
@@ -47,8 +48,11 @@ public final class Engine: @unchecked Sendable {
         queue.async { [self] in
             guard !closed else {return}
             guard let f = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? Object,
-                  let type=f["t"] as? String,["call","cancel"].contains(type) else { fail(); return }
+                  let type=f["t"] as? String,["call","cancel","done"].contains(type) else { fail(); return }
             if f["op"] as? String == "start", (f["args"] as? Object)?["userId"] as? String != user {fail();return}
+            if f["t"] as? String == "done" {
+                guard let id=f["id"] as? Int, integrationReplies.remove(id) != nil else { fail();return }
+            }
             pump(f)
         }
     }
@@ -119,6 +123,9 @@ public final class Engine: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in self?.pump(done) }
         case "files":
             try performFile(frame, id: id)
+        case "integration":
+            integrationReplies.insert(id)
+            output(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
         case "http":
             try performHTTP(frame, id: id, net: net)
         case "connect":

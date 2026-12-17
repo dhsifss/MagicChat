@@ -27,15 +27,22 @@ export type AppInfo = {
 }
 export type SignedIn = Target & { user: AuthUser; session: NativeSession }
 export type WebIdentity = Target & { user: AuthUser }
-export type AuthWindow = { startUrl: string; callbackUrl: string; signal: AbortSignal }
-export type NativeAuthorize = (request: AuthWindow) => Promise<{ callbackUrl: string; token: string }>
+export type AuthWindow = {
+  startUrl: string
+  callbackUrl: string
+  signal: AbortSignal
+}
+export type NativeAuthorize = (
+  request: AuthWindow,
+) => Promise<{ callbackUrl: string; token: string }>
 export type WebAuthorize = (request: AuthWindow) => Promise<{ callbackUrl: string }>
 export class AuthError extends TransportError {
-  constructor(
-    public readonly code: string,
-    public readonly retryAfterSeconds?: number,
-  ) {
+  readonly code: string
+  readonly retryAfterSeconds?: number
+  constructor(code: string, retryAfterSeconds?: number) {
     super(code)
+    this.code = code
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 export const capability = { 'X-Dianbao-Mobile-Session': '2' }

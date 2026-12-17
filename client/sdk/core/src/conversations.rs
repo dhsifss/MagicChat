@@ -6,7 +6,7 @@ mod merge;
 mod query;
 pub(crate) mod reads;
 mod sync;
-mod view;
+pub(crate) mod view;
 use store::{blob, decode, sql};
 
 #[derive(Default)]
