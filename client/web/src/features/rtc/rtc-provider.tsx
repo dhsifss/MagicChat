@@ -1,29 +1,30 @@
 import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
-} from "react"
-import type { RTCTransport } from "@chaitin/magicmeet"
+  MeetingLaunchContext as Context,
+  useOpenMeeting as useOpen,
+} from "./rtc-launch-context"
+import { useEffect, useState, type ReactNode } from "react"
+import type { MeetingLaunchRequest } from "../../../../shared/meeting-page"
+import { MeetingFrame } from "./meeting-frame"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 
 type Launch = { url: string; enabled: boolean }
-const Context = createContext<
-  (Launch & { reportError: (message: string) => void }) | null
->(null)
 export function RTCProvider({
   children,
   request,
 }: {
   children: ReactNode
-  request: RTCTransport
+  request: MeetingLaunchRequest
 }) {
   const [error, setError] = useState("")
   const [configuration, setConfiguration] = useState<{
-    request: RTCTransport
+    request: MeetingLaunchRequest
     launch: Launch
+  } | null>(null)
+  const [page, setPage] = useState<{
+    request: MeetingLaunchRequest
+    url: string
+    active: boolean
   } | null>(null)
   const launch =
     configuration?.request === request ? configuration.launch : null
@@ -53,31 +54,41 @@ export function RTCProvider({
   }, [request])
   return (
     <Context.Provider
-      value={launch ? { ...launch, reportError: setError } : null}
+      value={
+        launch
+          ? {
+              ...launch,
+              reportError: setError,
+              openPage: (url) => {
+                setPage((current) =>
+                  current?.request === request &&
+                  (current.active || current.url === url)
+                    ? current
+                    : { request, url, active: false }
+                )
+              },
+            }
+          : null
+      }
     >
       {children}
+      {page?.request === request && (
+        <MeetingFrame
+          key={page.url}
+          url={page.url}
+          onClose={() => setPage(null)}
+          onActivity={(active) =>
+            setPage((current) =>
+              current?.request === request && current.url === page.url
+                ? { ...current, active }
+                : current
+            )
+          }
+        />
+      )}
       {error && <p role="alert">{error}</p>}
     </Context.Provider>
   )
-}
-function useOpen() {
-  const launch = useContext(Context)
-  return {
-    enabled: !!launch?.enabled && !!launch?.url,
-    open: (path = "/", params?: Record<string, string>) => {
-      if (!launch?.enabled || !launch.url) return
-      try {
-        const base = new URL(launch.url)
-        if (!["https:", "http:"].includes(base.protocol))
-          throw new Error("会议地址无效")
-        const url = new URL(path, base)
-        if (params) url.search = new URLSearchParams(params).toString()
-        window.open(url.href, "_blank", "noopener,noreferrer")
-      } catch (e) {
-        launch.reportError((e as Error).message)
-      }
-    },
-  }
 }
 export function RTCButtons({
   conversationId,

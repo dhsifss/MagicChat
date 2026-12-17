@@ -172,7 +172,7 @@ func runExternalCreationReconciliation(t *testing.T, postgres bool, format, scen
 		json.NewEncoder(w).Encode(map[string]string{"id": remoteID, "filename": name})
 	}))
 	defer remote.Close()
-	service := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL, EditorURL: remote.URL}, blobs)
+	service := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL}, blobs)
 	if _, err := service.ExternalSession(ctx, owner.ID, login.ID, doc.ID, seed); ErrorCodeOf(err) != CodeConflict {
 		t.Fatal("initial creation did not reject changed snapshot/unverified orphan", err)
 	}

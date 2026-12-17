@@ -8,14 +8,39 @@ import {
 } from "../../../shared/standalone-documents"
 
 export function DocumentsPage() {
-  const { integrationId, resourceId } = useParams()
+  const { integrationId, resourceId, documentType, documentId } = useParams()
+  return (
+    <DocumentLauncher
+      key={JSON.stringify([
+        integrationId,
+        resourceId,
+        documentType,
+        documentId,
+      ])}
+      integrationId={integrationId}
+      resourceId={resourceId}
+      documentType={documentType}
+      documentId={documentId}
+    />
+  )
+}
+
+function DocumentLauncher({
+  integrationId,
+  resourceId,
+  documentType,
+  documentId,
+}: {
+  integrationId?: string
+  resourceId?: string
+  documentType?: string
+  documentId?: string
+}) {
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
   const [url, setURL] = useState("")
   useEffect(() => {
     const controller = new AbortController()
-    setError("")
-    setURL("")
     void fetch("/api/client/documents/workspace", {
       credentials: "include",
       signal: controller.signal,
@@ -28,25 +53,50 @@ export function DocumentsPage() {
         const destination = standaloneDocumentURL(workspace, {
           integrationId,
           resourceId,
+          documentType,
+          documentId,
         })
         if (controller.signal.aborted) return
         setURL(destination)
-        // Native hosts keep the provider in their isolated document view. Browsers
-        // open a separate workspace so active MagicChat calls remain connected.
         const host = window as Window & {
           documentHost?: unknown
           ReactNativeWebView?: unknown
         }
-        if (host.documentHost || host.ReactNativeWebView)
+        // A native container owns the list view. Browser resource routes are
+        // opened by card links in their own tab; the module root stays embedded.
+        if (
+          resourceId ||
+          documentId ||
+          host.documentHost ||
+          host.ReactNativeWebView
+        )
           window.location.replace(destination)
-        else window.open(destination, "_blank", "noopener,noreferrer")
       })
       .catch((reason) => {
         if (!controller.signal.aborted)
           setError(reason instanceof Error ? reason.message : "打开文档失败")
       })
     return () => controller.abort()
-  }, [attempt, integrationId, resourceId])
+  }, [attempt, integrationId, resourceId, documentType, documentId])
+  const mixedContent =
+    window.location.protocol === "https:" && url.startsWith("http:")
+  if (url && !resourceId && !documentId && !error && !mixedContent)
+    return (
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <ClientDocumentTitle title="文档" disableMessageAlert />
+        <div className="flex justify-end border-b px-4 py-2 text-sm">
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            独立窗口打开
+          </a>
+        </div>
+        <iframe
+          title="文档工作台"
+          src={url}
+          className="min-h-0 w-full flex-1 border-0"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+        />
+      </main>
+    )
   return (
     <main className="flex h-svh min-w-0 flex-col items-center justify-center gap-3 bg-background p-5">
       <ClientDocumentTitle title="文档" disableMessageAlert />
@@ -56,6 +106,7 @@ export function DocumentsPage() {
           <Button
             onClick={() => {
               setError("")
+              setURL("")
               setAttempt((value) => value + 1)
             }}
           >
@@ -65,7 +116,11 @@ export function DocumentsPage() {
       ) : (
         <>
           <p role="status">
-            {url ? "文档由 MagicDoc 管理" : "正在打开 MagicDoc…"}
+            {url
+              ? mixedContent
+                ? "此文档服务需在新窗口打开"
+                : "文档由 MagicDoc 管理"
+              : "正在打开 MagicDoc…"}
           </p>
           {url && (
             <a href={url} target="_blank" rel="noopener noreferrer">

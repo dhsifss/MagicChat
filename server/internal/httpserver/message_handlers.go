@@ -166,6 +166,8 @@ type markdownMessageBody struct {
 }
 
 type cardMessageBody struct {
+	Format      string `json:"format,omitempty"`
+	Source      string `json:"source,omitempty"`
 	Description string `json:"description"`
 	Title       string `json:"title"`
 	Type        string `json:"type"`

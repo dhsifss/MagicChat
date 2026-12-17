@@ -1,6 +1,5 @@
-import { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions } from "@chaitin/magicmeet/rtc-subscriptions"
+import { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions } from "@/domain/rtc/rtc-subscriptions"
 import assert from "node:assert/strict"
-import { RTCAudioPlayback } from "@chaitin/magicmeet/rtc-audio-playback"
 import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
@@ -10,7 +9,7 @@ import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
-} from "@chaitin/magicmeet/rtc-media-recovery"
+} from "@/domain/rtc/rtc-media-recovery"
 
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve()
@@ -22,7 +21,7 @@ const deferred = () => {
   })
   return { promise, resolve }
 }
-async function harness(platform: "native" | "web", nativeSystem: any = null) {
+async function harness(platform: "native", nativeSystem: any = null) {
   const source = await readFile(
     new URL(`../src/features/rtc/rtc-media.${platform}.ts`, import.meta.url),
     "utf8",
@@ -95,13 +94,12 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
     document: { body: { append(element: any) { audioElements.push(element) } } },
     require: (name: string) => {
       if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
-      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+      if(name==="@/domain/rtc/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
 
-      if (name.endsWith("magicmeet/rtc-audio-playback")) return { RTCAudioPlayback }
-      if (name.endsWith("magicmeet/rtc-subscriptions"))
+      if (name.endsWith("rtc/rtc-subscriptions"))
         return { applyRTCAudioSubscriptions, applyRTCSubscriptions, rtcCameraPublishOptions, rtcMicrophonePublishOptions, RTCAudioSubscriptions }
       if (name === "@/domain/audio/audio-focus") return { audioFocus: focus }
-      if (name.endsWith("magicmeet/rtc-media-recovery"))
+      if (name.endsWith("rtc/rtc-media-recovery"))
         return { rtcMediaFailure, rtcSDKConnectOptions, rtcSDKReconnectPolicy }
       if (name === "expo-modules-core")
         return { requireOptionalNativeModule: () => nativeSystem }
@@ -153,7 +151,7 @@ async function harness(platform: "native" | "web", nativeSystem: any = null) {
   }
 }
 
-for (const platform of ["native", "web"] as const) {
+for (const platform of ["native"] as const) {
   test(platform + ": microphone uses the speech budget", async () => {
     const h = await harness(platform)
     await h.media.connect(h.result, () => {})
@@ -351,64 +349,7 @@ test("native: routing without an active call does not change system audio", asyn
   assert.deepEqual(h.events, [])
 })
 
-
-test("web: rejected autoplay exposes a gesture and room.startAudio restores playback", async () => {
-  const h = await harness("web")
-  try {
-    await h.media.connect(h.result, () => {})
-    let updates = 0
-    const unsubscribe = h.media.subscribe(() => updates++)
-    const element = { play: async () => { throw new Error("NotAllowedError") }, pause() {}, remove() {} }
-    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element, detach: () => [] })
-    await flush()
-    assert.equal(h.media.needsAudioGesture(), true)
-    assert.ok(updates > 0)
-    await h.media.resumeAudio()
-    assert.equal(h.rooms[0].audioStarts, 1)
-    assert.equal(h.media.needsAudioGesture(), false)
-    unsubscribe()
-  } finally { await h.media.disconnect() }
-})
-test("web: failed audio gesture stays available for another attempt", async () => {
-  const h = await harness("web")
-  try {
-    await h.media.connect(h.result, () => {})
-    h.rooms[0].emit("AudioPlaybackStatusChanged")
-    assert.equal(h.media.needsAudioGesture(), true)
-    h.audioPlans.push(async () => { throw new Error("still blocked") })
-    await assert.rejects(h.media.resumeAudio())
-    assert.equal(h.media.needsAudioGesture(), true)
-    await h.media.resumeAudio()
-    assert.equal(h.media.needsAudioGesture(), false)
-  } finally { await h.media.disconnect() }
-})
-test("web: stale autoplay rejection and gesture completion cannot affect a replacement Room", async () => {
-  const h = await harness("web")
-  try {
-    await h.media.connect(h.result, () => {})
-    let reject!: (error: Error) => void
-    const element = { play: () => new Promise((_resolve, fail) => { reject = fail }), pause() {}, remove() {} }
-    h.rooms[0].emit("TrackSubscribed", { kind: "audio", attach: () => element, detach: () => [] })
-    const gate = deferred()
-    h.audioPlans.push(() => gate.promise)
-    const resuming = h.media.resumeAudio()
-    await h.media.disconnect()
-    await h.media.connect(h.result, () => {})
-    assert.equal(h.media.needsAudioGesture(), false)
-    reject(new Error("old playback blocked"))
-    await flush()
-    assert.equal(h.media.needsAudioGesture(), false)
-    h.rooms[1].emit("AudioPlaybackStatusChanged")
-    assert.equal(h.media.needsAudioGesture(), true)
-    gate.resolve()
-    await resuming; await flush()
-    assert.equal(h.media.needsAudioGesture(), true)
-    await h.media.disconnect()
-    assert.equal(h.media.needsAudioGesture(), false)
-  } finally { await h.media.disconnect() }
-})
-
-for (const platform of ["native", "web"] as const) {
+for (const platform of ["native"] as const) {
   test(platform + ": SDK disconnect failure still releases audio focus and allows rejoin", async () => {
     const h = await harness(platform)
     await h.media.connect(h.result, () => {})
@@ -426,20 +367,7 @@ for (const platform of ["native", "web"] as const) {
   })
 }
 
-test("web: unsubscribing audio removes its element before leaving the meeting", async () => {
-  const h=await harness("web")
-  await h.media.connect(h.result,()=>{})
-  const element={remove(){removed++},pause(){},play:async()=>{}}
-  let removed=0
-  const track={kind:"audio",attach:()=>element,detach:()=>[]}
-  for(const handler of h.rooms[0].callbacks.get("TrackSubscribed")??[]) handler(track)
-  for(const handler of h.rooms[0].callbacks.get("TrackUnsubscribed")??[]) handler(track)
-  assert.equal(removed,1)
-  await h.media.disconnect()
-  assert.equal(removed,1)
-})
-
-for (const platform of ["native", "web"] as const) {
+for (const platform of ["native"] as const) {
   test(platform + ": speaker level updates do not rescan video or redraw unchanged speaker identities", async () => {
     const h=await harness(platform)
     await h.media.connect(h.result,()=>{})
@@ -460,7 +388,7 @@ for (const platform of ["native", "web"] as const) {
   })
 }
 
-for (const platform of ["native", "web"] as const) {
+for (const platform of ["native"] as const) {
   test(`${platform}: overloaded audio fills all seats without additional metadata`, async t => {
     t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 10000})
     const h = await harness(platform)

@@ -28,7 +28,7 @@ func NormalizeMagicMeetURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 2048 || u.Hostname() == "" || u.Path != "" || u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.ContainsAny(raw, "*#\\") {
-		return "", fmt.Errorf("meeting URL must be an HTTPS origin (HTTP loopback allowed)")
+		return "", fmt.Errorf("meeting URL must be an HTTP(S) origin")
 	}
 	u.Scheme = strings.ToLower(u.Scheme)
 	host := strings.ToLower(u.Hostname())
@@ -40,8 +40,8 @@ func NormalizeMagicMeetURL(raw string) (string, error) {
 			return "", fmt.Errorf("invalid meeting hostname: %w", err)
 		}
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1")) {
-		return "", fmt.Errorf("meeting URL must be an HTTPS origin (HTTP loopback allowed)")
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", fmt.Errorf("meeting URL must be an HTTP(S) origin")
 	}
 	port := u.Port()
 	if port != "" {

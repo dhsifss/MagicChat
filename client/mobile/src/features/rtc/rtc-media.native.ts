@@ -5,13 +5,13 @@ import {
   rtcCameraPublishOptions,
   rtcMicrophonePublishOptions,
   RTCAudioSubscriptions,
-} from "@chaitin/magicmeet/rtc-subscriptions";
+} from "@/domain/rtc/rtc-subscriptions";
 import {
   rtcMediaFailure,
   rtcSDKConnectOptions,
   rtcSDKReconnectPolicy,
   type RTCMediaEvent,
-} from "@chaitin/magicmeet/rtc-media-recovery";
+} from "@/domain/rtc/rtc-media-recovery";
 import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import {
@@ -23,7 +23,7 @@ import { mediaDevices } from "@livekit/react-native-webrtc";
 import * as Crypto from "expo-crypto";
 import { Room, RoomEvent } from "livekit-client";
 import { Platform } from "react-native";
-import type { RTCJoinResult, RTCMediaPort } from "@chaitin/magicmeet";
+import type { RTCJoinResult, RTCMediaPort } from "@/domain/rtc/rtc";
 
 if (!globalThis.crypto?.getRandomValues)
   Object.defineProperty(globalThis, "crypto", {

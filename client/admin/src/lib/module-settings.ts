@@ -2,7 +2,6 @@ import { adminFetch } from "@/lib/auth"
 
 export type ModuleSettings = {
   document_service_url: string
-  document_public_url: string
   meeting_public_url: string
 }
 
@@ -25,7 +24,6 @@ export async function requestModuleSettings(
   }
   if (
     typeof payload.data?.document_service_url !== "string" ||
-    typeof payload.data?.document_public_url !== "string" ||
     typeof payload.data?.meeting_public_url !== "string"
   ) {
     throw new Error("功能模块配置响应格式错误")

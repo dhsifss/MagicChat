@@ -9,6 +9,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("magicmeet", type=Path, nargs="?", help="optional development checkout to build")
 parser.add_argument("--meet-binary", type=Path, help="prebuilt independent meeting service; no source checkout required")
+parser.add_argument("--meet-static-dir", type=Path, help="built standalone meeting web directory; required for embedded mobile UI fixtures")
 parser.add_argument("--soak", help="duration per 100-person audio/video test, e.g. 60m")
 parser.add_argument("--recovery", action="store_true", help="restart the real meeting service and interrupt parent identity checks")
 parser.add_argument("--mobile-ready", type=Path, help="run the native app fixture; requires RTC_MOBILE_TEST_NONCE")
@@ -38,6 +39,11 @@ with tempfile.TemporaryDirectory(prefix="magicmeet-joint-") as directory:
         env["MAGICMEET_JOINT_SOAK"] = args.soak
     if args.recovery:
         env["MAGICMEET_JOINT_RECOVERY"] = "1"
+    web = args.meet_static_dir.resolve() if args.meet_static_dir else (meet / "web/dist" if meet else None)
+    if args.mobile_ready and (web is None or not (web / "index.html").is_file()):
+        parser.error("mobile UI fixtures require --meet-static-dir containing a built index.html")
+    if web is not None:
+        env["MAGICMEET_TEST_WEB"] = str(web)
     if args.mobile_ready:
         env["MAGICMEET_JOINT_MOBILE"] = str(args.mobile_ready.resolve())
     if args.components_ready:

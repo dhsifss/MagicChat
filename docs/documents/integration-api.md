@@ -77,7 +77,7 @@ sub 与 OIDC userinfo 一致。接口不返回邮箱、手机号、密码摘要�
 
 用户消息需要用户 Access Token 及 messages.notifications.send，可发送 text、markdown、card；content.type 必须与 message_type 相同，内容仍由普通应用消息处理器验证。发送者使用用户 Token 对应的账号及其姓名、头像，不展示服务代发标识。接收范围、群成员/发言限制、好友和拉黑策略仍在发送时核验。调用方 client_id 与操作者仅在服务端回执中记录。按目标返回 sent/failed、message_id 和 retryable，目标排序去重后绑定操作键；成功目标不重发。
 
-message_type=document 使用 messages.documents.send，携带 resource_id、title、format、targets 和 operation_key。标题和格式由来源服务提供；来源服务应在授权提交后发送通知。通知和卡片不生成文档授权。
+message_type=document 使用 messages.documents.send，携带 resource_id、title、format、可选 source、targets 和 operation_key。标题和格式由来源服务提供；来源服务应在授权提交后发送通知。通知和卡片不生成文档授权。
 
 后台事件使用 message_type=event、content 和 operation_key，需要服务 Token 及 notifications.events.send。content 使用 notifications-v1 信封，包含 event_id（UUID）、integration_id（当前 Client ID）、event、version、created_at、payload，可用 recipients 指定至多 100 个用户 UUID。任意获批客户端均可投递通用业务事件，接收方通过持久流向各副本在线客户端发布。
 
@@ -117,7 +117,20 @@ POST /integrations/v1/relationships/check 使用服务 Token 及 directory.relat
 - 每个目标仍由现有消息服务重查操作者、群发言、私聊/好友/拉黑及接收授权策略。单目标失败回滚自己的消息写入，其他目标继续；消息与结果回执一起提交。外层事务失败时不推送。
 - 来源服务先完成自己的授权，再提交通知；重试仍核验当前用户委托和待投递目标。已完成目标复用回执，不重新发送。
 
-标题由请求的 title 提供，必须是非空 UTF-8，最多 500 字符且不含控制字符。format 可取 document、markdown、spreadsheet、presentation、pdf、diagram，省略时默认为 document；无效标题或格式返回 400。卡片由本服务生成 /documents/external/{client_id}/{resource_id}，请求不能替换资源打开地址。三端通过当前文档模块配置打开指定资源，访问权限由来源服务检查，卡片转发不新增资源授权。
+标题由请求的 title 提供，必须是非空 UTF-8，最多 500 字符且不含控制字符。format 支持 rich、docx、xlsx、pptx、md、pdf，以及语义类型 document、markdown、spreadsheet、presentation、diagram；可带扩展名前的点，大小写统一为小写，省略时默认为 document。source 可省略，或取 native（新建在线资源）、upload（上传文件），其他值返回 400。相同文件后缀的在线资源和上传文件必须通过 source 区分：
+
+| 文件来源 | format | source | 卡片类型 |
+| --- | --- | --- | --- |
+| 新建文档 | rich | native | 在线文档 |
+| 新建表格 | xlsx | native | 在线表格 |
+| 新建幻灯片 | pptx | native | 在线幻灯片 |
+| 上传 Word | docx | upload | Word 文档 |
+| 上传 Excel | xlsx | upload | Excel 表格 |
+| 上传 PPT | pptx | upload | PowerPoint 演示文稿 |
+| Markdown | md | 可省略 | Markdown 文档 |
+| PDF | pdf | 可省略 | PDF 文档 |
+
+语义类型 document、spreadsheet、presentation 在没有 source 时分别展示在线文档、在线表格和在线幻灯片；docx、xlsx、pptx 在没有 source 时分别展示 Office 文件类型。服务将规范化后的 format 和 source 保存到卡片消息体，三端据此显示图标、类型和打开入口；转发和合并记录保留这些展示字段。它们不授予资源权限。无效标题、格式或来源返回 400。卡片由本服务生成 /documents/external/{client_id}/{resource_id}，请求不能替换资源打开地址。三端通过当前文档模块配置打开指定资源，访问权限由来源服务检查，卡片转发不新增资源授权。
 
 
 

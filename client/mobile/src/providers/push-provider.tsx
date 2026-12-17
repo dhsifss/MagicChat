@@ -6,13 +6,16 @@ import {
   useRouter,
   type Href,
 } from "expo-router"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { AppState, Platform } from "react-native"
 import {
   createPushPresenceReporter,
   PUSH_PRESENCE_HEARTBEAT_MS,
 } from "../../../shared/push-presence"
-import { reportPushPresence } from "@/notifications/push-private-server-api"
+import {
+  reportPushPresence,
+  resolvePrivatePushRoute,
+} from "@/notifications/push-private-server-api"
 
 import { ApiRequestError } from "@/data/api-client"
 import {
@@ -21,7 +24,6 @@ import {
   getLastJPushNotificationResponse,
 } from "@/notifications/jpush-registration"
 import { PushNotificationCoordinator } from "@/notifications/push-notification-coordinator"
-import { resolvePrivatePushRoute } from "@/notifications/push-private-server-api"
 import {
   consumePendingPushRoute,
   enqueuePendingPushRoute,
@@ -57,7 +59,9 @@ export function PushProvider({ children }: React.PropsWithChildren) {
     pathname !== "/init" &&
     isMessageBootstrapComplete
   const navigationReadyRef = useRef(navigationReady)
-  navigationReadyRef.current = navigationReady
+  useLayoutEffect(() => {
+    navigationReadyRef.current = navigationReady
+  }, [navigationReady])
   const [notificationCoordinator] = useState(
     () =>
       new PushNotificationCoordinator({
@@ -84,7 +88,9 @@ export function PushProvider({ children }: React.PropsWithChildren) {
   )
   const routeRetryCountRef = useRef(0)
   const presenceReadyRef = useRef(false)
-  presenceReadyRef.current = realtimeReady && isMessageBootstrapComplete
+  useLayoutEffect(() => {
+    presenceReadyRef.current = realtimeReady && isMessageBootstrapComplete
+  }, [realtimeReady, isMessageBootstrapComplete])
   const presenceReporterRef = useRef<ReturnType<
     typeof createPushPresenceReporter
   > | null>(null)

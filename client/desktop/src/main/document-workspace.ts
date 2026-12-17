@@ -10,7 +10,14 @@ import {
   type StandaloneDocuments,
 } from "../../../shared/standalone-documents"
 import { createHash, randomUUID } from "node:crypto"
-import { WebContentsView, dialog, nativeTheme, session, type BrowserWindow } from "electron"
+import {
+  WebContentsView,
+  dialog,
+  nativeTheme,
+  session,
+  BrowserWindow,
+  type WebContents,
+} from "electron"
 import { documentWorkspaceThemeScript, type DocumentTheme } from "../../../shared/document-theme"
 import { documentOfficeThemeScript } from "../../../shared/document-office-theme"
 import {
@@ -46,6 +53,14 @@ async function loadWorkspacePage(view: WebContentsView, url: string) {
 }
 
 export class DocumentWorkspace {
+  private resources = new Map<
+    string,
+    {
+      window: BrowserWindow
+      workspace: Pick<DocumentWorkspace, "syncTheme" | "canClose" | "closeAll">
+    }
+  >()
+  private generation = 0
   private themeRevision = 0
   private entry: {
     targetId: string
@@ -61,11 +76,14 @@ export class DocumentWorkspace {
     private readonly getMainWindow: () => BrowserWindow | null,
     private readonly preloadPath: string,
     private readonly getTheme: () => Promise<DocumentTheme> = async () => "system",
+    private readonly resourceWindow = false,
   ) {}
   async open(
     credentials: Credentials,
     input: DocumentWorkspaceTarget & { bounds: WorkspaceBounds },
   ) {
+    if (!this.resourceWindow && (input.resourceId || input.documentId))
+      return this.openResource(credentials, input)
     const url = documentWorkspaceEntry(credentials.serverUrl, input)
     const standalone = parseStandaloneDocuments(await credentials.workspace())
     const providerURL = standaloneDocumentURL(standalone, input)
@@ -133,12 +151,48 @@ export class DocumentWorkspace {
         webSecurity: true,
       },
     })
+    const popups = new Map<
+      number,
+      { contents: WebContents; identity: DocumentIdentityNavigation }
+    >()
     let bootstrapPending = true
     isolated.webRequest.onBeforeSendHeaders(async (details, done) => {
       try {
         const request = new URL(details.url)
         if (details.webContentsId !== view.webContents.id) {
-          done({ cancel: true })
+          const popup =
+            details.webContentsId === undefined ? undefined : popups.get(details.webContentsId)
+          if (!popup) {
+            done({ cancel: true })
+            return
+          }
+          const frame = popup.contents.mainFrame
+          const identityRequest =
+            details.frame === frame &&
+            ((details.resourceType === "mainFrame" &&
+              (isDocumentIdentityNavigation(details.url, standalone.identity_origin) ||
+                popup.identity.request(details.url, frame.url, details.method))) ||
+              isDocumentIdentityLoginAction(
+                details.url,
+                details.method,
+                frame.url,
+                standalone.identity_origin,
+              ))
+          // Provider popups share only this account's isolated browser session.
+          // They never inherit the native credential used to bootstrap the list.
+          if (
+            request.pathname.startsWith("/api/client/") &&
+            [serverOrigin, standalone.identity_origin].includes(request.origin) &&
+            !identityRequest
+          ) {
+            done({ cancel: true })
+            return
+          }
+          for (const key of Object.keys(details.requestHeaders))
+            if (key.toLowerCase() === "authorization") delete details.requestHeaders[key]
+          if (!identityRequest)
+            details.requestHeaders = documentProviderHeaders(details.requestHeaders)
+          done({ requestHeaders: details.requestHeaders })
           return
         }
         const frame = details.frame
@@ -250,18 +304,132 @@ export class DocumentWorkspace {
       identityNavigation.request(url, view.webContents.getURL()) ||
       isDocumentWorkspaceNavigation(url, credentials.serverUrl) ||
       isStandaloneDocumentNavigation(url, standalone)
+    const providerEditor = (url: string) => isStandaloneDocumentEditor(url, standalone.origins)
+    const openProviderEditor = (url: string) => {
+      if (providerEditor(url))
+        void view.webContents
+          .executeJavaScript("window.open(" + JSON.stringify(url) + ', "_blank", "noopener")', true)
+          .catch(() => undefined)
+    }
     view.webContents.on("will-navigate", (event, url) => {
-      if (!allow(url)) event.preventDefault()
+      if (!this.resourceWindow && providerEditor(url)) {
+        event.preventDefault()
+        openProviderEditor(url)
+      } else if (!allow(url)) event.preventDefault()
     })
     view.webContents.on("did-navigate", (_event, url) => identityNavigation.committed(url))
     view.webContents.on("will-redirect", (event, url) => {
-      if (!allow(url)) event.preventDefault()
+      if (!this.resourceWindow && providerEditor(url)) {
+        event.preventDefault()
+        openProviderEditor(url)
+      } else if (!allow(url)) event.preventDefault()
       else if (isDocumentWorkspaceNavigation(url, credentials.serverUrl))
         workspaceOrigin = new URL(url).origin
     })
     view.webContents.setWindowOpenHandler(({ url }) => {
+      // Creation opens about:blank before an async request, then navigates that
+      // WindowProxy to the new document. Keep it outside the embedded list.
+      const source = new URL(view.webContents.getURL())
+      if (
+        standalone.origins.includes(source.origin) &&
+        (url === "about:blank" || providerEditor(url))
+      ) {
+        return {
+          action: "allow",
+          overrideBrowserWindowOptions: {
+            width: 1200,
+            height: 850,
+            title: "文档",
+            webPreferences: {
+              session: isolated,
+              preload: this.preloadPath,
+              contextIsolation: true,
+              sandbox: true,
+              nodeIntegration: false,
+              webSecurity: true,
+            },
+          },
+        }
+      }
       if (allow(url)) void view.webContents.loadURL(url).catch(() => undefined)
       return { action: "deny" }
+    })
+    view.webContents.on("did-create-window", (popup) => {
+      const contents = popup.webContents
+      const contentsID = contents.id
+      const identity = new DocumentIdentityNavigation(standalone)
+      const key = "popup:" + contentsID
+      let dirty = false
+      popups.set(contentsID, { contents, identity })
+      const canClose = (message = "请确认文档已保存或同步，确定退出吗？") =>
+        contents.isDestroyed() ||
+        (!dirty && !providerEditor(contents.getURL())) ||
+        dialog.showMessageBoxSync(popup, {
+          type: "warning",
+          message,
+          buttons: ["继续编辑", "退出"],
+          defaultId: 0,
+          cancelId: 0,
+        }) === 1
+      let revision = 0
+      const syncTheme = async (theme?: DocumentTheme) => {
+        const current = ++revision
+        const preference = theme ?? (await this.getTheme())
+        if (
+          contents.isDestroyed() ||
+          current !== revision ||
+          !standalone.origins.includes(new URL(contents.getURL()).origin)
+        )
+          return
+        await contents.executeJavaScript(
+          "window.magicdocAppearance?.set(" + JSON.stringify(preference) + ")",
+        )
+      }
+      contents.on("did-stop-loading", () => {
+        void syncTheme().catch(() => undefined)
+      })
+      const managed = {
+        window: popup,
+        workspace: {
+          canClose,
+          syncTheme,
+          closeAll: () => {
+            if (!popup.isDestroyed()) popup.destroy()
+          },
+        },
+      }
+      this.resources.set(key, managed)
+      const navigation = (event: Electron.Event, url: string) => {
+        if (
+          !(
+            isStandaloneDocumentNavigation(url, standalone) ||
+            identity.request(url, contents.getURL())
+          )
+        )
+          event.preventDefault()
+      }
+      contents.on("will-navigate", navigation)
+      contents.on("will-redirect", navigation)
+      contents.on("did-navigate", (_event, url) => identity.committed(url))
+      contents.setWindowOpenHandler(() => ({ action: "deny" }))
+      contents.on("ipc-message", (event, channel, value) => {
+        if (
+          event.senderFrame === contents.mainFrame &&
+          channel === "document-workspace:dirty" &&
+          typeof value === "boolean"
+        )
+          dirty = value
+      })
+      contents.on("will-prevent-unload", (event) => {
+        if (canClose()) event.preventDefault()
+      })
+      popup.on("close", (event) => {
+        if (!canClose()) event.preventDefault()
+      })
+      popup.on("closed", () => {
+        this.resources.delete(key)
+        popups.delete(contentsID)
+      })
     })
     view.webContents.on("will-prevent-unload", (event) => {
       const choice = dialog.showMessageBoxSync(window, {
@@ -312,7 +480,69 @@ export class DocumentWorkspace {
     }
     return null
   }
+  private async openResource(
+    credentials: Credentials,
+    input: DocumentWorkspaceTarget & { bounds: WorkspaceBounds },
+  ) {
+    // Validate and fence the immutable account before exposing or reusing a view.
+    const generation = this.generation
+    documentWorkspacePath(input)
+    await credentials.token()
+    if (generation !== this.generation) throw new Error("账号已切换，请重新打开文档")
+    const key = JSON.stringify([
+      credentials.targetId,
+      credentials.serverUrl,
+      credentials.userId,
+      documentWorkspacePath(input),
+    ])
+    const existing = this.resources.get(key)
+    if (existing && !existing.window.isDestroyed()) {
+      existing.window.show()
+      existing.window.focus()
+      return null
+    }
+    const window = new BrowserWindow({
+      width: 1200,
+      height: 850,
+      title: "文档",
+      show: false,
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    })
+    const workspace = new DocumentWorkspace(() => window, this.preloadPath, this.getTheme, true)
+    const entry = { window, workspace }
+    this.resources.set(key, entry)
+    const layout = () => {
+      if (window.isDestroyed()) return
+      const { width, height } = window.getContentBounds()
+      workspace.layout(credentials.targetId, { x: 0, y: 0, width, height })
+    }
+    window.on("resize", layout)
+    window.on("close", (event) => {
+      if (!workspace.canClose()) event.preventDefault()
+    })
+    window.on("closed", () => {
+      if (this.resources.get(key) === entry) this.resources.delete(key)
+      workspace.closeAll()
+    })
+    try {
+      const { width, height } = window.getContentBounds()
+      await workspace.open(credentials, { ...input, bounds: { x: 0, y: 0, width, height } })
+      await credentials.token()
+      if (generation !== this.generation) throw new Error("账号已切换，请重新打开文档")
+      if (!window.isDestroyed()) {
+        layout()
+        window.show()
+      }
+    } catch (error) {
+      if (this.resources.get(key) === entry) this.resources.delete(key)
+      workspace.closeAll()
+      if (!window.isDestroyed()) window.destroy()
+      throw error
+    }
+    return null
+  }
   async syncTheme(theme?: DocumentTheme) {
+    await Promise.all([...this.resources.values()].map((entry) => entry.workspace.syncTheme(theme)))
     const entry = this.entry
     if (!entry || entry.view.webContents.isDestroyed()) return
     const revision = ++this.themeRevision
@@ -393,6 +623,8 @@ export class DocumentWorkspace {
     return null
   }
   canClose(message = "请确认文档已保存或同步，确定退出吗？") {
+    if ([...this.resources.values()].some((entry) => !entry.workspace.canClose(message)))
+      return false
     const window = this.getMainWindow()
     const entry = this.entry
     if (!entry || !window || window.isDestroyed() || entry.view.webContents.isDestroyed())
@@ -413,6 +645,13 @@ export class DocumentWorkspace {
     )
   }
   closeAll() {
+    this.generation++
+    const resources = [...this.resources.values()]
+    this.resources.clear()
+    for (const resource of resources) {
+      resource.workspace.closeAll()
+      if (!resource.window.isDestroyed()) resource.window.destroy()
+    }
     const entry = this.entry
     this.entry = null
     if (!entry) return

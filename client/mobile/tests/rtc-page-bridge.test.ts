@@ -1,0 +1,184 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { createMeetingPageBridge } from "../src/infrastructure/rtc/page-bridge.ts"
+import { allowedMeetingPageRequest } from "../src/infrastructure/rtc/page-request-policy.ts"
+
+const meeting = "11111111-1111-4111-8111-111111111111"
+const incoming = "22222222-2222-4222-8222-222222222222"
+function harness() {
+  const state: any = {
+    selected: { id: meeting, participants: [], allowed_actions: [] },
+    sessions: [],
+    mediaActive: true,
+    preferences: {},
+  }
+  const calls: any[] = []
+  const messages: any[] = []
+  let listener = () => {}
+  const controller: any = {
+    userId: "alice",
+    getSnapshot: () => state,
+    subscribe: (fn: () => void) => {
+      listener = fn
+      return () => {
+        listener = () => {}
+      }
+    },
+    isJoining: () => false,
+    serverNow: Date.now,
+    microphoneRequest: () => null,
+    accept: async (value: any) => calls.push(["accept", value.id]),
+    join: async (value: any) => calls.push(["join", value.id]),
+    loadPreferences: async () => calls.push(["preferences"]),
+    refresh: async () => calls.push(["refresh"]),
+    leave: async (value: boolean) => calls.push(["leave", value]),
+    toggleMicrophone: async () => calls.push(["toggle"]),
+  }
+  const bridge = createMeetingPageBridge({
+    channel: "channel-that-belongs-to-this-view",
+    origin: "https://meet.test",
+    controller,
+    request: async (...args: any[]) => {
+      calls.push(["request", ...args])
+      return { ok: true } as any
+    },
+    resumeAudio: async () => {
+      calls.push(["resumeAudio"])
+    },
+    send: (value) => messages.push(value),
+    copy: async (value) => {
+      calls.push(["copy", value])
+    },
+    speaker: async (value) => {
+      calls.push(["speaker", value])
+    },
+  })
+  let serial = 0
+  const raw = (name: string, args: any[] = [], patch = {}) =>
+    JSON.stringify({
+      v: 1,
+      channel: "channel-that-belongs-to-this-view",
+      id: String(++serial),
+      name,
+      args,
+      ...patch,
+    })
+  return {
+    state,
+    calls,
+    messages,
+    bridge,
+    raw,
+    update: () => listener(),
+    receive: (name: string, args: any[] = []) =>
+      bridge.receive(raw(name, args), "https://meet.test/embed/native"),
+  }
+}
+test("page commands use the native controller without credentials or a second media runtime", async () => {
+  const h = harness()
+  await h.receive("ready")
+  const published = h.messages.find((m) => m.kind === "state")
+  assert.equal(published.userId, "alice")
+  assert.equal(published.state.selected.id, meeting)
+  assert.equal(JSON.stringify(published).includes("token"), false)
+  await h.receive("toggleMicrophone")
+  await h.receive("leave", [true])
+  assert.deepEqual(h.calls, [["toggle"], ["leave", true]])
+  h.bridge.close()
+  h.update()
+  const count = h.messages.length
+  await h.receive("leave", [true])
+  assert.equal(h.messages.length, count)
+  assert.equal(h.calls.length, 2)
+})
+test("source, channel, protocol, command and duplicate IDs cannot bypass the bridge", async () => {
+  const h = harness()
+  const raw = h.raw("toggleMicrophone")
+  await h.bridge.receive(raw, "https://evil.test/embed/native")
+  await h.bridge.receive(raw, "https://meet.test/auth/callback")
+  await h.bridge.receive(
+    h.raw("toggleMicrophone", [], { channel: "other" }),
+    "https://meet.test/embed/native",
+  )
+  await h.bridge.receive(
+    h.raw("toggleMicrophone", [], { v: 2 }),
+    "https://meet.test/embed/native",
+  )
+  assert.equal(h.calls.length, 0)
+  await h.bridge.receive(raw, "https://meet.test/embed/native")
+  await h.bridge.receive(raw, "https://meet.test/embed/native")
+  assert.equal(h.calls.length, 1)
+  await h.receive("constructor")
+  assert.match(h.messages.at(-1).error, /不受支持/)
+})
+test("pending invitations are selected by the host and page supplied session objects are ignored", async () => {
+  const h = harness()
+  h.state.mediaActive = false
+  h.state.sessions = [
+    {
+      id: incoming,
+      status: "ringing",
+      allowed_actions: ["accept"],
+      invitations: [
+        {
+          status: "pending",
+          expires_at: new Date(Date.now() + 60000).toISOString(),
+        },
+      ],
+    },
+  ]
+  await h.receive("accept", [{ id: "unauthorized-meeting" }])
+  assert.deepEqual(h.calls, [["accept", incoming]])
+})
+test("page API requests are restricted to the active meeting and an explicit path/method list", async () => {
+  const h = harness()
+  for (const path of [
+    "https://evil.test/api/v1/preferences",
+    "/api/v1/native/session",
+    `/api/v1/meetings/${incoming}/share-link`,
+    "/api/v1/../native/session",
+  ])
+    await h.receive("request", [path, "POST", {}])
+  assert.equal(h.calls.length, 0)
+  await h.receive("request", [
+    `/api/v1/meetings/${meeting}/share-link`,
+    "POST",
+    { action: "enable" },
+    "intent",
+  ])
+  assert.deepEqual(h.calls[0], [
+    "request",
+    `/api/v1/meetings/${meeting}/share-link`,
+    "POST",
+    { action: "enable" },
+    "intent",
+  ])
+  assert.equal(
+    allowedMeetingPageRequest("/api/v1/preferences", "DELETE"),
+    false,
+  )
+  assert.equal(
+    allowedMeetingPageRequest("/api/v1/directory/users?query=alice", "GET"),
+    true,
+  )
+})
+
+test("audio recovery and preference changes reach the native runtime", async () => {
+  const h = harness()
+  await h.receive("resumeAudio")
+  await h.receive("request", [
+    "/api/v1/preferences",
+    "PATCH",
+    { device_ring_enabled: false },
+  ])
+  assert.deepEqual(
+    h.calls.map((call) => call[0]),
+    ["resumeAudio", "request", "preferences", "refresh"],
+  )
+})
+test("malformed page messages are ignored without rejecting the receiver", async () => {
+  const h = harness()
+  for (const raw of ["null", "true", "[]", "invalid"])
+    await h.bridge.receive(raw, "https://meet.test/embed/native")
+  assert.equal(h.calls.length, 0)
+})

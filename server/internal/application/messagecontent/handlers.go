@@ -1,6 +1,7 @@
 package messagecontent
 
 import (
+	"app/internal/documentformat"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,6 +145,9 @@ func (h textHandler) Validate(raw json.RawMessage) error {
 	if json.Unmarshal(raw, &body) != nil {
 		return errors.New(messageBodyMalformed)
 	}
+	if !body.RTC.Valid() {
+		return errors.New("会议引用格式错误")
+	}
 	return validateTextBody(h.Type(), body.Type, body.Content)
 }
 
@@ -153,7 +157,7 @@ func (h textHandler) Normalize(_ context.Context, raw json.RawMessage) (json.Raw
 	}
 	var body textBody
 	_ = json.Unmarshal(raw, &body)
-	return json.Marshal(textBody{Type: h.Type(), Content: strings.TrimSpace(body.Content)})
+	return json.Marshal(textBody{Type: h.Type(), Content: strings.TrimSpace(body.Content), RTC: body.RTC})
 }
 
 func (textHandler) Summary(raw json.RawMessage) (string, error) {
@@ -333,6 +337,11 @@ func (h cardHandler) Validate(raw json.RawMessage) error {
 	if len([]rune(strings.TrimSpace(body.Description))) > maxCardDescription {
 		return errors.New("卡片说明不能超过 2000 个字符")
 	}
+	if body.Format != "" || body.Source != "" {
+		if _, valid := documentformat.Label(body.Format, body.Source); !valid {
+			return errors.New("文档格式或来源无效")
+		}
+	}
 	_, err := normalizeCardURL(body.URL)
 	return err
 }
@@ -348,7 +357,7 @@ func (h cardHandler) Normalize(_ context.Context, raw json.RawMessage) (json.Raw
 		return nil, err
 	}
 	return json.Marshal(cardBody{
-		Description: strings.TrimSpace(body.Description), Title: strings.TrimSpace(body.Title), Type: h.Type(), URL: normalizedURL,
+		Description: strings.TrimSpace(body.Description), Title: strings.TrimSpace(body.Title), Type: h.Type(), URL: normalizedURL, Format: documentformat.Normalize(body.Format), Source: body.Source,
 	})
 }
 

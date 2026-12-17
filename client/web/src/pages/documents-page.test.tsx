@@ -9,7 +9,53 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
 })
-it("opens the provider workspace without reading projects or creating documents", async () => {
+it.each([
+  ["https:", "http://10.10.4.141:18084", false],
+  ["http:", "http://10.10.4.141:18084", true],
+  ["https:", "https://docs.example", true],
+])(
+  "handles a %s host and %s document service",
+  async (protocol, origin, embedded) => {
+    vi.stubGlobal("window", { location: { protocol } })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              url: `${origin}/studio/`,
+              origins: [origin],
+              identity_origin: "https://chat.example",
+            },
+          })
+        )
+      )
+    )
+    render(
+      <MemoryRouter>
+        <DocumentsPage />
+      </MemoryRouter>
+    )
+    if (embedded) {
+      expect(await screen.findByTitle("文档工作台")).toHaveAttribute(
+        "src",
+        `${origin}/studio/`
+      )
+    } else {
+      const link = await screen.findByRole("link", { name: "打开文档工作台" })
+      expect(link).toHaveAttribute("href", `${origin}/studio/`)
+      expect(link).toHaveAttribute("target", "_blank")
+      expect(link).toHaveAttribute("rel", "noopener noreferrer")
+      expect(screen.queryByTitle("文档工作台")).toBeNull()
+      expect(screen.getByRole("link", { name: "返回聊天" })).toHaveAttribute(
+        "href",
+        "/chat"
+      )
+    }
+  }
+)
+it("embeds the module list without replacing the current tab or opening another window", async () => {
   const fetcher = vi.fn().mockResolvedValue(
     new Response(
       JSON.stringify({
@@ -28,8 +74,18 @@ it("opens the provider workspace without reading projects or creating documents"
       <DocumentsPage />
     </MemoryRouter>
   )
-  const link = await screen.findByRole("link", { name: "打开文档工作台" })
-  expect(link).toHaveAttribute("href", "https://docs.example/studio/")
+  const frame = await screen.findByTitle("文档工作台")
+  const fallback = screen.getByRole("link", { name: "独立窗口打开" })
+  expect(fallback).toHaveAttribute("href", "https://docs.example/studio/")
+  expect(fallback).toHaveAttribute("target", "_blank")
+  expect(fallback).toHaveAttribute("rel", "noopener noreferrer")
+  expect(frame).toHaveAttribute("src", "https://docs.example/studio/")
+  expect(frame).toHaveAttribute(
+    "sandbox",
+    expect.stringContaining("allow-popups-to-escape-sandbox")
+  )
+  expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation")
+  expect(screen.queryByRole("link", { name: "打开文档工作台" })).toBeNull()
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(fetcher).toHaveBeenCalledWith(
     "/api/client/documents/workspace",
@@ -97,11 +153,7 @@ it.each(["magicdoc", "disabled"])(
       expect(
         await screen.findByRole("link", { name: "打开文档工作台" })
       ).toHaveAttribute("href", "https://docs.example/studio/docs/d1")
-      expect(open).toHaveBeenCalledWith(
-        "https://docs.example/studio/docs/d1",
-        "_blank",
-        "noopener,noreferrer"
-      )
+      expect(open).not.toHaveBeenCalled()
     } else {
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "未配置或已停用"

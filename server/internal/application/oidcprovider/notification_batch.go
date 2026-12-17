@@ -1,6 +1,7 @@
 package oidcprovider
 
 import (
+	"app/internal/documentformat"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ type NotificationTarget struct {
 type notificationBatchRequest struct {
 	Title         string               `json:"title,omitempty"`
 	Format        string               `json:"format,omitempty"`
+	Source        string               `json:"source,omitempty"`
 	MessageType   string               `json:"message_type,omitempty"`
 	Content       json.RawMessage      `json:"content,omitempty"`
 	IntegrationID string               `json:"integration_id"`
@@ -84,7 +86,8 @@ func (s *Service) messageNotifications(w http.ResponseWriter, r *http.Request, d
 		if input.Format == "" {
 			input.Format = "document"
 		}
-		if !validDocumentNotification(input.Title, input.Format) || len(input.Content) > 0 {
+		input.Format = documentformat.Normalize(input.Format)
+		if !validDocumentNotification(input.Title, input.Format, input.Source) || len(input.Content) > 0 {
 			fail(w, 400, "invalid_document_content")
 			return nil
 		}
@@ -196,7 +199,12 @@ func (s *Service) messageNotifications(w http.ResponseWriter, r *http.Request, d
 						continue
 					}
 				}
-				card, _ := json.Marshal(map[string]string{"type": "card", "title": input.Title, "description": documentFormatLabels[input.Format], "url": "/documents/external/" + url.PathEscape(reg.ID) + "/" + input.ResourceID})
+				label, _ := documentformat.Label(input.Format, input.Source)
+				fields := map[string]string{"type": "card", "title": input.Title, "description": label, "format": input.Format, "url": "/documents/external/" + url.PathEscape(reg.ID) + "/" + input.ResourceID}
+				if input.Source != "" {
+					fields["source"] = input.Source
+				}
+				card, _ := json.Marshal(fields)
 				command := NotificationCommand{ClientID: reg.ID, ActorID: actor, IdempotencyKey: "oidc:" + auth.HashSessionToken(key+"\x00"+target.Type+"\x00"+target.ID), Body: card, MessageType: input.MessageType}
 				if scope == "messages.notifications.send" {
 					command.Body = input.Content
@@ -320,9 +328,7 @@ func notificationSendFailure(err error) (code string, retryable bool, retryAfter
 	}
 }
 
-func validDocumentNotification(title, format string) bool {
-	_, known := documentFormatLabels[format]
+func validDocumentNotification(title, format, source string) bool {
+	_, known := documentformat.Label(format, source)
 	return known && strings.TrimSpace(title) != "" && utf8.ValidString(title) && utf8.RuneCountInString(title) <= 500 && strings.IndexFunc(title, unicode.IsControl) < 0
 }
-
-var documentFormatLabels = map[string]string{"document": "Word 文档", "markdown": "Markdown 文档", "spreadsheet": "Excel 表格", "presentation": "PowerPoint 演示文稿", "pdf": "PDF 文档", "diagram": "图表文档"}

@@ -1,6 +1,7 @@
 import type {} from "../../../desktop/src/renderer/global"
 import "../../src/index.css"
-// Test entry only: real provider, media adapter and authenticated HTTP API.
+// Test entry only: host launcher and authenticated HTTP API.
+// The meeting site owns its page, controller and browser media.
 // Serve with Vite against TestRTCBrowserFixture; never imported by the app.
 import { createRoot } from "react-dom/client"
 import {
@@ -8,12 +9,10 @@ import {
   RTCProvider,
   RTCSettingsButton,
 } from "../../src/features/rtc/rtc-provider"
-import type { RTCTransport } from "@chaitin/magicmeet"
-import { observeRTCMedia } from "./rtc-media-observer"
+import type { MeetingLaunchRequest } from "../../../shared/meeting-page"
 
 const device = crypto.randomUUID()
 const params = new URLSearchParams(location.search)
-if (params.get("observeAudio") === "true") observeRTCMedia()
 const CallProvider =
   params.get("client") === "desktop"
     ? (await import("../../../desktop/src/renderer/features/rtc/rtc-provider"))
@@ -32,7 +31,7 @@ const CallSettingsButton =
 const data = await fetch(
   `/__rtc-test/bootstrap?user=${params.get("user") ?? "alice"}`
 ).then((r) => r.json())
-const request: RTCTransport = async <T,>(
+const request: MeetingLaunchRequest = async <T,>(
   path: string,
   method = "GET",
   body?: Record<string, unknown>,
@@ -66,13 +65,9 @@ const request: RTCTransport = async <T,>(
   }
   return payload.data as T
 }
-// Accelerate snapshot wakeup for this isolated harness. Production RTC event
-// delivery is covered by server tests and is not replaced by this fixture.
-setInterval(() => window.dispatchEvent(new Event("magicchat-rtc-sync")), 1000)
 createRoot(document.getElementById("root")!).render(
   <CallProvider
     request={request}
-    userId={data.userId}
     targetId="rtc-test-account"
   >
     <h1>{data.name}</h1>

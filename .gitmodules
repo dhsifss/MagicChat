@@ -1,3 +1,0 @@
-[submodule "vendor/magicmeet"]
-	path = vendor/magicmeet
-	url = https://github.com/chaitin/MagicMeet.git

@@ -1,19 +1,6 @@
-packages:
-  - "."
-  - "../../vendor/magicmeet/packages/client"
-
 allowBuilds:
   esbuild: true
   msw: false
 
 minimumReleaseAgeExclude:
   - y-codemirror.next@0.3.6
-
-syncInjectedDepsAfterScripts:
-  - build
-
-injectWorkspacePackages: true
-
-# Each host has an independent dependency graph; never relink the SDK to its
-# shared source directory when peer versions happen to match.
-dedupeInjectedDeps: false

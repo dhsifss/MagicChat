@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { parsePushNotificationData } from "../src/notifications/push-types.ts"
 import { normalizeJPushNotificationResponse } from "../src/notifications/jpush-notification-response.ts"
-import { normalizeRTCPreferences } from "@chaitin/magicmeet/rtc-preferences"
+import { normalizeRTCPreferences } from "@/domain/rtc/rtc-preferences"
 
 test("RTC incoming and cancelled notifications retain opaque authenticated routes",()=>{
  for(const event of ["rtc.invitation.created","rtc.invitation.cancelled"]){

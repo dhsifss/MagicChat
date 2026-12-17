@@ -1,4 +1,4 @@
-import { RTCRecordButton } from "@/features/rtc/rtc-provider"
+import { MeetingMessageCard } from "@/features/rtc/meeting-message-card"
 // Tabler exposes per-icon runtime entry points without per-icon declarations.
 // eslint-disable-next-line import/no-unresolved
 import IconAlertCircleFilled from "@tabler/icons-react-native/IconAlertCircleFilled"
@@ -103,11 +103,10 @@ export const MessageBubble = memo(function MessageBubble({
   if (message.role === "system") {
     return (
       <View style={{ alignItems: "center", paddingHorizontal: 24 }}>
-        <View style={{ maxWidth: "85%", position: "relative" }}>
-          <Text style={{ color: colors.textPlaceholder, fontSize: 13, lineHeight: 20, textAlign: "center" }}>
+        <View style={{ maxWidth: "85%", position: "relative", ...(message.body.type === "text" && message.body.rtc ? {width:280,padding:12,borderRadius:10,backgroundColor:colors.background2} : {}) }}>
+          {message.body.type === "text" && message.body.rtc ? <MeetingMessageCard reference={message.body.rtc} content={message.body.content} /> : <Text style={{ color: colors.textPlaceholder, fontSize: 13, lineHeight: 20, textAlign: "center" }}>
             {formatClientMessageBodySummary(message.body, resolveMentionLabel)}
-          </Text>
-          {message.body.type === "text" && message.body.rtc && <RTCRecordButton sessionId={message.body.rtc.session_id} />}
+          </Text>}
           {highlighted ? <MessageHighlightOutline key={highlightRequestKey} /> : null}
         </View>
       </View>
@@ -142,7 +141,8 @@ export const MessageBubble = memo(function MessageBubble({
     message.body.type === "forward_bundle" ||
     message.body.type === "link" ||
     message.body.type === "card" ||
-    message.body.type === "choice"
+    message.body.type === "choice" ||
+    (message.body.type === "text" && !!message.body.rtc)
   const structuredBubbleWidth =
     message.body.type === "chart"
       ? "82%"

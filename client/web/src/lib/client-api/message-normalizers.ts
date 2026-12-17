@@ -1,4 +1,5 @@
-import { normalizeRTCReference } from "@chaitin/magicmeet/rtc-record"
+import { normalizeDocumentCardMetadata } from "../../../../shared/resource-card"
+import { normalizeMeetingReference as normalizeRTCReference } from "../../../../shared/meeting-reference"
 import { ClientDataRequestError, normalizeVisibility } from "./core"
 import { normalizeChartMessageBody } from "./chart-message-normalizer"
 import type {
@@ -368,6 +369,7 @@ function normalizeMessageBody(
     typeof body.url === "string"
   ) {
     return {
+      ...normalizeDocumentCardMetadata(body),
       description: body.description,
       title: body.title,
       type: "card",

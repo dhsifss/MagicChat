@@ -115,7 +115,7 @@ try {
   await until(async () => (await api("/status")).events.some(e => e.event === "boot" && e.restored), "cold login restoration")
   await until(async () => (await api("/status")).events.some(e => e.event === "audio" && e.packets >= 20), "real native SDK audio RTP received", 45000)
   const connectedUI = ui()
-  assert.ok(connectedUI.includes("通话中"), "production call modal is connected")
+  assert.ok(connectedUI.includes("已连接"), "production call modal is connected")
   assert.ok(connectedUI.includes("开启麦克风"), "microphone stays off until explicit UI action")
   assert.equal((await api("/status")).receivedPackets, 0, "the callee publishes no microphone before explicit consent")
   await until(() => command("probe").includes("ongoing=true"), "production foreground call service")
@@ -123,9 +123,7 @@ try {
   await until(async () => (await api("/status")).receivedPackets >= 20, "native microphone RTP reaches real caller", 20000)
   const status = await api("/status")
   const inbound = Math.max(...status.events.filter(event => event.event === "audio").map(event => event.packets))
-  tapLabel(ui(), "挂断")
-  await until(() => ui().includes("确认"), "production hangup confirmation")
-  tapLabel(ui(), "确认")
+  tapLabel(ui(), "离开会议")
   await until(async () => {
     const state = await api("/status")
     return state.activeLeases === 0 && state.unconfirmedRooms === 0

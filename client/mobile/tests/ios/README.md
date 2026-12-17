@@ -5,7 +5,7 @@ Xcode, CocoaPods and Maestro. All server fixture routes exist only in Go tests.
 
 1. From this repository root, configure isolated `POSTGRES_TEST_DSN`, `LIVEKIT_TEST_URL`,
    `LIVEKIT_TEST_API_KEY`, `LIVEKIT_TEST_API_SECRET` and a UUID
-   `RTC_MOBILE_TEST_NONCE`. Run `python3 scripts/test-meet-joint.py --meet-binary /private/magicmeet
+   `RTC_MOBILE_TEST_NONCE`. Run `python3 scripts/test-meet-joint.py --meet-binary /private/magicmeet --meet-static-dir /private/meeting-web
    --mobile-ready /tmp/rtc-ios-ready.json`. Use the verified custom SFU and route
    its signed webhook to `MAGICMEET_TEST_WEBHOOK_LISTEN`.
 2. From `client/mobile`, run `pnpm exec expo prebuild --platform ios` if the native
@@ -19,7 +19,7 @@ Xcode, CocoaPods and Maestro. All server fixture routes exist only in Go tests.
    `/tmp/rtc-ios-ready.json`, and optionally `MAESTRO_BIN`. Run
    `pnpm test:rtc:ios:app`. Keep the same nonce in this process.
 
-The runner uses production routes, controller, native SDK and CXProvider bridge.
+The runner uses production routes, embedded meeting page, headless native runtime and CXProvider bridge.
 It verifies persisted account restoration after process termination, incoming
 answer, received audio RTP, no microphone publication before consent, microphone
 RTP at the caller, hangup and business/SFU cleanup. Screenshots and UI execution

@@ -107,6 +107,14 @@ function harness() {
               })
             }
           },
+          useLayoutEffect: (fn: () => (() => void) | void, deps: unknown[]) => {
+            const s = hook()
+            if (!s.deps || deps.some((value, i) => value !== s.deps![i])) {
+              s.cleanup?.()
+              s.deps = deps
+              effects.push(() => { s.cleanup = fn() || undefined })
+            }
+          },
         }
       if (name === "expo-router")
         return {

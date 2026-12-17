@@ -65,6 +65,7 @@ function fixture() {
     window,
     exports: {},
     documentWorkspace: { canClose: () => allowed, closeAll: cleanup },
+    meetingWindow: { canQuit: () => true, closeAll() {} },
     disposeRTCSystemLifecycle: cleanup,
     clearUnreadAttention: cleanup,
     shortcuts: { close: cleanup },

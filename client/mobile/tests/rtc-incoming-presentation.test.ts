@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
-import { incomingRTCInvitations, type RTCSession } from "@chaitin/magicmeet"
+import { incomingRTCInvitations, type RTCSession } from "@/domain/rtc/rtc"
 
 const source = ts.transpileModule(
   (await readFile(
@@ -162,6 +162,7 @@ for (const scenario of [
       },
       subscribe: () => () => {},
       getSnapshot: () => state,
+      isJoining: () => scenario.includes("joining"),
       microphoneRequest: () => null,
       accept: async (s: RTCSession) => {
         accepted.push(s)
@@ -185,17 +186,19 @@ for (const scenario of [
       },
     }
     const exports: any = {}
+    let dismissedInvitation: unknown = null
     runInNewContext(source, {
       exports,
       require: (name: string) => {
         if (name === "expo-clipboard") return { setStringAsync: async () => {} }
-        if (name === "@chaitin/magicmeet/participant")
+        if (name === "@/domain/rtc/participant")
           return {
             participantID: (v: any) => v.principal_id ?? v.user_id,
             participantMatches: (v: any, id: string) =>
               v.principal_id === id || v.user_id === id,
           }
 
+        if (name === "./meeting-page") return { MeetingPage: "MeetingPage" }
         if (name === "react/jsx-runtime")
           return {
             jsx: (type: unknown, props: unknown) => ({ type, props }),
@@ -205,17 +208,22 @@ for (const scenario of [
           return {
             createContext: () => ({}),
             useContext: () => ({
+              origin: "https://meet.test",
+              request: async () => ({}),
+              settings: false,
+              setSettings() {},
               controller,
               media,
               moduleEnabled: !scenario.startsWith("disabled-"),
+              scope: "account-a",
             }),
             useSyncExternalStore: (_subscribe: unknown, get: () => unknown) =>
               get(),
-            useState: (initial: unknown) => [initial, () => {}],
+            useState: () => [dismissedInvitation, (value: unknown) => { dismissedInvitation = value }],
             useCallback: (fn: unknown) => fn,
             useEffect() {},
           }
-        if (name.endsWith("magicmeet")) return { incomingRTCInvitations }
+        if (name.endsWith("/rtc")) return { incomingRTCInvitations }
         if (name === "react-native")
           return {
             Modal: "Modal",
@@ -231,106 +239,75 @@ for (const scenario of [
     })
     const tree = exports.CallHost()
     if (scenario === "disabled-incoming") {
-      assert.equal(tree, null, "disabled modules hide incoming controls")
+      assert.equal(tree, null)
       return
     }
-    const buttons: any[] = []
+    const nodes: any[] = []
     function visit(node: any) {
       if (!node || typeof node !== "object") return
       if (Array.isArray(node)) {
         node.forEach(visit)
         return
       }
-      if (node.type === "Button") buttons.push(node)
+      nodes.push(node)
       visit(node.props?.children)
     }
     visit(tree)
-    const accept = buttons.find((b) => b.props.children === "接听")
-    const reject = buttons.find((b) => b.props.children === "拒绝")
-    const audio = buttons.find((b) => b.props.children === "点击播放通话声音")
-    if (passive) {
-      assert.equal(tree.type, "Modal")
-      const close = buttons.find((b) => b.props.children === "关闭")
-      assert.ok(
-        close,
-        "observing or departed meetings must have an explicit close action on iOS",
-      )
-      close.props.onPress()
-      assert.equal(closes, 1)
-      assert.equal(leaves, 0)
-      assert.equal(exports.CallHost(), null)
+    const page = nodes.find((node) => node.type === "MeetingPage")
+    if (scenario === "minimized-blocked") {
+      assert.equal(page, undefined)
+      assert.ok(nodes.some((node) => node.props?.children === "返回通话"))
       return
     }
-    if (ongoing) {
-      const minimize = buttons.find((b) => b.props.children === "最小化")
-      assert.ok(
-        minimize,
-        "joining and recovering calls must allow leaving the full-screen modal",
-      )
-      minimize.props.onPress()
-      assert.notEqual(exports.CallHost().type, "Modal")
-      assert.equal(leaves, 0)
-      assert.equal(closes, 0)
-      return
-    }
-    if (scenario.includes("blocked")) {
-      assert.ok(
-        audio,
-        "blocked audio must provide a gesture even when minimized",
-      )
-      audio.props.onPress()
-      await Promise.resolve()
-      await Promise.resolve()
-      if (scenario === "retry-blocked") {
-        assert.equal(audioBlocked, true)
-        assert.equal(alerts.length, 1)
-        audio.props.onPress()
-        await Promise.resolve()
-      }
-      assert.equal(audioBlocked, false)
-      buttons.length = 0
-      visit(exports.CallHost())
-      assert.equal(
-        buttons.some((b) => b.props.children === "点击播放通话声音"),
-        false,
-      )
-    } else assert.equal(audio, undefined)
-
-    if (
+    assert.ok(page, "the meeting service supplies every meeting control")
+    assert.equal(page.props.controller, controller)
+    assert.equal(page.props.media, media)
+    assert.equal(page.props.origin, "https://meet.test")
+    const owns =
+      ongoing ||
       [
         "active",
-        "disabled-active",
         "joining",
         "recovering",
         "blocked",
-        "minimized-blocked",
         "retry-blocked",
-        "joining-meeting",
-        "recovering-meeting",
+        "disabled-active",
       ].includes(scenario)
-    ) {
-      assert.equal(accept, undefined)
-      assert.equal(reject, undefined)
-      if (scenario === "disabled-active") {
-        const leave = buttons.find((b) => b.props.children === "离开通话")
-        assert.ok(
-          leave,
-          "disabling the module retains the active call's leave action",
-        )
-        await leave.props.onPress()
-        assert.equal(leaves, 1)
+    assert.equal(page.props.session, owns || passive ? selected : incoming)
+    assert.equal(
+      nodes.some((node) =>
+        ["接听", "拒绝", "开启麦克风"].includes(node.props?.children),
+      ),
+      false,
+      "host must not duplicate service controls",
+    )
+    assert.equal(accepted.length, 0)
+    assert.equal(rejected.length, 0)
+    tree.props.onRequestClose()
+    if (owns || !passive) assert.equal(state.minimized, true)
+    else assert.equal(closes, 1)
+    assert.equal(leaves, 0, "hiding a page never disconnects native media")
+    if (!owns && !passive) {
+      const find = (node: any, type: string): any => {
+        if (!node || typeof node !== "object") return undefined
+        if (node.type === type) return node
+        const children = [node.props?.children].flat()
+        return children.map((child) => find(child, type)).find(Boolean)
       }
-    } else {
-      assert.equal(tree.type, "Modal")
-      assert.ok(accept)
-      assert.ok(reject)
-      await accept.props.onPress()
-      await reject.props.onPress()
-      assert.deepEqual(accepted, [incoming])
-      assert.deepEqual(rejected, [incoming])
-      assert.equal(
-        buttons.some((b) => b.props.children === "返回通话"),
-        false,
-      )
+      assert.equal(find(exports.CallHost(), "MeetingPage"), undefined, "the same invitation can stay minimized")
+      incoming.version++
+      assert.equal(find(exports.CallHost(), "MeetingPage"), undefined, "snapshot updates must not reopen a dismissed invitation")
+      incoming.invitations.push({ ...incoming.invitations[0]!, id: "other-user-invitation", user_id: "someone-else" })
+      assert.equal(find(exports.CallHost(), "MeetingPage"), undefined, "another participant's invitation must not reset dismissal")
+      incoming.invitations[0]!.id = "replacement-invitation"
+      assert.equal(find(exports.CallHost(), "MeetingPage").props.session, incoming, "a new invitation on the same meeting must reopen controls")
+      exports.CallHost().props.onRequestClose()
+      assert.equal(find(exports.CallHost(), "MeetingPage"), undefined)
+      state.sessions = []
+      exports.CallHost()
+      const later = snapshot({ ...incoming, id: "later-call", invitations: [{ ...incoming.invitations[0]!, id: "later-invitation" }] })
+      state.sessions = [later]
+      assert.equal(find(exports.CallHost(), "MeetingPage").props.session, later, "a later call must reopen controls after the previous call disappears")
+      assert.equal(leaves, 0)
     }
   })

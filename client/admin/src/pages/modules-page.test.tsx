@@ -19,7 +19,6 @@ afterEach(() => {
 it("configures meetings without changing the document module", async () => {
   const initial = {
     document_service_url: "https://docs.test",
-    document_public_url: "",
     meeting_public_url: "",
   }
   request
@@ -28,12 +27,12 @@ it("configures meetings without changing the document module", async () => {
   render(<ModulesPage />)
   const input = await screen.findByLabelText("会议服务地址")
   await waitFor(() => expect((input as HTMLInputElement).disabled).toBe(false))
-  fireEvent.change(input, { target: { value: "https://meet.test" } })
+  fireEvent.change(input, { target: { value: "http://10.10.4.141:8090" } })
   fireEvent.click(screen.getByRole("button", { name: "保存" }))
   await waitFor(() =>
     expect(request).toHaveBeenLastCalledWith({
       ...initial,
-      meeting_public_url: "https://meet.test",
+      meeting_public_url: "http://10.10.4.141:8090",
     })
   )
   await waitFor(() =>
@@ -46,7 +45,6 @@ it("configures meetings without changing the document module", async () => {
 it("saves HTTP addresses and explicitly clears the module", async () => {
   const initial = {
     document_service_url: "",
-    document_public_url: "",
     meeting_public_url: "",
   }
   request

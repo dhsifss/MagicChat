@@ -11,11 +11,10 @@ MagicDoc 源码位于 [chaitin/MagicDoc](https://github.com/chaitin/MagicDoc)。
 | 字段 | 配置 |
 | --- | --- |
 | 文档服务地址 | MagicDoc 的 HTTP/HTTPS origin，包含协议、主机及可选端口，不带路径、查询或片段 |
-| 客户端访问地址 | 可选；客户端通过另一地址访问时填写，留空使用文档服务地址 |
 
 保存后立即生效，无需重启。客户端约每 30 秒更新模块状态；Web 和桌面切回窗口时也会更新。清空文档服务地址会关闭入口，保留数据库及既有文档数据。重新打开桌面工作台时会读取最新提供方配置；更换服务前保留保存确认。
 
-当前工作台入口为客户端可访问 origin 下的 `/studio/`，文档卡片定位为 `/studio/docs/{resource_id}`。服务地址与客户端地址都必须指向同一套 MagicDoc 资源和身份配置。
+当前工作台入口为客户端可访问 origin 下的 `/studio/`，文档卡片定位为 `/studio/docs/{resource_id}`。只配置一个文档访问地址；使用网关时填写网关地址，服务端与客户端均使用此地址。
 
 ### 环境配置与网关
 
@@ -24,14 +23,13 @@ MagicDoc 源码位于 [chaitin/MagicDoc](https://github.com/chaitin/MagicDoc)。
 ```dotenv
 MAGICDOC_ENABLED=true
 MAGICDOC_URL=http://10.10.4.141:18084
-MAGICDOC_PUBLIC_URL=http://10.10.4.141:18084
 ```
 
-环境配置加载器仍要求：设置 `MAGICDOC_URL` 时，同时提供 `MAGICDOC_PUBLIC_URL`。这一启动校验与后台“客户端访问地址可留空”是两个配置入口的不同约束；后台留空会使用服务地址。
+`MAGICDOC_URL` 是唯一的文档服务地址，无需再配置单独的客户端地址。
 
 `MAGICDOC_HOSTNAME` 是仓库 Caddy 文档代理站点的部署变量，不是功能模块或 OIDC 的客户端标识。仓库现有文档代理会移除上游 Cookie、Authorization 和来源 IP 头，用于旧匿名兼容接口，不能直接作为需要 MagicDoc 登录 Cookie 的工作台网关。认证部署应使用能保留 MagicDoc 自身会话的网关，并验证登录回调、Cookie 及 WebSocket；不要把 MagicChat 凭据转给文档服务。
 
-浏览器和原生客户端从顶层进入工作台，支持局域网 HTTP 地址；HTTPS MagicChat 的 iframe 或跨源 fetch 仍受浏览器混合内容限制。MagicChat 的 OIDC issuer 必须是 HTTPS origin，文档服务地址和登录回调不必与 issuer 同源。
+浏览器客户端通常嵌入工作台列表，具体文档在新窗口打开；HTTPS 页面访问 HTTP 文档服务时，列表也提供新窗口入口。原生客户端通过独立页面进入工作台，支持局域网 HTTP 地址。MagicChat 的 OIDC issuer 必须是 HTTPS origin，文档服务地址和登录回调不必与 issuer 同源。
 
 `MAGICDOC_MAX_DOCUMENT_BYTES` 默认 50 MiB，允许 1–200 MiB，限制旧服务端文档适配器的导入和响应读取，不控制独立工作台自身的上传配额。MagicDoc 的大小及格式限制由其部署决定；移动端生成文件的导出桥上限为 50 MiB。
 

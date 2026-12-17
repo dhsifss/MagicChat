@@ -96,6 +96,7 @@ export type SystemInfo = {
 }
 
 export const DESKTOP_CHANNELS = {
+  openMeeting: "desktop-next:v1:open-meeting",
   openDocuments: "desktop-next:v1:open-documents",
   layoutDocuments: "desktop-next:v1:layout-documents",
   rendererReady: "desktop-next:v1:renderer-ready",
@@ -175,6 +176,11 @@ export interface DesktopBridge {
   readonly accountData: AccountDataBridge
   readonly media: MediaBridge
   openHomepage(): Promise<AuthResult<null>>
+  openMeeting(input: {
+    targetId: string
+    path?: string
+    params?: Record<string, string>
+  }): Promise<AuthResult<null>>
   captureScreenshot(): Promise<AuthResult<null>>
   openExternalLink(url: string): Promise<AuthResult<null>>
   openWebLink(url: string): Promise<AuthResult<null>>

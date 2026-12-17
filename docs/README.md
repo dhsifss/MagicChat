@@ -6,8 +6,8 @@
 
 | 文档 | 查什么 |
 | --- | --- |
-| [宿主接入设计](rtc/design.md) | 当前账号委托、固定命令代理、聊天关系、通知与客户端适配 |
-| [部署与切换](rtc/deployment.md) | 本服务配置、OIDC 客户端登记、mTLS、排空与导出 |
+| [宿主接入设计](rtc/design.md) | 会议页面容器、原生桥接、聊天关系与通知边界 |
+| [部署与切换](rtc/deployment.md) | 模块地址、会议页面部署、OIDC 登记与源码构建 |
 | [宿主验收](rtc/testing.md) | 本仓库服务端和 Web／Electron／移动端验证 |
 
 ## 文档协作（documents/）

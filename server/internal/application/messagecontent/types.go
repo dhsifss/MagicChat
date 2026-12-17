@@ -1,6 +1,7 @@
 package messagecontent
 
 import (
+	"app/internal/meetingprotocol"
 	"context"
 	"encoding/json"
 
@@ -43,8 +44,9 @@ type envelope struct {
 }
 
 type textBody struct {
-	Type    string `json:"type"`
-	Content string `json:"content"`
+	RTC     *meetingprotocol.Reference `json:"rtc,omitempty"`
+	Type    string                     `json:"type"`
+	Content string                     `json:"content"`
 }
 
 type markdownBody struct {
@@ -59,6 +61,8 @@ type linkBody struct {
 }
 
 type cardBody struct {
+	Format      string `json:"format,omitempty"`
+	Source      string `json:"source,omitempty"`
 	Description string `json:"description"`
 	Title       string `json:"title"`
 	Type        string `json:"type"`

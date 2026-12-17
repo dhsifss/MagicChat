@@ -13,6 +13,8 @@ android {
   }
 }
 dependencies {
+  androidTestImplementation project(':react-native-webview')
+  androidTestImplementation 'com.facebook.react:react-android'
   androidTestImplementation 'androidx.test:runner:1.6.2'
   androidTestImplementation 'junit:junit:4.13.2'
 }

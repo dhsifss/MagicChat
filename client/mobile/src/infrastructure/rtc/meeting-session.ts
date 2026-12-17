@@ -1,6 +1,7 @@
-import type { RTCTransport } from "@chaitin/magicmeet"
-import { protocolErrorMessage } from "@chaitin/magicmeet/participant"
+import type { RTCTransport } from "@/domain/rtc/rtc"
+import { protocolErrorMessage } from "@/domain/rtc/participant"
 import { meetingOrigin } from "./meeting-origin.ts"
+import { allowedMeetingPageRequest } from "./page-request-policy.ts"
 
 export type MeetingCredentials = {
   token: string
@@ -196,6 +197,8 @@ export function createMeetingSession(options: Options) {
       .replace(/\/microphone-request\/respond$/, "/respond_microphone")
       .replace(/\/invitations$/, "/invite")
     if (
+      (path.startsWith("/api/v1/") &&
+        !allowedMeetingPageRequest(path, method)) ||
       !target.startsWith("/api/v1/") ||
       target.includes("..") ||
       target.startsWith("//")

@@ -8,7 +8,8 @@ import { parseContactLink } from "../../shared/contact-links.ts"
 import { parseTaskLink } from "../../shared/task-links.ts"
 import { parseDocumentLink } from "../../shared/document-workspace.ts"
 
-test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不变", () => {
+for (const platform of ["ios", "android", "web"])
+test(`移动端 ${platform} 任务与名片行为保持不变，文档按平台导航`, () => {
   const text = readFileSync(new URL("../src/features/conversation/messages/message-body.tsx", import.meta.url), "utf8")
   const ast = ts.createSourceFile("body.tsx", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   let component: ts.FunctionExpression | undefined
@@ -21,10 +22,13 @@ test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不�
   const code = ts.transpileModule("exports.MessageBody = " + component.getText(ast), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.React },
   }).outputText
-  const messages: any[] = [], targets: any[] = [], alerts: any[] = [], external: string[] = [], documents: any[] = []
+  const messages: any[] = [], targets: any[] = [], alerts: any[] = [], external: string[] = [], documents: any[] = [], windows: any[] = []
   const exports = {} as any
   runInNewContext(code, {
     exports, cardDisplayTitle, parseTaskLink, parseContactLink, parseDocumentLink, MessageLinkCard: "MessageLinkCard",
+    Platform: { OS: platform },
+    URLSearchParams,
+    window: { open: (...args: any[]) => windows.push(args) },
     useRouter: () => ({ push: (value: any) => documents.push(JSON.parse(JSON.stringify(value))) }),
     useXGUITheme: () => ({ colors: {} }),
     useXGUIToast: () => ({ show: (value: any) => messages.push(value) }),
@@ -56,7 +60,16 @@ test("移动端新旧任务卡片仅提示暂不支持，名片导航保持不�
   assert.deepEqual(external, ["https://example.test"])
   const types = ["document", "markdown", "spreadsheet", "presentation", "pdf", "diagram"]
   for (const documentType of types) click(`/documents/${documentType}/${id}`)
-  assert.deepEqual(documents, types.map(documentType => ({ pathname: "/office/documents", params: { documentType, documentId: id } })))
+  if (platform === "web") {
+    assert.deepEqual(documents, [])
+    assert.deepEqual(windows, types.map(documentType => [
+      `/office/documents?documentType=${documentType}&documentId=${id}`,
+      "_blank", "noopener,noreferrer",
+    ]))
+  } else {
+    assert.deepEqual(documents, types.map(documentType => ({ pathname: "/office/documents", params: { documentType, documentId: id } })))
+    assert.deepEqual(windows, [])
+  }
   assert.equal(targets.length, 3)
   assert.equal(messages.length, 2)
   assert.equal(alerts.length, 1)

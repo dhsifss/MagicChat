@@ -13,7 +13,13 @@ import {
   getSettingsCardClassName,
 } from "@/lib/settings-layout"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import {
   requestModuleSettings,
@@ -24,7 +30,6 @@ export default function ModulesPage() {
   const [saved, setSaved] = useState<ModuleSettings | null>(null)
   const [form, setForm] = useState<ModuleSettings>({
     document_service_url: "",
-    document_public_url: "",
     meeting_public_url: "",
   })
   const [loading, setLoading] = useState(true)
@@ -69,134 +74,118 @@ export default function ModulesPage() {
   }
   const changed = JSON.stringify(form) !== JSON.stringify(saved)
   return (
-    <div className={getSettingsPageLayoutClassName()}>
-      <div className="flex min-w-0 flex-col gap-4">
-        <Card className={getSettingsCardClassName()}>
-          <CardHeader>
-            <CardTitle>功能模块</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <form onSubmit={save} className="flex min-w-0 flex-col gap-6">
-              <FieldGroup className="gap-4">
-                <h3 className="font-medium">文档服务</h3>
-                <FieldDescription>
-                  配置独立部署的 MagicDoc
-                  服务。地址留空时，客户端隐藏文档入口，已有文档数据保留。
-                </FieldDescription>
-                <Field>
-                  <FieldLabel htmlFor="document-service-url">
-                    文档服务地址
-                  </FieldLabel>
-                  <Input
-                    id="document-service-url"
-                    type="url"
-                    placeholder="http://10.10.4.141:18084"
-                    value={form.document_service_url}
-                    disabled={loading || saving || !saved}
-                    onChange={(e) =>
-                      setForm({ ...form, document_service_url: e.target.value })
-                    }
-                  />
-                  <FieldDescription>
-                    支持 HTTP 和 HTTPS，仅填写协议、主机和端口。
-                  </FieldDescription>
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="document-public-url">
-                    客户端访问地址（可选）
-                  </FieldLabel>
-                  <Input
-                    id="document-public-url"
-                    type="url"
-                    placeholder="留空使用文档服务地址"
-                    value={form.document_public_url}
-                    disabled={loading || saving || !saved}
-                    onChange={(e) =>
-                      setForm({ ...form, document_public_url: e.target.value })
-                    }
-                  />
-                  <FieldDescription>
-                    使用独立访问网关时填写，服务器与客户端均需能访问此地址。
-                  </FieldDescription>
-                </Field>
-              </FieldGroup>
-              <FieldGroup className="gap-4">
-                <h3 className="font-medium">会议服务</h3>
-                <FieldDescription>
-                  配置独立部署的 MagicMeet
-                  客户端访问地址。留空时，客户端隐藏通话、会议及来电设置入口，已有会议记录保留。
-                </FieldDescription>
-                <Field>
-                  <FieldLabel htmlFor="meeting-public-url">
-                    会议服务地址
-                  </FieldLabel>
-                  <Input
-                    id="meeting-public-url"
-                    type="url"
-                    placeholder="https://meet.example.com"
-                    value={form.meeting_public_url}
-                    disabled={loading || saving || !saved}
-                    onChange={(e) =>
-                      setForm({ ...form, meeting_public_url: e.target.value })
-                    }
-                  />
-                  <FieldDescription>
-                    使用 HTTPS，仅填写协议、主机和端口。本机测试允许 HTTP
-                    localhost 或 127.0.0.1。
-                  </FieldDescription>
-                </Field>
-              </FieldGroup>
-              {error && (
-                <p role="alert" className="text-sm text-destructive">
-                  {error}
-                </p>
+    <form
+      onSubmit={save}
+      className={getSettingsPageLayoutClassName() + " content-start"}
+    >
+      <Card className={getSettingsCardClassName()}>
+        <CardHeader>
+          <CardTitle>文档服务</CardTitle>
+          <CardDescription>
+            配置独立部署的 MagicDoc
+            服务。地址留空时，客户端隐藏文档入口，已有文档数据保留。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup className="gap-4">
+            <Field>
+              <FieldLabel htmlFor="document-service-url">
+                文档服务地址
+              </FieldLabel>
+              <Input
+                id="document-service-url"
+                type="url"
+                placeholder="http://10.10.4.141:18084"
+                value={form.document_service_url}
+                disabled={loading || saving || !saved}
+                onChange={(e) =>
+                  setForm({ ...form, document_service_url: e.target.value })
+                }
+              />
+              <FieldDescription>
+                填写客户端可直接访问的 MagicDoc 地址，支持 HTTP 和
+                HTTPS，仅填写协议、主机和端口。
+              </FieldDescription>
+            </Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+      <Card className={getSettingsCardClassName()}>
+        <CardHeader>
+          <CardTitle>会议服务</CardTitle>
+          <CardDescription>
+            配置独立部署的 MagicMeet
+            客户端访问地址。留空时，客户端隐藏通话、会议及来电设置入口，已有会议记录保留。
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <FieldGroup className="gap-4">
+            <Field>
+              <FieldLabel htmlFor="meeting-public-url">会议服务地址</FieldLabel>
+              <Input
+                id="meeting-public-url"
+                type="url"
+                placeholder="https://meet.example.com"
+                value={form.meeting_public_url}
+                disabled={loading || saving || !saved}
+                onChange={(e) =>
+                  setForm({ ...form, meeting_public_url: e.target.value })
+                }
+              />
+              <FieldDescription>
+                填写客户端可直接访问的 MagicMeet 地址，支持 HTTP 和
+                HTTPS，仅填写协议、主机和端口。
+              </FieldDescription>
+            </Field>
+          </FieldGroup>
+        </CardContent>
+      </Card>
+      <div className="flex min-w-0 flex-col gap-3 lg:col-span-2">
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={
+              loading ||
+              saving ||
+              !saved ||
+              (!form.document_service_url && !form.meeting_public_url)
+            }
+            onClick={() =>
+              setForm({
+                document_service_url: "",
+                meeting_public_url: "",
+              })
+            }
+          >
+            清空全部
+          </Button>
+          {saved && changed && (
+            <Button type="submit" disabled={loading || saving}>
+              {saving ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <SaveIcon data-icon="inline-start" />
               )}
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={
-                    loading ||
-                    saving ||
-                    !saved ||
-                    (!form.document_service_url &&
-                      !form.document_public_url &&
-                      !form.meeting_public_url)
-                  }
-                  onClick={() =>
-                    setForm({
-                      document_service_url: "",
-                      document_public_url: "",
-                      meeting_public_url: "",
-                    })
-                  }
-                >
-                  清空全部
-                </Button>
-                {saved && changed && (
-                  <Button type="submit" disabled={loading || saving}>
-                    {saving ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : (
-                      <SaveIcon data-icon="inline-start" />
-                    )}
-                    保存
-                  </Button>
-                )}
-                {!saved && !loading && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setAttempt((value) => value + 1)}
-                  >
-                    重新加载
-                  </Button>
-                )}
-              </div>
-            </form>
-          </CardContent>
-        </Card>
+              保存
+            </Button>
+          )}
+          {!saved && !loading && (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setAttempt((value) => value + 1)}
+            >
+              重新加载
+            </Button>
+          )}
+        </div>
       </div>
-    </div>
+    </form>
   )
 }

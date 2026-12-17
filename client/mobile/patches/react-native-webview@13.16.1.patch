@@ -1,5 +1,28 @@
+diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+index 07f73fd00a083ebf5a03bffaa7bbadbd1f648505..fe3e1e67a9911f8c3fa1f14230eabd28395d55f2 100644
+--- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
++++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
+@@ -145,6 +145,18 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
+     @Override
+     public void onPermissionRequest(final PermissionRequest request) {
+ 
++        // Enforce per-view denial before consulting permissions already granted
++        // to the app or requesting new ones. Native RTC owns capture in this view.
++        if (mWebView.mediaCapturePermissionDenied) {
++            for (String resource : request.getResources()) {
++                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource) ||
++                    PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) {
++                    request.deny();
++                    return;
++                }
++            }
++        }
++
+         grantedPermissions = new ArrayList<>();
+ 
+         ArrayList<String> requestedAndroidPermissions = new ArrayList<>();
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-index 80c68034b193a47bedb56ca527352de9548e8ac6..bd3a96877d4737cf0037f79bb6a88e575555ec40 100644
+index 80c68034b193a47bedb56ca527352de9548e8ac6..ddf83aac07df4f5a79e4c34376bec08d039166e9 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 @@ -21,6 +21,7 @@ import androidx.webkit.JavaScriptReplyProxy;
@@ -10,15 +33,16 @@ index 80c68034b193a47bedb56ca527352de9548e8ac6..bd3a96877d4737cf0037f79bb6a88e57
  
  import com.facebook.common.logging.FLog;
  import com.facebook.react.bridge.Arguments;
-@@ -53,6 +54,7 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -53,6 +54,8 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
      String injectedJS;
      protected @Nullable
      String injectedJSBeforeContentLoaded;
 +    protected @Nullable ScriptHandler documentStartScript;
++    protected boolean mediaCapturePermissionDenied = false;
      protected static final String JAVASCRIPT_INTERFACE = "ReactNativeWebView";
      protected @Nullable
      RNCWebViewBridge fallbackBridge;
-@@ -310,7 +312,7 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -310,7 +313,7 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
  
      public void callInjectedJavaScriptBeforeContentLoaded() {
          if (getSettings().getJavaScriptEnabled() &&
@@ -27,7 +51,7 @@ index 80c68034b193a47bedb56ca527352de9548e8ac6..bd3a96877d4737cf0037f79bb6a88e57
                  !TextUtils.isEmpty(injectedJSBeforeContentLoaded)) {
              evaluateJavascriptWithFallback("(function() {\n" + injectedJSBeforeContentLoaded + ";\n})();");
              injectJavascriptObject();  // re-inject the Javascript object in case it has been overwritten.
-@@ -410,6 +412,10 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -410,6 +413,10 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
      }
  
      protected void cleanupCallbacksAndDestroy() {
@@ -39,7 +63,7 @@ index 80c68034b193a47bedb56ca527352de9548e8ac6..bd3a96877d4737cf0037f79bb6a88e57
          destroy();
      }
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
-index f83033b3597a425da159555233bacce250ccfce0..3f808c158465e922ca9ff2760f979e5afb488759 100644
+index f83033b3597a425da159555233bacce250ccfce0..eb2f4022e72006a0364fde4eb6480b5760c16a01 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebViewManagerImpl.kt
 @@ -17,6 +17,7 @@ import android.webkit.WebSettings
@@ -66,11 +90,16 @@ index f83033b3597a425da159555233bacce250ccfce0..3f808c158465e922ca9ff2760f979e5a
              val module = webView.reactApplicationContext.getNativeModule(RNCWebViewModule::class.java) ?: return@DownloadListener
              val request: DownloadManager.Request = try {
                  DownloadManager.Request(Uri.parse(url))
-@@ -495,6 +505,18 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+@@ -495,6 +505,23 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
      fun setInjectedJavaScriptBeforeContentLoaded(viewWrapper: RNCWebViewWrapper, value: String?) {
          val view = viewWrapper.webView
          view.injectedJSBeforeContentLoaded = value
 +        updateDocumentStartScript(view)
++    }
++
++    fun setMediaCapturePermissionGrantType(viewWrapper: RNCWebViewWrapper, value: String?) {
++        // Other modes retain the library's Android permission handling.
++        viewWrapper.webView.mediaCapturePermissionDenied = value == "deny"
 +    }
 +
 +    private fun updateDocumentStartScript(view: RNCWebView) {
@@ -85,7 +114,7 @@ index f83033b3597a425da159555233bacce250ccfce0..3f808c158465e922ca9ff2760f979e5a
      }
  
      fun setInjectedJavaScriptForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
-@@ -505,6 +527,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
+@@ -505,6 +532,7 @@ class RNCWebViewManagerImpl(private val newArch: Boolean = false) {
      fun setInjectedJavaScriptBeforeContentLoadedForMainFrameOnly(viewWrapper: RNCWebViewWrapper, value: Boolean) {
          val view = viewWrapper.webView
          view.injectedJavaScriptBeforeContentLoadedForMainFrameOnly = value
@@ -93,3 +122,48 @@ index f83033b3597a425da159555233bacce250ccfce0..3f808c158465e922ca9ff2760f979e5a
      }
  
      fun setInjectedJavaScriptObject(viewWrapper: RNCWebViewWrapper, value: String?) {
+diff --git a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
+index 4709e2822499067cef3a4ce571991b96f844e085..7061a9d3d788167564d2215f5cef1254dd78efbe 100644
+--- a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
++++ b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
+@@ -424,7 +424,9 @@ public class RNCWebViewManager extends ViewGroupManager<RNCWebViewWrapper>
+     public void setHasOnFileDownload(RNCWebViewWrapper view, boolean value) {}
+ 
+     @Override
+-    public void setMediaCapturePermissionGrantType(RNCWebViewWrapper view, @Nullable String value) {}
++    public void setMediaCapturePermissionGrantType(RNCWebViewWrapper view, @Nullable String value) {
++        mRNCWebViewManagerImpl.setMediaCapturePermissionGrantType(view, value);
++    }
+ 
+     @Override
+     public void setFraudulentWebsiteWarningEnabled(RNCWebViewWrapper view, boolean value) {}
+diff --git a/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java b/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
+index 974337f41ce01a5102eeafa6e54fbb3b949c48d7..e826f6114c1cac92812dfcb3f4b200100626e655 100644
+--- a/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
++++ b/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
+@@ -327,6 +327,11 @@ public class RNCWebViewManager extends ViewGroupManager<RNCWebViewWrapper> {
+         mRNCWebViewManagerImpl.onAfterUpdateTransaction(view);
+     }
+ 
++    @ReactProp(name = "mediaCapturePermissionGrantType")
++    public void setMediaCapturePermissionGrantType(RNCWebViewWrapper view, @Nullable String value) {
++        mRNCWebViewManagerImpl.setMediaCapturePermissionGrantType(view, value);
++    }
++
+     @Override
+     public void onDropViewInstance(@NonNull RNCWebViewWrapper view) {
+         mRNCWebViewManagerImpl.onDropViewInstance(view);
+diff --git a/src/WebViewTypes.ts b/src/WebViewTypes.ts
+index eca81415ab48676da18fc2be13b84e60fe5cb3f5..93a3b5815cc0f3a688d5178ecae1f52181891138 100644
+--- a/src/WebViewTypes.ts
++++ b/src/WebViewTypes.ts
+@@ -724,7 +724,8 @@ export interface IOSWebViewProps extends WebViewSharedProps {
+   /**
+    * This property specifies how to handle media capture permission requests.
+    * Defaults to `prompt`, resulting in the user being prompted repeatedly.
+-   * Available on iOS 15 and later.
++   * Available on iOS 15 and later. On Android, `deny` explicitly rejects
++   * microphone/camera requests; other values retain Android's default handling.
+    */
+   mediaCapturePermissionGrantType?: MediaCapturePermissionGrantType;
+ 

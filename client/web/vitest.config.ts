@@ -6,13 +6,12 @@ import { defineConfig } from "vitest/config"
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   resolve: {
-    dedupe: ["react", "react-dom", "livekit-client", "@chaitin/magicmeet", "lucide-react"],
+    dedupe: ["react", "react-dom", "lucide-react"],
     alias: {
       "@": path.resolve(__dirname, "./src"),
     },
   },
   test: {
-    server: { deps: { inline: ["@chaitin/magicmeet"] } },
     environment: "jsdom",
     environmentOptions: {
       jsdom: {

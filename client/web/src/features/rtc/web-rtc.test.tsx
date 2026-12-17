@@ -1,9 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
-import type { RTCTransport } from "@chaitin/magicmeet"
+import type { MeetingLaunchRequest } from "../../../../shared/meeting-page"
 import { WebRTC } from "./web-rtc"
 
-const h = vi.hoisted(() => ({ request: undefined as RTCTransport | undefined }))
+const h = vi.hoisted(() => ({ request: undefined as MeetingLaunchRequest | undefined }))
 vi.mock("@/lib/client-data-context", () => ({
   useClientData: () => ({ me: { id: "me" } }),
 }))
@@ -15,7 +15,7 @@ vi.mock("./rtc-provider", () => ({
     request,
     children,
   }: {
-    request: RTCTransport
+    request: MeetingLaunchRequest
     children: React.ReactNode
   }) => {
     h.request = request

@@ -1,3 +1,4 @@
+import { documentCardPresentation } from "../../shared/resource-card.ts"
 import { cardDisplayTitle } from "../../shared/card-title.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -30,6 +31,8 @@ test("桌面端三类名片派发当前账号的资料导航，不打开浏览�
   runInNewContext(code, {
     exports,
     cardDisplayTitle,
+    documentCardPresentation,
+    ResourceCardContent: "ResourceCardContent",
     parseContactLink,
     parseDocumentLink,
     parseTaskLink,

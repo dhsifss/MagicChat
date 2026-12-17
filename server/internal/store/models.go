@@ -682,7 +682,6 @@ func (AppEventAck) TableName() string {
 type AppSettings struct {
 	MeetingPublicURL             *string
 	DocumentServiceURL           *string
-	DocumentPublicURL            *string
 	ID                           int       `gorm:"primaryKey"`
 	AppName                      string    `gorm:"size:120;not null"`
 	OrganizationName             string    `gorm:"size:160;not null"`

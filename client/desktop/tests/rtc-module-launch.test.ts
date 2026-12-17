@@ -31,6 +31,8 @@ for (const host of ["web", "desktop"]) {
     const timers: (() => void)[] = []
     const jsx = (type: any, props: any) => ({ type, props })
     const exports: any = {}
+    const launchContextSource = ts.transpileModule(await readFile(new URL("../../web/src/features/rtc/rtc-launch-context.ts", import.meta.url), "utf8"), {compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+    const launchContext: any = {}
     runInNewContext(code, {
       exports,
       URL,
@@ -52,13 +54,23 @@ for (const host of ["web", "desktop"]) {
           opened.push(url)
         },
         desktop: {
-          openExternalLink: async (url: string) => {
-            opened.push(url)
+          openMeeting: async (input: any) => {
+            opened.push("https://meet.example" + input.path)
             return { ok: true }
           },
         },
       },
       require(name: string) {
+        if (name === "./rtc-launch-context") {
+          if (!launchContext.MeetingLaunchContext) runInNewContext(launchContextSource, {
+            exports: launchContext, URL, URLSearchParams,
+            require(dependency: string) {
+              if (dependency === "react") return {createContext: () => ({Provider: "Provider"}), useContext: () => context}
+              throw new Error(dependency)
+            },
+          })
+          return launchContext
+        }
         if (name === "react")
           return {
             createContext: () => ({ Provider: "Provider" }),
@@ -69,7 +81,7 @@ for (const host of ["web", "desktop"]) {
               return [
                 states[index],
                 (value: any) => {
-                  states[index] = value
+                  states[index] = typeof value === "function" ? value(states[index]) : value
                 },
               ]
             },
@@ -78,6 +90,7 @@ for (const host of ["web", "desktop"]) {
             },
           }
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
+        if (name === "./meeting-frame") return { MeetingFrame: "MeetingFrame" }
         if (name.endsWith("/button")) return { Button: "Button" }
         if (name.endsWith("/dropdown-menu")) return { DropdownMenuItem: "MenuItem" }
         throw new Error(name)
@@ -87,7 +100,8 @@ for (const host of ["web", "desktop"]) {
     const request = async () => launch
     const render = (transport = request) => {
       cursor = 0
-      context = exports.RTCProvider({ children: null, request: transport }).props.value
+      context = exports.RTCProvider({ children: null, request: transport, targetId: "target" })
+        .props.value
     }
     const checkEntries = (visible: boolean) => {
       for (const entry of [
@@ -110,7 +124,11 @@ for (const host of ["web", "desktop"]) {
     checkEntries(true)
     exports.RTCRecordButton({ sessionId: "meeting" }).props.onClick()
     await Promise.resolve()
-    assert.equal(opened[0], "https://meet.example/meetings/meeting")
+    if (host === "desktop") assert.equal(opened[0], "https://meet.example/meetings/meeting")
+    else {
+      render()
+      assert.equal(states[2]?.url, "https://meet.example/meetings/meeting")
+    }
     render(async () => ({ url: "", enabled: false }))
     checkEntries(false) // Never show the previous account's meeting address.
     render()

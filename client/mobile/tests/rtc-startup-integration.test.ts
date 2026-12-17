@@ -14,7 +14,7 @@ import { createAccountRecord, createAccountStore, createAccountId } from "@/data
 import { createProtectedApiClient } from "@/data/protected-api-client"
 import { resolvePrivatePushRoute } from "@/notifications/push-private-server-api"
 import { parsePushNotificationData } from "@/notifications/push-types"
-import { RTCController, incomingRTCInvitations, type RTCSession } from "@chaitin/magicmeet"
+import { RTCController, incomingRTCInvitations, type RTCSession } from "@/domain/rtc/rtc"
 
 // Exercise the production Provider's effects and closures without rendering its
 // UI. Auth storage adapters, native event delivery, SDK media and server replies
@@ -57,6 +57,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
   const syncs: any[][] = []
   let routeStatus = 200, routeInvitation = invitation
   let routeGate: ReturnType<typeof gate> | undefined, joinGate: ReturnType<typeof gate> | undefined, microphoneGate: ReturnType<typeof gate> | undefined
+  let leaveGate: ReturnType<typeof gate> | undefined
   const mounted: (() => void)[] = []
   let auth: AccountAuthRuntime | undefined
   let token = "restored-access-token"
@@ -132,6 +133,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
       if (path === `/api/v1/meetings/${sessionID}/end` || path === `/api/v1/meetings/${sessionID}/leave`) {
         assert.equal(request.method, "POST")
         events.push("hangup")
+        if (leaveGate) await leaveGate.promise
         const left = options.retainLeftConnection && snapshot.connection
           ? {...snapshot.connection,status:"left",connection_phase:"left" as const} : null
         snapshot = { ...snapshot, version: 4, status: snapshot.kind === "call" ? "ended" : snapshot.status,
@@ -146,7 +148,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
   })
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve))
   t.after(async () => {
-    routeGate?.release(); joinGate?.release(); microphoneGate?.release()
+    routeGate?.release(); joinGate?.release(); microphoneGate?.release(); leaveGate?.release()
     for (const stop of mounted.reverse()) stop()
     auth?.install(null)
     await new Promise<void>(resolve => server.close(() => resolve()))
@@ -189,11 +191,11 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
   const exportsSystem: any = {}
   runInNewContext(systemSource, { exports: exportsSystem, Date, require: (name: string) => {
       if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
-      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+      if(name==="@/domain/rtc/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
 
     if (name === "expo-modules-core") return { requireOptionalNativeModule: () => native }
     if (name === "react-native") return { Platform: { OS: options.platform ?? "android" }, AppState: appState }
-    if (name.endsWith("magicmeet")) return { incomingRTCInvitations }
+    if (name.endsWith("/rtc")) return { incomingRTCInvitations }
     throw new Error(name)
   } })
   function mount() {
@@ -217,10 +219,11 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
     const jsx = (type: unknown, props: any) => ({ type, props })
     runInNewContext(providerSource, { exports, fetch, Response, Date, setInterval, clearInterval, require: (name: string) => {
       if(name==="expo-clipboard")return {setStringAsync:async()=>{}}
-      if(name==="@chaitin/magicmeet/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
+      if(name==="@/domain/rtc/participant")return {participantID:(v:any)=>v.principal_id??v.user_id,participantMatches:(v:any,id:string)=>v.principal_id===id||v.user_id===id}
 
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
       if (name === "react") return {
+        useState: (initial: any) => [typeof initial === "function" ? initial() : initial, () => {}],
         createContext: () => ({ Provider: "Provider" }), useMemo: (fn: () => unknown) => fn(),
         useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) => snapshot(),
         useEffect: (fn: () => void | (() => void)) => { effects.push(fn) },
@@ -251,7 +254,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
         } }
       } }
       if (name === "./rtc-system") return exportsSystem
-      if (name.endsWith("magicmeet")) return { RTCController, incomingRTCInvitations }
+      if (name.endsWith("/rtc")) return { RTCController, incomingRTCInvitations }
       if (name === "expo-notifications") return { addNotificationReceivedListener: () => ({ remove() {} }) }
       if (name === "@/realtime/realtime-context") return { useRealtime: () => ({ subscribeRTC: () => () => {} }) }
       if (name === "@/providers/auth-provider") return { useAuth: () => ({ generation: 7 }), useAuthenticatedSession: () => target }
@@ -259,7 +262,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
       if (name === "./rtc-media") return { MobileRTCMedia: class { constructor() { return media } } }
       if(name==="expo-crypto")return {randomUUID,CryptoDigestAlgorithm:{SHA256:"sha256"},CryptoEncoding:{BASE64:"base64"},digestStringAsync:async(_:string,value:string)=>createHash("sha256").update(value).digest("base64")}
       if (name === "react-native") return { AppState: appState }
-      if (["expo-router", "lucide-react-native", "@/components/buttons/compact-icon-button", "@/components/mi-sans-text", "@/xgui", "./rtc-media-view"].includes(name)) return {}
+      if (["expo-router", "lucide-react-native", "@/components/buttons/compact-icon-button", "@/components/mi-sans-text", "@/xgui", "./rtc-media-view", "./meeting-page"].includes(name)) return {}
       throw new Error(name)
     } })
     const tree = exports.MobileRTCProvider({ children: null })
@@ -280,6 +283,7 @@ async function harness(t: TestContext, options: { expiredAccess?: boolean; denie
     holdRoute() { routeGate = gate(); return routeGate },
     holdJoin() { joinGate = gate(); return joinGate },
     holdMicrophone() { microphoneGate = gate(); return microphoneGate },
+    holdLeave() { leaveGate = gate(); return leaveGate },
     wake() { appListeners.forEach(fn => fn("active")) },
     replay(event: any) { pending = event; nativeListeners.forEach(fn => fn(event)) },
     cancelRemote() { snapshot = { ...snapshot, version: 10, status: "ended", allowed_actions: [], invitations: snapshot.invitations.map(i => ({ ...i, status: "cancelled" })) } },
@@ -576,6 +580,24 @@ test("clearing meeting configuration preserves an established call and its hangu
   await app.controller.leave(true)
   assert.equal(h.count("/end"), 1)
   assert.equal(app.controller.getSnapshot().mediaActive, false)
+})
+
+test("native hangup stops local capture before the remote leave request completes", async t => {
+  const h = await harness(t)
+  const app = h.mount()
+  await until(() => app.controller.getSnapshot().mediaActive && !app.controller.getSnapshot().busy, "call connects")
+  const held = h.holdLeave()
+  let completed = false
+  const leaving = app.controller.leave().then(() => { completed = true })
+  await until(() => h.count("/leave") === 1, "leave waits for the meeting service")
+  assert.equal(completed, false)
+  assert.equal(app.controller.getSnapshot().mediaActive, false)
+  assert.equal(app.controller.getSnapshot().microphone, false)
+  assert.equal(app.controller.getSnapshot().camera, false)
+  assert.ok(h.events.includes("media-disconnect"))
+  assert.ok(h.events.indexOf("media-disconnect") < h.events.indexOf("hangup"))
+  held.release()
+  await leaving
 })
 
 

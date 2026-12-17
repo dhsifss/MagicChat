@@ -1,3 +1,4 @@
+import { documentCardPresentation } from "../../shared/resource-card.ts"
 import { cardDisplayTitle } from "../../shared/card-title.ts"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
@@ -59,6 +60,8 @@ test("桌面端任务卡片使用消息所属账号开窗，新旧地址均不�
   runInNewContext(code, {
     exports,
     cardDisplayTitle,
+    documentCardPresentation,
+    ResourceCardContent: "ResourceCardContent",
     parseContactLink,
     parseDocumentLink,
     openDocument: (targetId: string, document: unknown) => documents.push({ targetId, document }),

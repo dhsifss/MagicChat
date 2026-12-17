@@ -98,7 +98,7 @@ func TestExternalDocumentLifecycleRetainsIDsPermissionsAndRemoteAuthority(t *tes
 		}
 	}))
 	defer remote.Close()
-	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL, EditorURL: remote.URL}, blobs)
+	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL}, blobs)
 	service := NewService(Dependencies{DB: db, Provider: office})
 	ctx := context.Background()
 	for _, family := range []string{"document", "markdown", "spreadsheet", "presentation"} {
@@ -158,7 +158,7 @@ func TestExternalDocumentLifecycleRetainsIDsPermissionsAndRemoteAuthority(t *tes
 		if _, _, err := office.ExternalDownload(ctx, recipient.ID, doc.ID); ErrorCodeOf(err) != CodeNotFound {
 			t.Fatal("source download bypassed project access", err)
 		}
-		other := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://other.example", EditorURL: "https://other.example"}, blobs)
+		other := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://other.example"}, blobs)
 		if _, err := other.ExternalSession(ctx, owner.ID, login.ID, doc.ID, ExternalSeed{}); ErrorCodeOf(err) != CodeConflict {
 			t.Fatal("service change silently rebound document", err)
 		}
@@ -196,7 +196,7 @@ func TestExternalMigrationPreservesLegacySnapshotAndRejectsLiveRoom(t *testing.T
 	db.Create(&room)
 	db.Create(&store.DocumentOfficeContent{DocumentID: doc.ID, CurrentRevisionID: revision.ID, CurrentSessionID: &room.ID})
 	db.Model(&store.Document{}).Where("id = ?", doc.ID).Update("content_engine", EngineMagicDoc)
-	external := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://unreachable.invalid", EditorURL: "https://docs.example"}, blobs)
+	external := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://unreachable.invalid"}, blobs)
 	if _, err := external.ExternalSession(context.Background(), owner.ID, login.ID, doc.ID, ExternalSeed{}); ErrorCodeOf(err) != CodeConflict {
 		t.Fatal("live room migrated", err)
 	}

@@ -1,5 +1,5 @@
 import { useCallback, type ReactNode } from "react"
-import type { RTCTransport } from "@chaitin/magicmeet"
+import type { MeetingLaunchRequest } from "../../../../../shared/meeting-page"
 import { RTCProvider } from "./rtc-provider"
 export function DesktopRTC({
   targetId,
@@ -9,7 +9,7 @@ export function DesktopRTC({
   userId: string
   children: ReactNode
 }) {
-  const request: RTCTransport = useCallback(
+  const request: MeetingLaunchRequest = useCallback(
     async <T,>(path: string): Promise<T> => {
       const r = await window.desktop!.accountData.rtc({
         targetId,
@@ -23,7 +23,7 @@ export function DesktopRTC({
     [targetId],
   )
   return (
-    <RTCProvider key={targetId} request={request}>
+    <RTCProvider key={targetId} request={request} targetId={targetId}>
       {children}
     </RTCProvider>
   )

@@ -1,4 +1,4 @@
-import { RTCRecordButton } from "@/features/rtc/rtc-provider"
+import { MeetingMessageCard } from "@/features/rtc/meeting-message-card"
 import { MessageMultiple02Icon } from "@hugeicons/core-free-icons"
 import type { DesktopMessageBody, DesktopMessageChoiceState } from "../../../../shared/account-data"
 import { HugeiconsIcon } from "@/components/icons/hugeicons-icon"
@@ -48,7 +48,7 @@ export function MessageBodyContent({
 }) {
   switch (body.type) {
     case "text":
-      if (body.rtc) return <div><TextBody content={body.content} /><RTCRecordButton sessionId={body.rtc.session_id} /></div>
+      if (body.rtc) return <MeetingMessageCard reference={body.rtc} content={body.content} />
       return collapseLongContent ? (
         <CollapsibleMessageContent
           variant="text"
@@ -86,6 +86,8 @@ export function MessageBodyContent({
       return (
         <CardBody
           targetId={targetId}
+          format={body.format}
+          source={body.source}
           title={body.title}
           description={body.description}
           url={body.url}

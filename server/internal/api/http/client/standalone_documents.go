@@ -28,14 +28,8 @@ func RegisterStandaloneDocuments(group *echo.Group, settings DocumentModuleConfi
 		if !current.Enabled || current.ExternalURL == "" {
 			return writeFailure(c, 503, "service_unavailable", "文档服务未配置")
 		}
-		editor := current.EditorURL
-		if editor == "" {
-			editor = current.ExternalURL
-		}
+		editor := current.ExternalURL
 		origins := []string{editor}
-		if editor != current.ExternalURL {
-			origins = append(origins, current.ExternalURL)
-		}
 		// Config is origin-only; normalize the response used by native navigation.
 		for i, raw := range origins {
 			parsed, err := url.Parse(raw)

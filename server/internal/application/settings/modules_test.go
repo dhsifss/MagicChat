@@ -9,19 +9,19 @@ import (
 func TestDocumentModuleConfigurationPersistsAndOverridesEnvironment(t *testing.T) {
 	ctx := context.Background()
 	db := openSettingsTestDB(t)
-	deps := Dependencies{DB: db, DocumentDefaults: config.MagicDocConfig{Enabled: true, ExternalURL: "http://old.internal:8080", EditorURL: "https://old.example", MaxDocumentBytes: 12345}}
+	deps := Dependencies{DB: db, DocumentDefaults: config.MagicDocConfig{Enabled: true, ExternalURL: "http://old.internal:8080", MaxDocumentBytes: 12345}}
 	service := NewService(deps)
 	initial, err := service.GetModules(ctx)
 	if err != nil || initial.DocumentServiceURL != deps.DocumentDefaults.ExternalURL {
 		t.Fatalf("fallback: %#v %v", initial, err)
 	}
-	updated, err := service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: " http://10.10.4.141:18084/ ", DocumentPublicURL: "https://docs.example/"})
+	updated, err := service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: " http://10.10.4.141:18084/ "})
 	if err != nil || updated.DocumentServiceURL != "http://10.10.4.141:18084" {
 		t.Fatalf("save: %#v %v", updated, err)
 	}
 	restarted := NewService(deps)
 	current, err := restarted.DocumentConfig(ctx)
-	if err != nil || current.ExternalURL != updated.DocumentServiceURL || current.EditorURL != "https://docs.example" || !current.Enabled || current.MaxDocumentBytes != 12345 {
+	if err != nil || current.ExternalURL != updated.DocumentServiceURL || !current.Enabled || current.MaxDocumentBytes != 12345 {
 		t.Fatalf("persisted config: %#v %v", current, err)
 	}
 	info, err := restarted.GetPublicInfo(ctx)
@@ -34,7 +34,7 @@ func TestDocumentModuleConfigurationPersistsAndOverridesEnvironment(t *testing.T
 	}
 	restarted = NewService(deps)
 	current, err = restarted.DocumentConfig(ctx)
-	if err != nil || current.Enabled || current.ExternalURL != "" || current.EditorURL != "" {
+	if err != nil || current.Enabled || current.ExternalURL != "" {
 		t.Fatalf("explicit disable must override env: %#v %v", current, err)
 	}
 	info, err = restarted.GetPublicInfo(ctx)
@@ -46,7 +46,7 @@ func TestDocumentModuleConfigurationPersistsAndOverridesEnvironment(t *testing.T
 		t.Fatal(err)
 	}
 	current, err = restarted.DocumentConfig(ctx)
-	if err != nil || current.EditorURL != "https://new.example" || !current.Enabled {
+	if err != nil || current.ExternalURL != "https://new.example" || !current.Enabled {
 		t.Fatalf("reenabled config: %#v %v", current, err)
 	}
 }
@@ -96,12 +96,12 @@ func TestMeetingModulePersistsAndClearingOverridesEnvironment(t *testing.T) {
 	if err != nil || !doc.Enabled || doc.ExternalURL != "https://docs.test" {
 		t.Fatalf("other module changed: %+v %v", doc, err)
 	}
-	_, err = service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: "https://docs.test", MeetingPublicURL: "http://127.0.0.1:8090/"})
+	_, err = service.UpdateModules(ctx, ModuleSettings{DocumentServiceURL: "https://docs.test", MeetingPublicURL: "http://10.10.4.141:8090/"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	current, err = NewService(deps).MeetingConfig(ctx)
-	if err != nil || !current.Enabled || current.PublicURL != "http://127.0.0.1:8090" {
+	if err != nil || !current.Enabled || current.PublicURL != "http://10.10.4.141:8090" {
 		t.Fatalf("reenabled: %+v %v", current, err)
 	}
 }
@@ -113,7 +113,7 @@ func TestMeetingModuleRejectsInvalidOriginsAtomically(t *testing.T) {
 	if _, err := service.UpdateModules(ctx, initial); err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{"http://meet.test", "ftp://meet.test", "https://u:p@meet.test", "https://meet.test/path", "https://meet.test?", "https://meet.test#", "https://*.test"} {
+	for _, address := range []string{"ftp://meet.test", "http://u:p@meet.test", "http://meet.test/path", "https://u:p@meet.test", "https://meet.test/path", "https://meet.test?", "https://meet.test#", "https://*.test"} {
 		if _, err := service.UpdateModules(ctx, ModuleSettings{MeetingPublicURL: address}); ErrorCodeOf(err) != CodeInvalidRequest {
 			t.Fatalf("accepted %q: %v", address, err)
 		}

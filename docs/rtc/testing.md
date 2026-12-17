@@ -12,14 +12,23 @@ go test -race ./internal/application/rtchost ./internal/application/rtcintegrati
 
 迁移测试使用隔离 PostgreSQL：`POSTGRES_TEST_DSN` 配置后运行 `go test ./internal/store -run TestPostgresRTCUpgradePreservesPushMigrationHistory -count=1`。验证开发期会议状态表已移除，本地偏好表已删除，通知、邀请镜像和推送历史保持可用。
 
-先执行 `git submodule update --init --recursive`，再在 Web、桌面和移动端各自目录冻结安装、执行类型检查及测试。各端运行 `node ../../scripts/verify-meet-client.mjs`，确认固定子模块源码构建的 SDK 与宿主共用 React、React DOM、LiveKit 运行时。Web/桌面/移动 Web 验证独立窗口导航及浏览器登录，不在聊天页面创建媒体连接；原生端继续验证系统来电、配置变更后的凭据续期和媒体生命周期。
+在 Web、桌面和移动端各自目录冻结安装、执行类型检查及测试，不需要子模块或外部源码。原生运行时测试覆盖状态转换、接听、重连和媒体生命周期；浏览器媒体与会议组件由会议站自身验证。Web/移动 Web 验证页面嵌入、最小化保留连接、来源校验和离会确认；桌面验证独立会议窗口、隔离登录及媒体权限。原生端验证服务页面桥接、系统来电、配置变更后的续期和媒体生命周期。
+
+Android WebView 权限回归在已启动的模拟器上运行（工作目录为 `client/mobile/android`）：
+
+```sh
+./gradlew :magicchat-rtc-system:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=cloud.baizhi.rtc.MeetingWebViewPermissionTest
+```
+
+该用例先授予测试应用录音和摄像头权限，再验证会议 WebView 仍拒绝页面捕获，同时检查其他 WebView 的权限行为。
 
 ## 双服务联调
 
 使用获批版本的预构建会议服务二进制，配置隔离的 `POSTGRES_TEST_DSN`、`LIVEKIT_TEST_URL`、`LIVEKIT_TEST_API_KEY`、`LIVEKIT_TEST_API_SECRET`，从本仓库根执行：
 
 ```sh
-python3 scripts/test-meet-joint.py --meet-binary /private/magicmeet --recovery
+python3 scripts/test-meet-joint.py --meet-binary /private/magicmeet --meet-static-dir /private/meeting-web --recovery
 ```
 
 测试运行真实身份 Provider、公开 HTTPS、原生 OIDC 自动登录、消息和通知接收，以及独立会议服务和 SFU。覆盖幂等、跨入口忙线、服务重启、身份服务故障、邀请资格、结束取消、父登录退出和签名注销。未配置环境变量时会跳过，常规测试通过不代表完成真实媒体验收。

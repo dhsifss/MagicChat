@@ -272,7 +272,7 @@ export type MessageChoiceUpdatedEvent = {
 }
 
 export type ClientTextMessageBody = {
- rtc?: import("@chaitin/magicmeet/rtc-record").RTCMessageReference
+ rtc?: import("../../../shared/meeting-reference").MeetingReference
   content: string
   type: "text"
 }
@@ -299,7 +299,7 @@ export type ClientLinkMessageBody = {
   url: string
 }
 
-export type ClientCardMessageBody = {
+export type ClientCardMessageBody = import("../../../shared/resource-card").DocumentCardMetadata & {
   description: string
   title: string
   type: "card"

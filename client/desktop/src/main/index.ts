@@ -1,4 +1,5 @@
 import { DocumentWorkspace } from "./document-workspace"
+import { MeetingWindow } from "./meeting-window"
 import { documentWorkspacePath } from "../../../shared/document-workspace"
 import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 import { DesktopRTCSystem } from "./rtc-system"
@@ -373,6 +374,7 @@ void app.whenReady().then(async () => {
     path.join(__dirname, "../preload/documentWorkspace.cjs"),
     () => auth.getAppSettings().then((settings) => settings.theme),
   )
+  const meetingWindow = new MeetingWindow()
   let notificationSettings: NotificationSettings = DEFAULT_NOTIFICATION_SETTINGS
   let activeConversation: { targetId: string; conversationId: string } | null = null
   const activeNotifications = new Set<SystemNotification>()
@@ -802,6 +804,7 @@ void app.whenReady().then(async () => {
       clearUnreadAttention()
       taskWindows.closeAll()
       documentWorkspace.closeAll()
+      meetingWindow.closeAll()
     },
   })
   handleIpc(DESKTOP_CHANNELS.layoutDocuments, async (input) => {
@@ -836,6 +839,34 @@ void app.whenReady().then(async () => {
   handleIpc(DESKTOP_CHANNELS.openHomepage, async () => {
     await shell.openExternal(JIYING_HOMEPAGE)
     return null
+  })
+  handleIpc(DESKTOP_CHANNELS.openMeeting, async (input) => {
+    if (
+      !isRecord(input) ||
+      typeof input.targetId !== "string" ||
+      (input.path !== undefined && typeof input.path !== "string") ||
+      (input.params !== undefined &&
+        (!isRecord(input.params) ||
+          !Object.values(input.params).every((value) => typeof value === "string")))
+    )
+      throw new AuthFailure("invalid_request", "会议入口无效")
+    const targetId = input.targetId
+    const credentials = auth.documentWorkspaceCredentials(targetId)
+    return meetingWindow.open(
+      {
+        ...credentials,
+        launch: async () => {
+          return (await auth.rtc({
+            targetId,
+            deviceId: "launcher",
+            path: "/rtc/launch",
+            method: "GET",
+          })) as import("../../../shared/meeting-page").MeetingLaunch
+        },
+      },
+      input.path,
+      input.params as Record<string, string> | undefined,
+    )
   })
   handleIpc(DESKTOP_CHANNELS.openExternalLink, async (input) => {
     if (
@@ -1046,11 +1077,12 @@ void app.whenReady().then(async () => {
   createTray()
   app.on("activate", showMainWindow)
   app.prependListener("before-quit", (event) => {
-    if (!documentWorkspace.canClose()) event.preventDefault()
+    if (!documentWorkspace.canClose() || !meetingWindow.canQuit()) event.preventDefault()
   })
   app.on("before-quit", (event) => {
     if (event.defaultPrevented) return
     documentWorkspace.closeAll()
+    meetingWindow.closeAll()
     disposeRTCSystemLifecycle()
     clearUnreadAttention()
     shortcuts.close()

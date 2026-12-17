@@ -411,7 +411,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	clientapi.NewEntitySyncAPI(server.entitySync).RegisterRoutes(client)
 	server.clientMessages.RegisterRoutes(client)
 	server.clientPush.RegisterRoutes(client)
-	clientapi.RegisterRTCLaunch(client, server.settings)
+	clientapi.RegisterRTCLaunch(client, server.settings, cfg.Server.ClientOrigin())
 	server.clientSearch.RegisterRoutes(client)
 	client.GET("/ws", server.clientWebSocket)
 	client.GET("/asr/realtime", server.clientASRWebSocket)

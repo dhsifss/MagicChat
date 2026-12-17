@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react"
@@ -12,12 +13,14 @@ import { Phone, Video } from "lucide-react-native"
 import { useLocalSearchParams } from "expo-router"
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider"
 import { createProtectedApiClient } from "@/data/protected-api-client"
+import { MeetingWebFrame } from "./meeting-web-frame"
 import { meetingOrigin } from "@/infrastructure/rtc/meeting-origin"
 import { CompactIconButton } from "@/components/buttons/compact-icon-button"
 import { XGUIButton } from "@/xgui"
 
 type Launch = { url: string; enabled: boolean }
 const Context = createContext<{
+  scope: string
   enabled: boolean
   open: (path?: string, params?: Record<string, string>) => void
 } | null>(null)
@@ -34,6 +37,11 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
     generation,
   ])
   const api = useMemo(() => createProtectedApiClient(session), [session])
+  const [page, setPage] = useState<{
+    scope: string
+    url: string
+    active: boolean
+  } | null>(null)
   const [state, setState] = useState<{ scope: string; launch: Launch } | null>(
     null,
   )
@@ -74,16 +82,37 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
       try {
         const url = new URL(path, launch.url)
         if (params) url.search = new URLSearchParams(params).toString()
-        window.open(url.href, "_blank", "noopener,noreferrer")
+        setPage((current) =>
+          current?.scope === scope &&
+          (current.active || current.url === url.href)
+            ? current
+            : { scope, url: url.href, active: false },
+        )
       } catch (error) {
         Alert.alert("打开会议失败", (error as Error).message)
       }
     },
-    [launch],
+    [launch, scope],
   )
   return (
-    <Context.Provider value={{ enabled: launch?.enabled === true, open }}>
+    <Context.Provider
+      value={{ scope, enabled: launch?.enabled === true, open }}
+    >
       {children}
+      {page?.scope === scope && (
+        <MeetingWebFrame
+          key={page.url}
+          url={page.url}
+          onClose={() => setPage(null)}
+          onActivity={(active) =>
+            setPage((current) =>
+              current?.scope === scope && current.url === page.url
+                ? { ...current, active }
+                : current,
+            )
+          }
+        />
+      )}
     </Context.Provider>
   )
 }
@@ -144,6 +173,12 @@ export function RTCConversationButtons({
   )
 }
 
+export function useRTCRecordAction(sessionId: string) {
+  const launch = useContext(Context)
+  return launch?.enabled
+    ? () => launch.open("/meetings/" + encodeURIComponent(sessionId))
+    : undefined
+}
 export function RTCRecordButton({ sessionId }: { sessionId: string }) {
   const launch = useContext(Context)
   return launch?.enabled ? (
@@ -172,11 +207,20 @@ export function MobileRTCSettings() {
 
 export function RTCNotificationRoute() {
   const launch = useContext(Context)
+  const consumed = useRef<string | null>(null)
   const params = useLocalSearchParams<{ rtcSessionId?: string }>()
   const id = typeof params.rtcSessionId === "string" ? params.rtcSessionId : ""
   useEffect(() => {
-    if (launch?.enabled && /^[a-f0-9-]{36}$/i.test(id))
+    if (!/^[a-f0-9-]{36}$/i.test(id)) {
+      consumed.current = null
+      return
+    }
+    if (!launch?.enabled) return
+    const key = JSON.stringify([launch.scope, id])
+    if (consumed.current !== key) {
+      consumed.current = key
       launch.open("/meetings/" + encodeURIComponent(id))
+    }
   }, [launch, id])
   return null
 }

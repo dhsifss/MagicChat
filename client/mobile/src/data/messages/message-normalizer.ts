@@ -1,4 +1,5 @@
-import { normalizeRTCReference } from "@chaitin/magicmeet/rtc-record"
+import { normalizeDocumentCardMetadata } from "../../../../shared/resource-card"
+import { normalizeMeetingReference } from "../../../../shared/meeting-reference"
 import { ApiRequestError } from "@/data/api-client"
 import { normalizeChartMessageBody } from "@/data/messages/chart-message-normalizer"
 import type {
@@ -289,7 +290,7 @@ function normalizeMessageBody(
   if (type === "text" || type === "markdown") {
     const content = asString(body.content)
     if (content === undefined) throw new Error("invalid message body")
-    return { content, type, ...(type === "text" && body.rtc ? {rtc:normalizeRTCReference(body.rtc)}:{}) }
+    return { content, type, ...(type === "text" && body.rtc ? {rtc:normalizeMeetingReference(body.rtc)}:{}) }
   }
 
   if (type === "choice") {
@@ -343,7 +344,7 @@ function normalizeMessageBody(
     if (description === undefined || title === undefined || url === undefined) {
       throw new Error("invalid message body")
     }
-    return { description, title, type, url }
+    return { ...normalizeDocumentCardMetadata(body), description, title, type, url }
   }
 
   if (type === "chart") {

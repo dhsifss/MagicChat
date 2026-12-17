@@ -24,16 +24,17 @@ func TestRTCLaunchHasNoNativeCommandOrMediaProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := settingsapp.NewService(settingsapp.Dependencies{DB: db, MeetingDefaults: config.MagicMeetConfig{PublicURL: "https://meet.test", Enabled: true}})
-	RegisterRTCLaunch(e.Group(""), service)
+	RegisterRTCLaunch(e.Group(""), service, "https://canonical.chat.test")
 	w := httptest.NewRecorder()
-	e.ServeHTTP(w, httptest.NewRequest("GET", "/rtc/launch", nil))
+	e.ServeHTTP(w, httptest.NewRequest("GET", "http://lan.chat.test:20080/rtc/launch", nil))
 	var v struct {
 		Data struct {
-			URL     string
-			Enabled bool
+			URL            string
+			Enabled        bool
+			IdentityOrigin string `json:"identity_origin"`
 		}
 	}
-	if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Data.URL != "https://meet.test" || !v.Data.Enabled {
+	if json.Unmarshal(w.Body.Bytes(), &v) != nil || v.Data.URL != "https://meet.test" || !v.Data.Enabled || v.Data.IdentityOrigin != "https://canonical.chat.test" {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	for _, address := range []string{"", "https://another.test"} {

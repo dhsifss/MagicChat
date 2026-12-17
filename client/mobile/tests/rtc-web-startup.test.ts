@@ -5,6 +5,26 @@ import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { meetingOrigin } from "../src/infrastructure/rtc/meeting-origin.ts"
 
+test("meeting origins accept HTTP domains and LAN addresses and normalize default ports", () => {
+  for (const [input, expected] of [
+    ["http://MEET.TEST:80/", "http://meet.test"],
+    ["http://10.10.4.141:18084", "http://10.10.4.141:18084"],
+    ["http://[2001:db8::1]:8080", "http://[2001:db8::1]:8080"],
+    ["https://MEET.TEST:443", "https://meet.test"],
+  ]) {
+    assert.equal(meetingOrigin(input!), expected)
+  }
+  for (const input of [
+    "ftp://meet.test",
+    "http://user:pass@meet.test",
+    "http://meet.test/path",
+    "http://meet.test?token=secret",
+    "http://meet.test#fragment",
+  ]) {
+    assert.throws(() => meetingOrigin(input))
+  }
+})
+
 const code = ts.transpileModule(
   await readFile(
     new URL("../src/features/rtc/rtc-provider.web.tsx", import.meta.url),
@@ -20,14 +40,21 @@ const code = ts.transpileModule(
 ).outputText
 
 function browser(configured = true) {
-  const states: any[] = [],
-    effects: (() => () => void)[] = []
-  const requests: string[] = [],
-    opened: string[] = []
+  const states: any[] = []
+  let providerDependencies: unknown[] | undefined
+  let pendingEffect: (() => () => void) | undefined
+  let providerCleanup: (() => void) | undefined
+  const requests: string[] = []
   const listeners = new Map<string, () => Promise<void>>()
   const target = { id: "server", url: "https://chat.test", userId: "alice" }
   let cursor = 0,
     context: any = null
+  let frame: any
+  let renderingRoute = false,
+    routeMounted = false
+  let routeEffect: (() => void) | undefined
+  let routeParams = { rtcSessionId: "" }
+  const consumed = { current: null as string | null }
   let launch = {
     enabled: configured,
     url: configured ? "https://MEET.TEST:443" : "",
@@ -45,11 +72,6 @@ function browser(configured = true) {
     URL,
     URLSearchParams,
     window: {
-      open(url: string, name: string, features: string) {
-        assert.equal(name, "_blank")
-        assert.equal(features, "noopener,noreferrer")
-        opened.push(url)
-      },
       setInterval(_fn: () => void, delay: number) {
         assert.equal(delay, 30000)
         return 1
@@ -63,6 +85,8 @@ function browser(configured = true) {
       },
     },
     require(name: string) {
+      if (name === "./meeting-web-frame")
+        return { MeetingWebFrame: "MeetingWebFrame" }
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
       if (name === "react")
         return {
@@ -74,14 +98,25 @@ function browser(configured = true) {
             return [
               states[index],
               (value: any) => {
-                states[index] = value
+                states[index] =
+                  typeof value === "function" ? value(states[index]) : value
               },
             ]
           },
           useMemo: (fn: () => unknown) => fn(),
           useCallback: (fn: unknown) => fn,
-          useEffect(fn: () => () => void) {
-            if (!effects.length) effects.push(fn)
+          useRef: () => consumed,
+          useEffect(fn: () => () => void, dependencies: unknown[]) {
+            if (renderingRoute) routeEffect = fn
+            else if (
+              !providerDependencies ||
+              dependencies.some(
+                (value, index) => value !== providerDependencies![index],
+              )
+            ) {
+              providerDependencies = dependencies
+              pendingEffect = fn
+            }
           },
         }
       if (name === "@/providers/auth-provider")
@@ -112,7 +147,8 @@ function browser(configured = true) {
       if (name === "@/components/buttons/compact-icon-button")
         return { CompactIconButton: "Button" }
       if (name === "@/xgui") return { XGUIButton: "Button" }
-      if (name === "expo-router") return { useLocalSearchParams: () => ({}) }
+      if (name === "expo-router")
+        return { useLocalSearchParams: () => routeParams }
       throw new Error(
         "Mobile Web must not import native transports or media: " + name,
       )
@@ -121,18 +157,49 @@ function browser(configured = true) {
   const render = () => {
     cursor = 0
     const tree = exports.MobileRTCProvider({ children: "Chat" })
-    assert.equal(tree.props.children, "Chat")
+    assert.equal(tree.props.children[0], "Chat")
     context = tree.props.value
+    frame = tree.props.children[1]
+    if (pendingEffect) {
+      providerCleanup?.()
+      const effect = pendingEffect
+      pendingEffect = undefined
+      providerCleanup = effect()
+    }
+    if (routeMounted) {
+      renderingRoute = true
+      exports.RTCNotificationRoute()
+      renderingRoute = false
+      routeEffect?.()
+    }
   }
   render()
-  const cleanup = effects[0]!()
+  const cleanup = () => providerCleanup?.()
   return {
     exports,
     requests,
-    opened,
+    states,
     target,
     render,
     cleanup,
+    activity(active: boolean) {
+      frame.props.onActivity(active)
+      render()
+    },
+    route(id: string) {
+      routeMounted = true
+      routeParams = { rtcSessionId: id }
+      render()
+      render()
+    },
+    close() {
+      frame.props.onClose()
+      render()
+      render()
+    },
+    get frame() {
+      return frame
+    },
     async settle() {
       await new Promise<void>((resolve) => setImmediate(resolve))
       render()
@@ -155,15 +222,34 @@ test("mobile Web opens the configured meeting site and uses its browser login fl
     })
     assert.equal(actions.length, 2)
     actions[0].onPress()
-    actions[1].onPress()
-    h.exports.RTCRecordButton({ sessionId: "meeting" }).props.onPress()
-    h.exports.MobileRTCSettings().props.onPress()
-    assert.deepEqual(h.opened, [
+    h.render()
+    assert.equal(
+      h.states[0].url,
       "https://meet.test/?conversation_id=group&media_mode=audio",
-      "https://meet.test/?conversation_id=group&media_mode=video",
-      "https://meet.test/meetings/meeting",
-      "https://meet.test/?settings=1",
-    ])
+    )
+    h.activity(true)
+    actions[1].onPress()
+    h.render()
+    assert.equal(
+      h.states[0].url,
+      "https://meet.test/?conversation_id=group&media_mode=audio",
+      "existing meeting stays loaded",
+    )
+    h.activity(false)
+    h.exports.MobileRTCSettings().props.onPress()
+    h.render()
+    assert.equal(h.states[0].url, "https://meet.test/?settings=1")
+    h.exports.RTCRecordButton({ sessionId: "ended" }).props.onPress()
+    h.render()
+    assert.equal(h.states[0].url, "https://meet.test/meetings/ended")
+    h.exports
+      .useRTCConversationActions({ id: "other", type: "group" })[1]
+      .onPress()
+    h.render()
+    assert.equal(
+      h.states[0].url,
+      "https://meet.test/?conversation_id=other&media_mode=video",
+    )
     assert.deepEqual(
       h.requests,
       ["/api/client/rtc/launch"],
@@ -209,6 +295,67 @@ test("mobile Web never exposes the previous account's meeting launcher during a 
         .length,
       0,
     )
+  } finally {
+    h.cleanup()
+  }
+})
+
+test("notification navigation is consumed so normal and forced closure stay closed", async () => {
+  const h = browser()
+  const first = "11111111-1111-4111-8111-111111111111"
+  const second = "22222222-2222-4222-8222-222222222222"
+  try {
+    await h.settle()
+    h.route(first)
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${first}`)
+    h.close() // Normal and forced close use the same onClose callback.
+    assert.equal(h.frame, false)
+    await h.configure(true) // A launch refresh creates a new context value.
+    h.render()
+    assert.equal(h.frame, false)
+    h.route(second)
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${second}`)
+    h.close()
+    assert.equal(h.frame, false)
+    h.route("")
+    h.route(second)
+    assert.equal(
+      h.frame.props.url,
+      `https://meet.test/meetings/${second}`,
+      "a fresh route can open the same meeting again",
+    )
+    h.close()
+    h.target.userId = "bob"
+    h.render()
+    assert.equal(h.frame, false)
+    await h.configure(true)
+    h.render()
+    assert.equal(
+      h.frame.props.url,
+      `https://meet.test/meetings/${second}`,
+      "navigation consumption is scoped to the authenticated account",
+    )
+  } finally {
+    h.cleanup()
+  }
+})
+
+test("a notification waits for module configuration and ignores invalid meeting IDs", async () => {
+  const h = browser(false)
+  try {
+    await h.settle()
+    h.route("invalid")
+    await h.configure(true)
+    assert.equal(h.frame, false)
+    await h.configure(false)
+    const id = "11111111-1111-4111-8111-111111111111"
+    h.route(id)
+    assert.equal(h.frame, false)
+    await h.configure(true)
+    h.render()
+    assert.equal(h.frame.props.url, `https://meet.test/meetings/${id}`)
+    h.close()
+    assert.equal(h.frame, false)
   } finally {
     h.cleanup()
   }

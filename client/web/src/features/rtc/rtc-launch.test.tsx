@@ -12,48 +12,114 @@ import {
   RTCRecordButton,
   RTCNotificationSettings,
 } from "./rtc-provider"
-import type { RTCTransport } from "@chaitin/magicmeet"
+import type { MeetingLaunchRequest } from "../../../../shared/meeting-page"
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
 })
-it("opens meetings and settings independently without proxying commands", async () => {
+it("embeds one persistent meeting page, minimizes it and closes only on a trusted acknowledgement", async () => {
   const request = vi.fn(async () => ({
     url: "https://meet.example",
     enabled: true,
   }))
   const open = vi.spyOn(window, "open").mockReturnValue(null)
   render(
-    <RTCProvider request={request as RTCTransport}>
+    <RTCProvider request={request as MeetingLaunchRequest}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />
     </RTCProvider>
   )
   fireEvent.click(await screen.findByText("视频通话"))
-  expect(open).toHaveBeenLastCalledWith(
-    "https://meet.example/?conversation_id=group&media_mode=video",
-    "_blank",
-    "noopener,noreferrer"
+  const frame = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  const source = new URL(frame.src)
+  expect(source.origin).toBe("https://meet.example")
+  expect(source.searchParams.get("conversation_id")).toBe("group")
+  expect(source.searchParams.get("embed_origin")).toBe(location.origin)
+  expect(frame.getAttribute("allow")).toContain("microphone")
+  expect(open).not.toHaveBeenCalled()
+  fireEvent(
+    window,
+    new MessageEvent("message", {
+      origin: "https://meet.example",
+      source: frame.contentWindow,
+      data: { kind: "magicmeet:status", active: true },
+    })
   )
+  fireEvent.click(screen.getByText("最小化"))
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
+  fireEvent.click(screen.getByText("返回会议"))
   fireEvent.click(screen.getByText("打开会议"))
-  expect(open).toHaveBeenLastCalledWith(
-    "https://meet.example/meetings/meeting",
-    "_blank",
-    "noopener,noreferrer"
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
+  expect(frame.src).toBe(source.href)
+  fireEvent.click(screen.getByText("关闭会议页"))
+  fireEvent(
+    window,
+    new MessageEvent("message", {
+      origin: "https://evil.test",
+      source: frame.contentWindow,
+      data: { kind: "magicmeet:closed" },
+    })
   )
-  fireEvent.click(screen.getByText("会议通知设置"))
-  expect(open).toHaveBeenLastCalledWith(
-    "https://meet.example/?settings=1",
-    "_blank",
-    "noopener,noreferrer"
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
+  fireEvent(
+    window,
+    new MessageEvent("message", {
+      origin: "https://meet.example",
+      source: frame.contentWindow,
+      data: { kind: "magicmeet:closed" },
+    })
   )
-  expect(request.mock.calls).toEqual([["/rtc/launch"]])
+  expect(screen.queryByTitle("MagicMeet 会议")).toBeNull()
+})
+
+it("navigates settings and ended records while retaining a trusted active call", async () => {
+  const request = vi.fn(async () => ({
+    url: "https://meet.example",
+    enabled: true,
+  }))
+  render(
+    <RTCProvider request={request as MeetingLaunchRequest}>
+      <RTCButtons conversationId="group" type="group" />
+      <RTCRecordButton sessionId="record" />
+      <RTCNotificationSettings />
+    </RTCProvider>
+  )
+  fireEvent.click(await screen.findByText("会议通知设置"))
+  const settings = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  expect(new URL(settings.src).searchParams.get("settings")).toBe("1")
+  fireEvent.click(screen.getByText("打开会议"))
+  const record = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  expect(new URL(record.src).pathname).toBe("/meetings/record")
+  const status = (origin: string, source: Window | null, active: unknown) =>
+    fireEvent(
+      window,
+      new MessageEvent("message", {
+        origin,
+        source,
+        data: { kind: "magicmeet:status", active },
+      })
+    )
+  status("https://evil.test", record.contentWindow, true)
+  status("https://meet.example", window, true)
+  fireEvent.click(screen.getByText("语音通话"))
+  const call = screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement
+  expect(new URL(call.src).searchParams.get("media_mode")).toBe("audio")
+  status("https://meet.example", call.contentWindow, true)
+  status("https://meet.example", call.contentWindow, "false")
+  fireEvent.click(screen.getByText("打开会议"))
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(call)
+  status("https://meet.example", call.contentWindow, false)
+  fireEvent.click(screen.getByText("打开会议"))
+  expect(
+    new URL((screen.getByTitle("MagicMeet 会议") as HTMLIFrameElement).src)
+      .pathname
+  ).toBe("/meetings/record")
 })
 it("hides all meeting actions and settings when unconfigured", async () => {
   const request = vi.fn(async () => ({ url: "", enabled: false }))
   render(
-    <RTCProvider request={request as RTCTransport}>
+    <RTCProvider request={request as MeetingLaunchRequest}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />
@@ -66,7 +132,7 @@ it("hides all meeting actions and settings when unconfigured", async () => {
 it("refreshes configuration on focus and hides actions after clearing it", async () => {
   const request = vi.fn(async () => ({ url: "", enabled: false }))
   render(
-    <RTCProvider request={request as RTCTransport}>
+    <RTCProvider request={request as MeetingLaunchRequest}>
       <RTCButtons conversationId="group" type="group" />
       <RTCRecordButton sessionId="meeting" />
       <RTCNotificationSettings />

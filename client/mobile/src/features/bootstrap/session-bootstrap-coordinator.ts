@@ -1,11 +1,7 @@
 import type { AuthenticatedTarget } from "@/core/server-target"
 
 export type SessionBootstrapOperationName =
-  | "messages"
-  | "conversations"
-  | "currentUser"
-  | "contacts"
-  | "projects"
+  "messages" | "conversations" | "currentUser" | "contacts" | "projects"
 
 export type SessionBootstrapPhase = "idle" | "running" | "ready" | "degraded"
 export type SessionBootstrapOperations = Record<
@@ -37,7 +33,11 @@ type Entry = {
 }
 
 const names: SessionBootstrapOperationName[] = [
-  "currentUser", "conversations", "contacts", "projects", "messages",
+  "currentUser",
+  "conversations",
+  "contacts",
+  "projects",
+  "messages",
 ]
 
 export function getSessionBootstrapKey(target: AuthenticatedTarget) {
@@ -54,7 +54,7 @@ export class SessionBootstrapCoordinator {
 
   constructor(
     isUnauthorized: (error: unknown) => boolean = () => false,
-    onUnauthorized: (target: AuthenticatedTarget) => void = () => undefined
+    onUnauthorized: (target: AuthenticatedTarget) => void = () => undefined,
   ) {
     this.isUnauthorized = isUnauthorized
     this.onUnauthorized = onUnauthorized
@@ -63,7 +63,7 @@ export class SessionBootstrapCoordinator {
   start(
     target: AuthenticatedTarget,
     operations: SessionBootstrapOperations,
-    options: { onUnauthorized?: () => void } = {}
+    options: { onUnauthorized?: () => void } = {},
   ) {
     const key = getSessionBootstrapKey(target)
     let entry = this.entries.get(key)
@@ -104,13 +104,16 @@ export class SessionBootstrapCoordinator {
       }
     })
 
-    entry.inflight = Promise.all(runs).then(() => {
-      if (!this.isCurrent(key, entry!, generation)) throw new Error("登录初始化已失效")
-      const error = names.map((name) => entry!.errors[name]).find(Boolean)
-      if (error) throw error
-    }).finally(() => {
-      if (this.isCurrent(key, entry!, generation)) entry!.inflight = null
-    })
+    entry.inflight = Promise.all(runs)
+      .then(() => {
+        if (!this.isCurrent(key, entry!, generation))
+          throw new Error("登录初始化已失效")
+        const error = names.map((name) => entry!.errors[name]).find(Boolean)
+        if (error) throw error
+      })
+      .finally(() => {
+        if (this.isCurrent(key, entry!, generation)) entry!.inflight = null
+      })
     return entry.inflight
   }
 
@@ -119,12 +122,20 @@ export class SessionBootstrapCoordinator {
     const entry = this.entries.get(key)
     if (!entry) return Promise.reject(new Error("初始化尚未启动"))
     const generation = entry.generation
-    const critical: SessionBootstrapOperationName[] = ["currentUser", "conversations"]
+    const critical: SessionBootstrapOperationName[] = [
+      "currentUser",
+      "conversations",
+    ]
     return new Promise<void>((resolve, reject) => {
       let unsubscribe = () => {}
-      const finish = (error?: Error) => { unsubscribe(); error ? reject(error) : resolve() }
+      const finish = (error?: Error) => {
+        unsubscribe()
+        if (error) reject(error)
+        else resolve()
+      }
       const check = () => {
-        if (!this.isCurrent(key, entry, generation)) return finish(new Error("登录初始化已失效"))
+        if (!this.isCurrent(key, entry, generation))
+          return finish(new Error("登录初始化已失效"))
         const error = critical.map((name) => entry.errors[name]).find(Boolean)
         if (error) return finish(error)
         if (critical.every((name) => entry.states[name] === "ready")) finish()
@@ -155,7 +166,10 @@ export class SessionBootstrapCoordinator {
 
   subscribe(target: AuthenticatedTarget, listener: () => void) {
     const key = getSessionBootstrapKey(target)
-    const listeners = this.listeners.get(key) ?? this.entries.get(key)?.listeners ?? new Set<() => void>()
+    const listeners =
+      this.listeners.get(key) ??
+      this.entries.get(key)?.listeners ??
+      new Set<() => void>()
     this.listeners.set(key, listeners)
     listeners.add(listener)
     return () => {
@@ -175,15 +189,38 @@ export class SessionBootstrapCoordinator {
     this.listeners.delete(key)
   }
 
-  private createEntry(key: string, operations: SessionBootstrapOperations): Entry {
-    const states = Object.fromEntries(names.map((name) => [name, "idle"])) as Entry["states"]
-    return { generation: 0, operations, states, errors: {}, listeners: new Set(), inflight: null,
-      snapshot: this.emptySnapshot(key), unauthorizedNotified: false }
+  private createEntry(
+    key: string,
+    operations: SessionBootstrapOperations,
+  ): Entry {
+    const states = Object.fromEntries(
+      names.map((name) => [name, "idle"]),
+    ) as Entry["states"]
+    return {
+      generation: 0,
+      operations,
+      states,
+      errors: {},
+      listeners: new Set(),
+      inflight: null,
+      snapshot: this.emptySnapshot(key),
+      unauthorizedNotified: false,
+    }
   }
 
   private emptySnapshot(key: string): SessionBootstrapSnapshot {
-    const operations = Object.fromEntries(names.map((name) => [name, "idle"])) as Entry["states"]
-    return { key, phase: "idle", localAvailable: false, ready: false, degraded: false, error: null, operations }
+    const operations = Object.fromEntries(
+      names.map((name) => [name, "idle"]),
+    ) as Entry["states"]
+    return {
+      key,
+      phase: "idle",
+      localAvailable: false,
+      ready: false,
+      degraded: false,
+      error: null,
+      operations,
+    }
   }
 
   private isCurrent(key: string, entry: Entry, generation: number) {
@@ -191,15 +228,26 @@ export class SessionBootstrapCoordinator {
   }
 
   private publish(entry: Entry) {
-    const errors = names.flatMap((name) => entry.errors[name] ? [entry.errors[name]!] : [])
+    const errors = names.flatMap((name) =>
+      entry.errors[name] ? [entry.errors[name]!] : [],
+    )
     const allReady = names.every((name) => entry.states[name] === "ready")
     const running = names.some((name) => entry.states[name] === "running")
-    const localAvailable = entry.states.currentUser === "ready" && entry.states.conversations === "ready"
+    const localAvailable =
+      entry.states.currentUser === "ready" &&
+      entry.states.conversations === "ready"
     entry.snapshot = {
       key: entry.snapshot.key,
-      phase: allReady ? "ready" : errors.length && !running ? "degraded" : "running",
-      localAvailable, ready: allReady, degraded: errors.length > 0,
-      error: errors[0] ?? null, operations: { ...entry.states },
+      phase: allReady
+        ? "ready"
+        : errors.length && !running
+          ? "degraded"
+          : "running",
+      localAvailable,
+      ready: allReady,
+      degraded: errors.length > 0,
+      error: errors[0] ?? null,
+      operations: { ...entry.states },
     }
     for (const listener of entry.listeners) listener()
   }

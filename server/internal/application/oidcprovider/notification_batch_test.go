@@ -239,3 +239,41 @@ func TestPostgresNotificationBatchConcurrentRetries(t *testing.T) {
 		t.Fatalf("duplicate delivery: sends=%d publishes=%d", sends.Load(), publishes.Load())
 	}
 }
+
+func TestDocumentNotificationFormatsRetainPresentationMetadata(t *testing.T) {
+	f := integrationSetup(t)
+	for _, tc := range []struct{ format, source, label string }{
+		{"rich", "native", "在线文档"}, {"xlsx", "native", "在线表格"}, {"pptx", "native", "在线幻灯片"},
+		{"docx", "upload", "Word 文档"}, {"xlsx", "upload", "Excel 表格"}, {"pptx", "upload", "PowerPoint 演示文稿"},
+		{"md", "", "Markdown 文档"}, {"pdf", "", "PDF 文档"},
+	} {
+		t.Run(tc.format+tc.source, func(t *testing.T) {
+			sends := 0
+			deps := IntegrationDependencies{SendNotification: func(_ context.Context, _ *gorm.DB, cmd NotificationCommand) (NotificationResult, func(), error) {
+				var card map[string]string
+				if err := json.Unmarshal(cmd.Body, &card); err != nil {
+					t.Fatal(err)
+				}
+				if card["format"] != tc.format || card["source"] != tc.source || card["description"] != tc.label {
+					t.Fatalf("incorrect card: %s", cmd.Body)
+				}
+				sends++
+				return NotificationResult{MessageID: "format-message"}, nil, nil
+			}}
+			input := notificationBatchRequest{MessageType: "document", IntegrationID: "magicdoc", ResourceID: "d1", Title: "共享文件", Format: tc.format, Source: tc.source, OperationKey: "format-" + tc.format + tc.source, Targets: []NotificationTarget{{"group", f.group.ID}}}
+			rec, _ := unifiedSend(f.s, f.userToken, input, deps)
+			checkResponse(t, rec, 200)
+			rec, _ = unifiedSend(f.s, f.userToken, input, deps)
+			checkResponse(t, rec, 200)
+			if sends != 1 {
+				t.Fatal("retry repeated a successful notification")
+			}
+			input.Source = "native"
+			if tc.source == "native" {
+				input.Source = "upload"
+			}
+			rec, _ = unifiedSend(f.s, f.userToken, input, deps)
+			checkResponse(t, rec, 409)
+		})
+	}
+}

@@ -12,7 +12,8 @@ import { RefreshCw } from "lucide-react-native";
 import { WebView } from "react-native-webview";
 import { AppHeader } from "@/components/navigation/app-header";
 import { ContentState } from "@/components/feedback/content-state";
-import { useAuthenticatedSession } from "@/providers/auth-provider";
+import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
+import type { AuthenticatedTarget } from "@/core/server-target";
 import {
   downloadWorkspaceFile,
   isWorkspaceDownload,
@@ -31,12 +32,19 @@ import { DocumentExportReceiver } from "@/data/documents/file-export";
 
 export function DocumentsScreen() {
   const session = useAuthenticatedSession();
+  const { generation } = useAuth();
+  const { integrationId, resourceId } = useLocalSearchParams();
   const modules = useDocumentModule(session);
-  const wasEnabled = useRef(false);
-  useEffect(() => {
-    if (modules.data?.documentsEnabled === true) wasEnabled.current = true;
-  }, [modules.data?.documentsEnabled]);
-  if (modules.data?.documentsEnabled !== true && !wasEnabled.current)
+  const scope = JSON.stringify([
+    session.id,
+    session.url,
+    session.userId,
+    generation,
+  ]);
+  const [enabledScope, setEnabledScope] = useState<string | null>(null);
+  const enabled = modules.data?.documentsEnabled === true;
+  if (enabled && enabledScope !== scope) setEnabledScope(scope);
+  if (!enabled && enabledScope !== scope)
     return (
       <View>
         <ContentState
@@ -45,7 +53,28 @@ export function DocumentsScreen() {
         />
       </View>
     );
-  return <DocumentWorkspaceScreen />;
+  return (
+    <DocumentWorkspaceScreen
+      key={JSON.stringify([scope, integrationId, resourceId])}
+    />
+  );
+}
+
+function createDocumentDownloadRuntime(target: AuthenticatedTarget) {
+  let downloading = false;
+  const isDownloading = () => downloading;
+  const setDownloading = (value: boolean) => {
+    downloading = value;
+  };
+  return {
+    isDownloading,
+    setDownloading,
+    fileExport: new DocumentExportReceiver(
+      target,
+      isDownloading,
+      setDownloading,
+    ),
+  };
 }
 
 function DocumentWorkspaceScreen() {
@@ -59,7 +88,6 @@ function DocumentWorkspaceScreen() {
   const { colors, colorScheme } = useXGUITheme();
   const themeScript = documentWorkspaceThemeScript(colorScheme, target.url);
   const webview = useRef<WebView>(null);
-  const downloading = useRef(false);
   const exportContext = useRef<WorkspaceExportContext | null>(null);
   const currentPage = useRef("");
   const committedPage = useRef("");
@@ -70,17 +98,11 @@ function DocumentWorkspaceScreen() {
   const [source, setSource] = useState<Awaited<
     ReturnType<typeof createDocumentWorkspaceSource>
   > | null>(null);
-  const fileExport = useMemo(
-    () =>
-      new DocumentExportReceiver(
-        target,
-        () => downloading.current,
-        (value) => {
-          downloading.current = value;
-        },
-      ),
+  const downloads = useMemo(
+    () => createDocumentDownloadRuntime(target),
     [target],
   );
+  const fileExport = downloads.fileExport;
   useEffect(() => () => fileExport.close(), [fileExport]);
   const injectedScript =
     themeScript +
@@ -98,9 +120,6 @@ function DocumentWorkspaceScreen() {
     exportContext.current = null;
     currentPage.current = "";
     committedPage.current = "";
-    setSource(null);
-    setError("");
-    setDirty(false);
     identityNavigation.current = null;
     void createDocumentWorkspaceSource(target, { integrationId, resourceId })
       .then((value) => {
@@ -134,6 +153,8 @@ function DocumentWorkspaceScreen() {
   function reload() {
     const reconnect = () => {
       fileExport.reset();
+      setSource(null);
+      setError("");
       setDirty(false);
       setAttempt((value) => value + 1);
     };
@@ -151,8 +172,8 @@ function DocumentWorkspaceScreen() {
     reconnect();
   }
   function download(url: string) {
-    if (downloading.current || !source) return;
-    downloading.current = true;
+    if (downloads.isDownloading() || !source) return;
+    downloads.setDownloading(true);
     void (async () => {
       if (/^blob:/i.test(url))
         throw new Error("导出通道尚未就绪，请重新打开文档后重试");
@@ -165,7 +186,7 @@ function DocumentWorkspaceScreen() {
         ),
       )
       .finally(() => {
-        downloading.current = false;
+        downloads.setDownloading(false);
       });
   }
   return (

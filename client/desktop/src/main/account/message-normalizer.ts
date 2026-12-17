@@ -1,4 +1,5 @@
-import { normalizeRTCReference } from "@chaitin/magicmeet/rtc-record"
+import { normalizeDocumentCardMetadata } from "../../../../shared/resource-card.ts"
+import { normalizeMeetingReference as normalizeRTCReference } from "../../../../shared/meeting-reference.ts"
 import type {
   DesktopMessage,
   DesktopMessageBody,
@@ -228,6 +229,7 @@ function normalizeBody(value: unknown, depth: number): DesktopMessageBody {
     const url = stringValue(body?.url)
     if (url) {
       return {
+        ...normalizeDocumentCardMetadata(body),
         type,
         title: stringValue(body?.title),
         description: stringValue(body?.description),

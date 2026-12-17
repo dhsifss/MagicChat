@@ -9,9 +9,8 @@ import (
 func TestExternalMagicDocConfigUsesIndependentServiceWithoutSigningSecrets(t *testing.T) {
 	t.Setenv("MAGICDOC_ENABLED", "true")
 	t.Setenv("MAGICDOC_URL", "http://10.10.4.141:18084/")
-	t.Setenv("MAGICDOC_PUBLIC_URL", "https://docs.example")
 	cfg, err := loadMagicDocConfig()
-	if err != nil || cfg.ExternalURL != "http://10.10.4.141:18084" || cfg.EditorURL != "https://docs.example" {
+	if err != nil || cfg.ExternalURL != "http://10.10.4.141:18084" {
 		t.Fatal(cfg, err)
 	}
 	for _, value := range []string{"file:///tmp/docs", "http://user:pass@10.10.4.141:18084", "http://10.10.4.141:18084/studio", "http://10.10.4.141:18084?token=x"} {
@@ -22,20 +21,19 @@ func TestExternalMagicDocConfigUsesIndependentServiceWithoutSigningSecrets(t *te
 	}
 }
 
-func TestExternalMagicDocConfigRequiresExplicitSharedGateway(t *testing.T) {
+func TestExternalMagicDocConfigAcceptsSingleOrigin(t *testing.T) {
 	t.Setenv("MAGICDOC_ENABLED", "true")
-	t.Setenv("MAGICDOC_URL", "http://10.10.4.141:18084")
-	for _, value := range []string{"", " ", "javascript:alert(1)", "http://user:pass@docs.example", "https://docs.example/studio/"} {
-		t.Setenv("MAGICDOC_PUBLIC_URL", value)
-		if _, err := loadMagicDocConfig(); err == nil || !strings.Contains(err.Error(), "MAGICDOC_PUBLIC_URL") {
-			t.Fatalf("invalid or missing shared gateway %q accepted: %v", value, err)
+	for _, value := range []string{"javascript:alert(1)", "http://user:pass@docs.example", "https://docs.example/studio/"} {
+		t.Setenv("MAGICDOC_URL", value)
+		if _, err := loadMagicDocConfig(); err == nil || !strings.Contains(err.Error(), "MAGICDOC_URL") {
+			t.Fatalf("invalid document origin %q accepted: %v", value, err)
 		}
 	}
 	for _, value := range []string{"https://docs.example/", "http://gateway:8080/"} {
-		t.Setenv("MAGICDOC_PUBLIC_URL", value)
+		t.Setenv("MAGICDOC_URL", value)
 		cfg, err := loadMagicDocConfig()
-		if err != nil || cfg.EditorURL != strings.TrimSuffix(value, "/") {
-			t.Fatal("server and browser Office origins differ", cfg, err)
+		if err != nil || cfg.ExternalURL != strings.TrimSuffix(value, "/") {
+			t.Fatal("single origin was not normalized", cfg, err)
 		}
 	}
 }
@@ -43,7 +41,6 @@ func TestExternalMagicDocConfigRequiresExplicitSharedGateway(t *testing.T) {
 func TestMagicDocConfigDocumentSizeLimit(t *testing.T) {
 	t.Setenv("MAGICDOC_ENABLED", "true")
 	t.Setenv("MAGICDOC_URL", "http://10.10.4.141:18084")
-	t.Setenv("MAGICDOC_PUBLIC_URL", "https://docs.example")
 	for _, size := range []int64{0, 1, 1 << 20, 50 << 20, 100 << 20, 200 << 20} {
 		value, want := strconv.FormatInt(size, 10), size
 		if size == 0 {

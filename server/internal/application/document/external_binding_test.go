@@ -104,7 +104,7 @@ func runExternalBindingMetadataTest(t *testing.T, postgres bool) {
 	}))
 	defer remote.Close()
 	defer unblock.Do(func() { close(release) })
-	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL, EditorURL: remote.URL}, blobs)
+	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL}, blobs)
 	service := NewService(Dependencies{DB: db, Provider: office})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

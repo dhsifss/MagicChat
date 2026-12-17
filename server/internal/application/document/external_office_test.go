@@ -94,7 +94,7 @@ func TestExternalOfficeReconcilesOriginalAfterLocalBindingFailure(t *testing.T) 
 		}
 	}))
 	defer remote.Close()
-	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL, EditorURL: remote.URL}, blobs)
+	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL}, blobs)
 	service := NewService(Dependencies{DB: db, Provider: office})
 	ctx := context.Background()
 	doc, err := service.Create(ctx, CreateCommand{AccountID: owner.ID, SessionID: login.ID, ProjectID: project.ID, IdempotencyKey: uuid.NewString(), Kind: Field[string]{Present: true, Value: KindDocument}, DocumentType: Field[string]{Present: true, Value: "spreadsheet"}, Title: Field[string]{Present: true, Value: "Reconcile"}})
@@ -205,7 +205,7 @@ func TestExternalOfficeBackendAndBrowserUseSharedGateway(t *testing.T) {
 	}}
 	gateway := httptest.NewServer(proxy)
 	defer gateway.Close()
-	office := NewExternalDocumentService(nil, config.MagicDocConfig{Enabled: true, ExternalURL: provider.URL, EditorURL: gateway.URL}, nil)
+	office := NewExternalDocumentService(nil, config.MagicDocConfig{Enabled: true, ExternalURL: gateway.URL}, nil)
 	ctx := context.Background()
 	key, err := office.uploadRemote(ctx, "shared.xlsx", []byte("source"), "")
 	if err != nil {

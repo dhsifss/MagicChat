@@ -11,7 +11,6 @@ import (
 type MagicDocConfig struct {
 	ExternalURL      string
 	Enabled          bool
-	EditorURL        string
 	MaxDocumentBytes int64
 }
 
@@ -35,14 +34,6 @@ func loadMagicDocConfig() (MagicDocConfig, error) {
 			return cfg, fmt.Errorf("MAGICDOC_URL must be an HTTP(S) origin")
 		}
 		cfg.ExternalURL = value
-		cfg.EditorURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MAGICDOC_PUBLIC_URL")), "/")
-		if cfg.EditorURL == "" {
-			return cfg, fmt.Errorf("MAGICDOC_PUBLIC_URL must specify a fixed-source gateway reachable by both server and clients")
-		}
-		pub, err := url.Parse(cfg.EditorURL)
-		if err != nil || pub.Host == "" || (pub.Scheme != "http" && pub.Scheme != "https") || pub.User != nil || pub.RawQuery != "" || pub.Fragment != "" || pub.Path != "" {
-			return cfg, fmt.Errorf("MAGICDOC_PUBLIC_URL must be an HTTP(S) origin")
-		}
 		return cfg, nil
 	}
 	if cfg.Enabled {

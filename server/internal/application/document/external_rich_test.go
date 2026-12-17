@@ -32,7 +32,7 @@ func TestNativeRichRebindUsesLatestSourceAndPreservesRecoveryData(t *testing.T) 
 		}
 	}))
 	defer remote.Close()
-	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL, EditorURL: remote.URL}, blobs)
+	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: remote.URL}, blobs)
 	service := NewService(Dependencies{DB: db, Provider: office})
 	doc, err := service.Create(context.Background(), CreateCommand{AccountID: owner.ID, SessionID: login.ID, ProjectID: project.ID, Kind: Field[string]{Present: true, Value: KindDocument}, Title: Field[string]{Present: true, Value: "Native"}})
 	if err != nil {

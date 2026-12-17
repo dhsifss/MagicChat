@@ -1,14 +1,24 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
-import type { RTCTransport } from "@chaitin/magicmeet"
+import type { MeetingLaunchRequest } from "../../../../../shared/meeting-page"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 
 type Launch = { url: string; enabled: boolean }
-const Context = createContext<(Launch & { reportError: (message: string) => void }) | null>(null)
-export function RTCProvider({ children, request }: { children: ReactNode; request: RTCTransport }) {
+const Context = createContext<
+  (Launch & { reportError: (message: string) => void; targetId: string }) | null
+>(null)
+export function RTCProvider({
+  children,
+  request,
+  targetId,
+}: {
+  children: ReactNode
+  request: MeetingLaunchRequest
+  targetId: string
+}) {
   const [error, setError] = useState("")
   const [configuration, setConfiguration] = useState<{
-    request: RTCTransport
+    request: MeetingLaunchRequest
     launch: Launch
   } | null>(null)
   const launch = configuration?.request === request ? configuration.launch : null
@@ -37,7 +47,7 @@ export function RTCProvider({ children, request }: { children: ReactNode; reques
     }
   }, [request])
   return (
-    <Context.Provider value={launch ? { ...launch, reportError: setError } : null}>
+    <Context.Provider value={launch ? { ...launch, reportError: setError, targetId } : null}>
       {children}
       {error && <p role="alert">{error}</p>}
     </Context.Provider>
@@ -55,7 +65,11 @@ function useOpen() {
         const url = new URL(path, base)
         if (params) url.search = new URLSearchParams(params).toString()
         void window.desktop
-          ?.openExternalLink(url.href)
+          ?.openMeeting({
+            targetId: launch.targetId,
+            path: url.pathname,
+            params: Object.fromEntries(url.searchParams),
+          })
           .then((result) => {
             if (!result.ok) launch.reportError(result.error.message)
           })
@@ -101,6 +115,10 @@ export function RTCMeetingMenuItems({
       发起会议
     </DropdownMenuItem>
   ) : null
+}
+export function useRTCRecordAction(sessionId: string) {
+  const { enabled, open } = useOpen()
+  return enabled ? () => open("/meetings/" + encodeURIComponent(sessionId)) : undefined
 }
 export function RTCRecordButton({ sessionId }: { sessionId: string }) {
   const { enabled, open } = useOpen()

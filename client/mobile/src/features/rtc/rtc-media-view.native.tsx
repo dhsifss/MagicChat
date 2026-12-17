@@ -1,6 +1,6 @@
-import {participantID} from "@chaitin/magicmeet/participant"
-import { rtcMainVideo, rtcVideoSource } from "@chaitin/magicmeet/rtc-subscriptions";
-import type { RTCSession } from "@chaitin/magicmeet";
+import {participantID} from "@/domain/rtc/participant"
+import { rtcMainVideo, rtcVideoSource } from "@/domain/rtc/rtc-subscriptions";
+import type { RTCSession } from "@/domain/rtc/rtc";
 import { XGUIButton } from "@/xgui";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { View } from "react-native";

@@ -1,3 +1,8 @@
+import {
+  documentCardPresentation,
+  type DocumentCardMetadata,
+} from "../../../../../../shared/resource-card"
+import { ResourceCardContent } from "@/components/resource-card-content"
 import { useId, useState, type ReactNode } from "react"
 import { parseContactLink } from "../../../../../../shared/contact-links"
 import { cardDisplayTitle } from "../../../../../../shared/card-title"
@@ -97,6 +102,8 @@ export function LinkBody({
 }
 
 export function CardBody({
+  format,
+  source,
   targetId,
   title,
   description,
@@ -106,7 +113,7 @@ export function CardBody({
   description: string
   url: string
   targetId: string
-}) {
+} & DocumentCardMetadata) {
   const { showToast } = useAnimatedToast()
 
   async function openLink() {
@@ -124,6 +131,7 @@ export function CardBody({
 
   const contact = parseContactLink(url)
   const task = parseTaskLink(url)
+  const resource = documentCardPresentation({ format, source, url, description })
   const displayTitle = cardDisplayTitle(title, url)
   const fields = new Map(
     description.split("\n").flatMap((line) => {
@@ -162,9 +170,11 @@ export function CardBody({
     <button
       type="button"
       className={
-        contact || task
-          ? "flex w-80 max-w-full cursor-pointer items-center gap-3 overflow-hidden text-left"
-          : "grid w-80 max-w-full cursor-pointer gap-2 text-left"
+        resource
+          ? "block w-72 max-w-full cursor-pointer rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          : contact || task
+            ? "flex w-80 max-w-full cursor-pointer items-center gap-3 overflow-hidden text-left"
+            : "grid w-80 max-w-full cursor-pointer gap-2 text-left"
       }
       onClick={() => {
         const document = parseDocumentLink(url)
@@ -183,7 +193,9 @@ export function CardBody({
         else showToast({ status: "error", title: "卡片链接格式不正确" })
       }}
     >
-      {contact || task ? (
+      {resource ? (
+        <ResourceCardContent title={title} presentation={resource} />
+      ) : contact || task ? (
         <>
           <HugeiconsIcon
             icon={task ? CalendarCheckIcon : ContactIcon}

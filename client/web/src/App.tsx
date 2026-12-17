@@ -56,14 +56,6 @@ export function App() {
         />
         <Route element={<AuthenticatedWorkspace />}>
           <Route
-            path="/documents"
-            element={
-              <DocumentModuleGate>
-                <DocumentsPage />
-              </DocumentModuleGate>
-            }
-          />
-          <Route
             path="/documents/external/:integrationId/:resourceId"
             element={
               <DocumentModuleGate>
@@ -88,7 +80,16 @@ export function App() {
               </>
             }
           />
-          <Route element={<AppLayout />}>
+          <Route element={<ClientNavigationLayout />}>
+            <Route
+              path="/documents"
+              element={
+                <DocumentModuleGate>
+                  <DocumentsPage />
+                </DocumentModuleGate>
+              }
+            />
+
             <Route
               path="/init"
               element={
@@ -185,4 +186,17 @@ function AuthenticatedWorkspace() {
 
 function InitPage() {
   return <Navigate to="/chat" replace />
+}
+
+// Native document browsers already have application navigation outside the view.
+function ClientNavigationLayout() {
+  const host = window as Window & {
+    documentHost?: unknown
+    ReactNativeWebView?: unknown
+  }
+  return host.documentHost || host.ReactNativeWebView ? (
+    <Outlet />
+  ) : (
+    <AppLayout />
+  )
 }

@@ -13,9 +13,9 @@ func TestAdminMeetingModuleControlsAuthenticatedLaunchWithoutRestart(t *testing.
 	admin := loginAsAdmin(t, server)
 	user := insertTestUser(t, db, "meeting-module@test.invalid", "Meeting user", store.UserStatusActive, time.Now())
 	cookie := loginAsUser(t, server, user.Email)
-	for _, address := range []string{"", "https://meet.example/", ""} {
+	for _, address := range []string{"", "https://meet.example/", "http://10.10.4.141:8090/", ""} {
 		response, body := putJSON(t, server, "/api/admin/settings/modules", map[string]any{
-			"document_service_url": "https://docs.example", "document_public_url": "", "meeting_public_url": address,
+			"document_service_url": "https://docs.example", "meeting_public_url": address,
 		}, admin)
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("save: %d %+v", response.StatusCode, body)

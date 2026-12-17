@@ -95,5 +95,5 @@ func (s *ExternalDocumentService) Capabilities() map[string]any {
 	if s == nil {
 		return map[string]any{"formats": OfficeFormats(), "enabled": false}
 	}
-	return map[string]any{"formats": OfficeFormats(), "enabled": s.Configured(), "editor_url": s.cfg.EditorURL, "provider": "external", "max_document_bytes": s.cfg.MaxDocumentBytes, "remote_auth": false}
+	return map[string]any{"formats": OfficeFormats(), "enabled": s.Configured(), "editor_url": s.cfg.ExternalURL, "provider": "external", "max_document_bytes": s.cfg.MaxDocumentBytes, "remote_auth": false}
 }

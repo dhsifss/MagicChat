@@ -91,6 +91,7 @@ func TestMigrationDirectoryContainsExpectedMigrations(t *testing.T) {
 		"00076_notification_self_threads.sql",
 		"00077_notification_delivery_metadata.sql",
 		"00078_meeting_module_settings.sql",
+		"00079_single_document_service_url.sql",
 	}
 	if len(matches) != len(want) {
 		t.Fatalf("migration file count = %d, want %d: %v", len(matches), len(want), matches)

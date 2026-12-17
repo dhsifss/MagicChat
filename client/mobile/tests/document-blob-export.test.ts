@@ -61,8 +61,15 @@ function screenFixture(
       node.name?.text === "DocumentWorkspaceScreen",
   );
   assert.ok(component);
+  const downloadsFactory = ast.statements.find(
+    (node) =>
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === "createDocumentDownloadRuntime",
+  );
+  assert.ok(downloadsFactory);
   const code = ts.transpileModule(
-    "exports.DocumentsScreen = " +
+    downloadsFactory.getText(ast) +
+      "\nexports.DocumentsScreen = " +
       component.getText(ast).replace(/^export\s+/, ""),
     {
       compilerOptions: {

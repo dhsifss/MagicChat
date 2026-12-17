@@ -1,3 +1,6 @@
+import { documentCardPresentation, type DocumentCardMetadata } from "../../../../../shared/resource-card"
+import { ResourceCardContent } from "@/components/resource-card-content"
+import { MeetingMessageCard } from "@/features/rtc/meeting-message-card"
 import { cardSummary } from "../../../../../shared/card-summary"
 import { cardDisplayTitle } from "../../../../../shared/card-title"
 import * as Clipboard from "expo-clipboard"
@@ -6,7 +9,7 @@ import { parseTaskLink } from "../../../../../shared/task-links"
 import { parseDocumentLink } from "../../../../../shared/document-workspace"
 import { useRouter } from "expo-router"
 import { memo, useRef, useState } from "react"
-import { Alert, Image, Linking, Pressable, View } from "react-native"
+import { Alert, Image, Linking, Platform, Pressable, View } from "react-native"
 import { Text } from "@/components/mi-sans-text"
 
 import type { ClientMessageBody, ClientVideoMessageBody } from "@/core/models"
@@ -73,6 +76,7 @@ export const MessageBody = memo(function MessageBody({
   const didLongPressResourceRef = useRef(false)
 
   if (body.type === "text") {
+    if (body.rtc) return <MeetingMessageCard reference={body.rtc} content={body.content} onLongPress={onMessageLongPress} />
     return (
       <CollapsibleMessageContent
         tone={bubbleTone}
@@ -121,12 +125,18 @@ export const MessageBody = memo(function MessageBody({
   if (body.type === "card") {
     return (
       <MessageLinkCard
+        format={body.format}
+        source={body.source}
         url={body.url}
         description={body.description}
         onLongPress={onMessageLongPress}
         onPress={body.url.trim() ? () => {
           const document = parseDocumentLink(body.url)
           if (document) {
+            if (Platform.OS === "web") {
+              window.open("/office/documents?" + new URLSearchParams(Object.entries(document).filter((entry): entry is [string,string] => typeof entry[1] === "string")), "_blank", "noopener,noreferrer")
+              return
+            }
             router.push({ pathname: "/office/documents", params: document })
             return
           }
@@ -541,6 +551,7 @@ function MessageLinkBody({ title, url, onLongPress, onPress }: {
 }
 
 function MessageLinkCard({
+  format, source,
   url,
   description,
   onLongPress,
@@ -552,10 +563,11 @@ function MessageLinkCard({
   onLongPress: () => void
   onPress?: () => void
   title: string
-}) {
+} & DocumentCardMetadata) {
   const { colors } = useXGUITheme()
   const task = parseTaskLink(url)
   const contact = parseContactLink(url)
+  const resource = documentCardPresentation({format,source,url,description})
   const compact = Boolean(task || contact)
   const details = cardSummary(description, task ? "task" : (contact?.type ?? "group"))
   const didLongPressRef = useRef(false)
@@ -586,6 +598,7 @@ function MessageLinkCard({
         alignItems: compact ? "center" : undefined,
       }}
     >
+      {resource ? <ResourceCardContent title={title} presentation={resource} /> : <>
       {compact && (
         <View style={{ flexShrink: 0 }}>
           <MessageContentIcon
@@ -655,6 +668,7 @@ function MessageLinkCard({
           </Text>
         ) : null}
       </View>
+    </>}
     </Pressable>
   )
 }

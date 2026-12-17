@@ -1,4 +1,4 @@
-import {participantID, participantMatches} from "@chaitin/magicmeet/participant"
+import {participantID, participantMatches} from "@/domain/rtc/participant"
 import {
   requireOptionalNativeModule,
   type EventSubscription,
@@ -9,7 +9,7 @@ import {
   type RTCController,
   type RTCSession,
   type RTCState,
-} from "@chaitin/magicmeet"
+} from "@/domain/rtc/rtc"
 
 export type CallAction = {
   scope: string

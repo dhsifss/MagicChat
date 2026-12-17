@@ -307,7 +307,7 @@ export type MessageReplyToResponse = {
 }
 
 export type TextMessageBodyResponse = {
- rtc?: import("@chaitin/magicmeet/rtc-record").RTCMessageReference
+  rtc?: import("../../../../shared/meeting-reference").MeetingReference
   content?: string
   type?: "text"
 }
@@ -334,7 +334,7 @@ export type LinkMessageBodyResponse = {
   url?: string
 }
 
-export type CardMessageBodyResponse = {
+export type CardMessageBodyResponse = import("../../../../shared/resource-card").DocumentCardMetadata & {
   description?: string
   title?: string
   type?: "card"
@@ -972,7 +972,7 @@ export type ClientMessageReplyTo = {
 }
 
 export type ClientTextMessageBody = {
- rtc?: import("@chaitin/magicmeet/rtc-record").RTCMessageReference
+  rtc?: import("../../../../shared/meeting-reference").MeetingReference
   content: string
   type: "text"
 }
@@ -999,7 +999,7 @@ export type ClientLinkMessageBody = {
   url: string
 }
 
-export type ClientCardMessageBody = {
+export type ClientCardMessageBody = import("../../../../shared/resource-card").DocumentCardMetadata & {
   description: string
   title: string
   type: "card"

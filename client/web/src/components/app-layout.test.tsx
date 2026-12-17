@@ -66,6 +66,34 @@ vi.mock("@/lib/client-data-api", () => ({
 }))
 
 describe("AppLayout", () => {
+  it("opens the document list inside the app and keeps navigation back to chat", async () => {
+    const user = userEvent.setup()
+    render(
+      <AppInfoContext.Provider
+        value={{
+          ...defaultAppInfo,
+          documentsEnabled: true,
+          setAuthenticated: vi.fn(),
+        }}
+      >
+        <MemoryRouter initialEntries={["/chat"]}>
+          <Routes>
+            <Route element={<AppLayout />}>
+              <Route path="/chat" element={<p>Chat fixture</p>} />
+              <Route path="/documents" element={<p>Document list fixture</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </AppInfoContext.Provider>
+    )
+    const documents = screen.getByRole("link", { name: "文档" })
+    expect(documents).not.toHaveAttribute("target")
+    await user.click(documents)
+    expect(screen.getByText("Document list fixture")).toBeInTheDocument()
+    await user.click(screen.getByRole("link", { name: "聊天" }))
+    expect(screen.getByText("Chat fixture")).toBeInTheDocument()
+  })
+
   it("does not include muted conversations in the global unread indicator", () => {
     mocks.clientData.conversations = [
       { notificationMuted: true, unreadCount: 8 },

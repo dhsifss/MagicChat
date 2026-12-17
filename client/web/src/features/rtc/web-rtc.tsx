@@ -1,8 +1,8 @@
 import { useCallback, type ReactNode } from "react"
-import type { RTCTransport } from "@chaitin/magicmeet"
+import type { MeetingLaunchRequest } from "../../../../shared/meeting-page"
 import { RTCProvider } from "./rtc-provider"
 export function WebRTC({ children }: { children: ReactNode }) {
-  const request: RTCTransport = useCallback(
+  const request: MeetingLaunchRequest = useCallback(
     async <T,>(path: string): Promise<T> => {
       const r = await fetch("/api/client" + path, {
         credentials: "include",
@@ -13,7 +13,7 @@ export function WebRTC({ children }: { children: ReactNode }) {
         throw new Error(p.error?.message ?? "会议服务不可用")
       return p.data as T
     },
-    [],
+    []
   )
   return <RTCProvider request={request}>{children}</RTCProvider>
 }

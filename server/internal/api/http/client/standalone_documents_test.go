@@ -16,7 +16,7 @@ func (s *standaloneConfig) DocumentConfig(context.Context) (config.MagicDocConfi
 }
 
 func TestStandaloneWorkspaceUsesCurrentConfigurationWithoutProviderRequests(t *testing.T) {
-	settings := &standaloneConfig{config.MagicDocConfig{Enabled: true, ExternalURL: "http://docs.internal:8080", EditorURL: "https://docs.example"}}
+	settings := &standaloneConfig{config.MagicDocConfig{Enabled: true, ExternalURL: "https://docs.example"}}
 	e := echo.New()
 	RegisterStandaloneDocuments(e.Group("/api/client"), settings, "https://chat.example")
 	get := func() *httptest.ResponseRecorder {
@@ -25,10 +25,10 @@ func TestStandaloneWorkspaceUsesCurrentConfigurationWithoutProviderRequests(t *t
 		return r
 	}
 	first := get()
-	if first.Code != 200 || !strings.Contains(first.Body.String(), "https://docs.example/studio/") || !strings.Contains(first.Body.String(), "http://docs.internal:8080") || !strings.Contains(first.Body.String(), "https://chat.example") {
+	if first.Code != 200 || !strings.Contains(first.Body.String(), "https://docs.example/studio/") || !strings.Contains(first.Body.String(), "https://chat.example") {
 		t.Fatalf("workspace: %d %s", first.Code, first.Body.String())
 	}
-	settings.value.EditorURL = "https://new.example"
+	settings.value.ExternalURL = "https://new.example"
 	next := get()
 	if next.Code != 200 || !strings.Contains(next.Body.String(), "https://new.example/studio/") {
 		t.Fatalf("updated workspace: %s", next.Body.String())

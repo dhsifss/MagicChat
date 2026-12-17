@@ -52,7 +52,7 @@ func officeFixture(t *testing.T) (*ExternalDocumentService, *Service, *gorm.DB, 
 		t.Fatal(err)
 	}
 	blobs := &memoryOfficeStorage{data: map[string][]byte{}}
-	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://docs.example", EditorURL: "https://docs.example"}, blobs)
+	office := NewExternalDocumentService(db, config.MagicDocConfig{Enabled: true, ExternalURL: "http://docs.example"}, blobs)
 	return office, NewService(Dependencies{DB: db, Provider: office}), db, user, login, project, blobs
 }
 func createOffice(t *testing.T, service *Service, user store.User, login store.UserSession, project store.Project) Document {

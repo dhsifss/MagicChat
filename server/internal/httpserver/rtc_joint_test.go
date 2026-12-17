@@ -304,6 +304,9 @@ func TestRTCJointServices(t *testing.T) {
 	command.Stderr = logFile
 	vars := map[string]string{"DATABASE_URL": meetDSN, "MEET_ORIGIN": meetOrigin, "MEET_LISTEN": meetHTTP, "MAGICCHAT_ISSUER": chatOrigin, "MAGICCHAT_CLIENT_ID": "magicmeet-joint", "MAGICCHAT_CLIENT_GENERATION": strconv.FormatInt(state.Clients[0].Generation, 10), "MAGICCHAT_CLIENT_SECRET_FILE": filepath.Join(dir, "oidc-client-secret"), "OIDC_CA_FILE": filepath.Join(dir, "ca.pem"), "MEET_ENCRYPTION_KEY": strings.Repeat("12", 32), "MEET_ENCRYPTION_KEY_ID": "joint", "MEET_CSRF_KEY": strings.Repeat("34", 32), "MEET_MEDIA_ORIGINS": meetOrigin + "," + chatOrigin, "RTC_ENABLED": "true", "RTC_CAPACITY_VERIFIED": "true", "RTC_MAX_ROOMS": "10", "RTC_MAX_SEATS": "100", "RTC_MAX_ADMISSIONS": "100", "RTC_MAX_INVITATIONS": "100", "RTC_MAX_NOTIFICATION_DELIVERIES": "1000", "RTC_CREDENTIAL_KEY": strings.Repeat("56", 32), "LIVEKIT_URL": "wss" + strings.TrimPrefix(meetOrigin, "https"), "LIVEKIT_INTERNAL_URL": os.Getenv("LIVEKIT_TEST_URL"), "LIVEKIT_API_KEY": os.Getenv("LIVEKIT_TEST_API_KEY"), "LIVEKIT_API_SECRET": os.Getenv("LIVEKIT_TEST_API_SECRET")}
 	// Inherit executable/system settings, but explicitly replace test configuration.
+	if static := os.Getenv("MAGICMEET_TEST_WEB"); static != "" {
+		vars["MEET_STATIC_DIR"] = static
+	}
 	for _, e := range os.Environ() {
 		k, _, _ := strings.Cut(e, "=")
 		if _, ok := vars[k]; !ok {

@@ -89,7 +89,7 @@ try {
   run("simctl", "terminate", device, bundle)
   run("simctl", "launch", device, bundle)
   await until(async () => (await api("/status")).events.some(e => e.event === "boot" && e.restored), "persisted account restoration")
-  await flow("answer", '- tapOn:\n    text: "打开"\n    optional: true\n- launchApp:\n    stopApp: false\n- extendedWaitUntil:\n    visible:\n      id: "rtc-accept"\n    timeout: 10000\n- tapOn:\n    id: "rtc-accept"\n- extendedWaitUntil:\n    visible: ".*通话中.*"\n    timeout: 20000\n- takeScreenshot: ios-connected', async () => {
+  await flow("answer", '- tapOn:\n    text: "打开"\n    optional: true\n- launchApp:\n    stopApp: false\n- extendedWaitUntil:\n    visible:\n      text: "接听"\n    timeout: 10000\n- tapOn:\n    text: "接听"\n- extendedWaitUntil:\n    visible: ".*已连接.*"\n    timeout: 20000\n- takeScreenshot: ios-connected', async () => {
     await api("/incoming", {})
     // callservicesd opens the simulator's URL host. Return to the real app
     // outside XCTest, which cannot query its old app while another is active.
@@ -103,7 +103,7 @@ try {
   await flow("microphone", '- tapOn: "开启麦克风"\n- takeScreenshot: ios-microphone-active')
   await until(async () => (await api("/status")).receivedPackets >= 20, "microphone RTP reaches caller")
   const media = await api("/status")
-  await flow("hangup", '- tapOn: "挂断"\n- tapOn: "确认"\n- tapOn: "关闭"\n- extendedWaitUntil:\n    visible: ".*消息.*"\n    timeout: 15000\n- takeScreenshot: ios-clean')
+  await flow("hangup", '- tapOn: "离开会议"\n- tapOn: "关闭"\n- extendedWaitUntil:\n    visible: ".*消息.*"\n    timeout: 15000\n- takeScreenshot: ios-clean')
   await until(async () => { const x = await api("/status"); return x.activeLeases === 0 && x.unconfirmedRooms === 0 }, "lease and SFU cleanup")
   console.log(`PASS iOS production app: persisted account, incoming UI, native bidirectional RTP (received ${Math.max(...media.events.filter(e => e.event === "audio").map(e => e.packets))}, caller received ${media.receivedPackets}), consent and hangup cleanup`)
   console.log("UI artifacts: " + directory)

@@ -1,17 +1,17 @@
 # 即应 Web 客户端
 
-基于 React、TypeScript、Vite 和 Tailwind CSS，通话媒体与部分逻辑和桌面端共享。项目总览见[仓库说明](../../README.md)，专项设计与部署入口见[文档目录](../../docs/README.md)。
+基于 React、TypeScript、Vite 和 Tailwind CSS，会议界面通过独立页面接入。项目总览见[仓库说明](../../README.md)，专项设计与部署入口见[文档目录](../../docs/README.md)。
 
 ## 本地开发
 
-先在仓库根执行 `git submodule update --init --recursive`，再在本目录使用 pnpm 10.32.1 及现有锁文件安装依赖：
+在本目录使用 pnpm 10.32.1 及现有锁文件安装依赖：
 
 ```sh
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-安装会构建固定于 `vendor/magicmeet` 的共享 SDK，并通过 workspace 注入宿主。手动修改或更新子模块提交后，执行 `pnpm build:meet-sdk` 重新构建；接入方式见[会议部署说明](../../docs/rtc/deployment.md)。
+会议界面由配置的独立会议站提供，本客户端仅维护嵌入容器与入口。安装和构建不需要会议服务源码，接入方式见[会议部署说明](../../docs/rtc/deployment.md)。
 
 开发地址为 `http://localhost:20070`，业务API和WebSocket默认代理至 `http://localhost:20080`。需要连接其他开发服务时设置 `TARGET`，例如：
 

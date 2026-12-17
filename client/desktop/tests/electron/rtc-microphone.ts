@@ -1,7 +1,6 @@
 // Opt-in physical microphone test. Audio stays in memory and both peers are in
 // this renderer; nothing is recorded or uploaded to a server.
 import { createLocalAudioTrack, type LocalAudioTrack } from "livekit-client"
-import { BrowserRTCMedia } from "../../src/renderer/features/rtc/browser-media"
 
 async function waitFor(check: () => boolean | Promise<boolean>, label: string) {
   const deadline = Date.now() + 15000
@@ -26,17 +25,18 @@ button.onclick = async () => {
   const receiver = new RTCPeerConnection({ iceServers: [] })
   const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
   try {
-    // Observe real capture returned to the production preflight; its shutdown
+    // Observe real capture returned by the browser; stopping the preflight
     // must release every acquired track. The device API itself is not mocked.
     navigator.mediaDevices.getUserMedia = async (constraints) => {
       const stream = await getUserMedia(constraints)
       observed.push(...stream.getTracks())
       return stream
     }
-    await new BrowserRTCMedia().requestPermissions(false)
+    const preflight = await navigator.mediaDevices.getUserMedia({ audio: true })
+    preflight.getTracks().forEach(track => track.stop())
     const preflightClosed =
       observed.length > 0 && observed.every((track) => track.readyState === "ended")
-    requireResult(preflightClosed, "production microphone preflight retained a live device track")
+    requireResult(preflightClosed, "microphone preflight retained a live device track")
     local = await createLocalAudioTrack()
     requireResult(local.mediaStreamTrack.readyState === "live", "physical audio track is not live")
     requireResult(local.mediaStreamTrack.enabled, "physical audio track is disabled")

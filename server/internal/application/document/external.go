@@ -61,9 +61,6 @@ func (s *ExternalDocumentService) ExternalSourceSnapshot(ctx context.Context, us
 // not claim to authenticate a caller who opens the external studio directly.
 func (s *ExternalDocumentService) remote(ctx context.Context, method, resource, contentType string, body io.Reader) ([]byte, error) {
 	origin := s.cfg.ExternalURL
-	if strings.HasPrefix(resource, "/example/") && s.cfg.EditorURL != "" {
-		origin = s.cfg.EditorURL
-	}
 	req, err := http.NewRequestWithContext(ctx, method, origin+resource, body)
 	if err != nil {
 		return nil, err
@@ -327,7 +324,7 @@ func (s *ExternalDocumentService) externalURL(doc store.Document, key string) Ex
 		field = "doc"
 		value = strings.TrimPrefix(key, "rich:")
 	}
-	return ExternalSession{DocumentID: doc.ID, RemoteKey: key, URL: s.cfg.EditorURL + "/studio/?" + url.Values{field: {value}}.Encode(), RemoteAuth: false}
+	return ExternalSession{DocumentID: doc.ID, RemoteKey: key, URL: s.cfg.ExternalURL + "/studio/?" + url.Values{field: {value}}.Encode(), RemoteAuth: false}
 }
 
 func (s *ExternalDocumentService) externalSource(ctx context.Context, tx *gorm.DB, doc store.Document, seed ExternalSeed) ([]byte, string, error) {

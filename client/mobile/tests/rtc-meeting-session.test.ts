@@ -96,7 +96,12 @@ function harness(
         })
       }
       assert.ok(
-        ["https://meet.test", "https://replacement.test"].includes(
+        [
+          "https://meet.test",
+          "https://replacement.test",
+          "http://meet.test",
+          "http://10.10.4.141:18084",
+        ].includes(
           new URL(url).origin,
         ),
       )
@@ -247,18 +252,24 @@ for (const configuration of [
       await assert.rejects(h.request.request("/rtc/preferences"), /尚未配置/)
   })
 
-for (const url of ["https://MEET.TEST:443", "https://meet.test/"])
+for (const [url, expected] of [
+  ["https://MEET.TEST:443", "https://meet.test"],
+  ["https://meet.test/", "https://meet.test"],
+  ["http://MEET.TEST:80/", "http://meet.test"],
+  ["http://10.10.4.141:18084/", "http://10.10.4.141:18084"],
+])
   test(`accepts structurally valid meeting origin ${url}`, async () => {
     const h = harness({ launchURL: url })
     await h.request.request("/rtc/preferences")
-    assert.equal(h.request.origin, "https://meet.test")
+    assert.equal(h.request.origin, expected)
+    assert.equal(h.calls.at(-1)?.url, `${expected}/api/v1/preferences`)
   })
 for (const url of [
   "https://user:pass@meet.test",
   "https://meet.test/path",
   "https://meet.test?token=secret",
   "https://meet.test#fragment",
-  "http://meet.test",
+  "ftp://meet.test",
 ])
   test(`rejects invalid configured meeting origin ${url}`, async () => {
     const h = harness({ launchURL: url })

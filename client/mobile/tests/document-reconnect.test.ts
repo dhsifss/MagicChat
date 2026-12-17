@@ -47,6 +47,8 @@ function fixture(dirty: boolean) {
     },
     Alert: { alert: (...args: any[]) => dialogs.push(args) },
     setDirty: (value: boolean) => dirtyChanges.push(value),
+    setSource() {},
+    setError() {},
     setAttempt: (update: (value: number) => number) => {
       attempt = update(attempt);
     },

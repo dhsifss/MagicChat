@@ -4,7 +4,9 @@
 
 ## 配置
 
-进入管理后台 **设置 → 功能模块**（`/settings/modules`），填写“会议服务地址”。地址使用独立会议站的 HTTPS origin，仅包含协议、主机和端口；本机测试允许 `http://localhost` 或 `http://127.0.0.1`。客户端需能直接访问该地址。
+进入管理后台 **设置 → 功能模块**（`/settings/modules`），填写“会议服务地址”。地址支持 HTTP 和 HTTPS，仅包含协议、主机和端口，例如 `http://10.10.4.141:18084`。客户端需能直接访问该地址。
+
+HTTPS 聊天页面无法嵌入 HTTP 会议页面。Web 和移动 Web 会显示独立窗口入口，也可将会议地址配置为 HTTPS 后继续嵌入。
 
 地址留空并保存后，Web、桌面和移动端隐藏通话、发起会议、会议记录操作及来电设置入口，已有聊天记录保留。客户端启动、回到前台及每三十秒刷新配置；进行中的通话仍可离开或挂断。保存配置无需重启服务。
 
@@ -31,21 +33,22 @@
 
 ## 运行行为
 
-未配置会议站地址时，各端会议相关入口隐藏。Web、桌面及移动 Web 在新窗口打开会议站，使用会议站的浏览器 OIDC 登录；原生手机端自动登录并直接访问该公开地址，不需要内部连接或客户端证书。进行中的原生会议固定其服务地址，配置变更或清空不会将凭据续期及离会请求转发到其他服务。
+未配置会议站地址时，各端会议入口隐藏。Web 与移动 Web 在聊天界面内加载会议页，并提供独立窗口入口。会议站自动允许其 OIDC issuer 所在的聊天站嵌入，浏览器还需授予摄像头、麦克风及屏幕捕获权限；第三方 Cookie 或登录弹窗受限时使用独立窗口。
 
-## 共享客户端源码
+桌面使用独立、账号隔离的会议窗口。原生手机端加载会议站提供的 `/embed/native` 页面，原生通话运行时保持后台媒体和系统接听能力。更新客户端前先部署支持该页面及 v1 容器桥接的会议站；页面加载失败或进程回收时可重试，原生通话不因页面重载而结束。
 
-`vendor/magicmeet` 是固定提交的 Git submodule，各客户端只将其中的 `packages/client` 纳入独立 pnpm workspace，以 `workspace:*` 引入。构建不依赖 npm 发布或 SDK 压缩包。
+进行中的原生会议固定其服务地址，配置变更不会将凭据续期或离会请求发送到其他服务。账号切换关闭旧会议容器、运行时和登录会话。
+
+## 客户端构建
+
+各客户端独立安装与构建，不需要会议服务源码、子模块或外部客户端包。Web 和桌面端只加载配置的会议页面；原生手机端的通话运行时位于 `client/mobile/src/domain/rtc`，负责后台连接、恢复和媒体策略，平台适配位于 `client/mobile/src/features/rtc`。
+
+在对应客户端目录执行：
 
 ```sh
-git submodule update --init --recursive
-cd client/web # 桌面和原生端分别使用 client/desktop、client/mobile
 pnpm install --frozen-lockfile
-node ../../scripts/verify-meet-client.mjs
+pnpm typecheck
+pnpm test
 ```
 
-Web 和移动端使用 pnpm 10.32.1，桌面端使用 pnpm 11.1.3。安装后自动构建共享 SDK。各 workspace 启用 `injectWorkspacePackages`、关闭 `dedupeInjectedDeps`，为各宿主保留自身的 React、React DOM 和 LiveKit 运行时，避免交叉安装后重新链接到共享源码依赖；SDK 构建后同步编译产物。更新子模块固定提交后，在每个客户端执行 `pnpm build:meet-sdk`、类型检查和测试，重新生成受影响的锁文件。
-
-CI checkout 必须启用 `submodules: recursive`。Web Docker 构建复制子模块的客户端源码并执行同一安装/编译流程，开发、测试和发行不依赖同级仓库目录。
-
-通知内容、原邀请 UUID、原截止和操作键在重试中保持稳定。检查接口的超时或数据库错误必须重试，明确拒绝才抑制投递。父登录退出、群成员撤销和会议结束后的连接清理由会议权威执行。
+Web 和移动端使用 pnpm 10.32.1，桌面端使用 pnpm 11.1.3。CI 和 Web Docker 构建仅使用本仓库源码及各端锁文件，不拉取会议服务源码。
