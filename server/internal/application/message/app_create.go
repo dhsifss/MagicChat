@@ -11,7 +11,6 @@ import (
 	"app/internal/application/directmessagepolicy"
 	"app/internal/store"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -29,7 +28,9 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 	mentionedUserIDs := []string{}
 	choiceUserIDs := []string{}
 
-	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// App send IDs are reserved per app, including sends addressed by target user.
+	key := linkSendKey{senderType: store.MessageSenderTypeApp, senderID: cmd.AppID, clientMessageID: cmd.ClientMessageID}
+	err = s.runSendTransaction(ctx, key, sendBody{raw: cmd.Body, finalize: cmd.Finalize}, func(tx *gorm.DB, finish finishSendBody) error {
 		app, err := appapp.LockUsableApp(tx, cmd.AppID)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -129,7 +130,7 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 		if err := validateReplyToMessage(tx, cmd.ConversationID, visibleFromSeq, replyToMessageID); err != nil {
 			return err
 		}
-		finalBody, summary, err := cmd.Finalize(ctx, cmd.Body)
+		finalBody, summary, err := finish()
 		if err != nil {
 			return err
 		}
@@ -141,7 +142,6 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 			return err
 		}
 		message = store.Message{
-			ID: uuid.NewString(), ConversationID: cmd.ConversationID, Seq: conversation.LastMessageSeq + 1,
 			SenderType: store.MessageSenderTypeApp, SenderID: &cmd.AppID, ClientMessageID: &cmd.ClientMessageID,
 			ReplyToMessageID: replyToMessageID, Body: finalBody, Summary: summary, CreatedAt: now, UpdatedAt: now,
 		}
@@ -151,13 +151,7 @@ func (s *Service) CreateAsApp(ctx context.Context, cmd CreateAsAppCommand) (Crea
 			message.DelegatedByID = &cmd.ActorID
 			message.DelegatedByName = actor.Name
 		}
-		if err := tx.Create(&message).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&store.Conversation{}).Where("id = ?", cmd.ConversationID).Updates(map[string]any{
-			"last_message_at": message.CreatedAt, "last_message_id": message.ID,
-			"last_message_seq": message.Seq, "last_message_summary": message.Summary, "updated_at": now,
-		}).Error; err != nil {
+		if err := store.AppendMessagesTx(tx, &conversation, &message); err != nil {
 			return err
 		}
 		mentionedUserIDs, err = updateConversationMentionedSeq(tx, access, message.Seq, finalBody, now)
@@ -210,9 +204,23 @@ func (s *Service) CreateDelegated(ctx context.Context, cmd CreateDelegatedComman
 	mentionedUserIDs := []string{}
 	choiceUserIDs := []string{}
 
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	key := linkSendKey{store.MessageSenderTypeUser, cmd.AccountID, cmd.ConversationID, cmd.ClientMessageID}
+	err := s.runSendTransaction(ctx, key, sendBody{raw: cmd.Body, finalize: cmd.Finalize}, func(tx *gorm.DB, finish finishSendBody) error {
+		// A preview may have outlived the grant checked by the request handler.
+		if _, err := appapp.LockUsableApp(tx, cmd.DelegatedBy.ID); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errConversationAccessDenied
+			}
+			return err
+		}
 		access, err := loadUserConversationAccess(tx, cmd.ConversationID, cmd.AccountID, true)
 		if err != nil {
+			return err
+		}
+		if err := authorizeRunAsTrigger(tx, RunAsTriggerCommand{
+			ActorID: cmd.AccountID, ActorType: store.MessageSenderTypeUser, AppID: cmd.DelegatedBy.ID,
+			TriggerMessageID: cmd.TriggerMessageID, AuthorizationConversationID: cmd.AuthorizationConversationID,
+		}); err != nil {
 			return err
 		}
 		conversation := access.Context.Conversation
@@ -229,7 +237,7 @@ func (s *Service) CreateDelegated(ctx context.Context, cmd CreateDelegatedComman
 			message = existing
 			return advanceUserConversationReadSeq(tx, access.Context, cmd.AccountID, existing.Seq, &existing.ID, time.Now().UTC())
 		}
-		finalBody, summary, err := cmd.Finalize(ctx, cmd.Body)
+		finalBody, summary, err := finish()
 		if err != nil {
 			return err
 		}
@@ -237,18 +245,11 @@ func (s *Service) CreateDelegated(ctx context.Context, cmd CreateDelegatedComman
 		delegatedByID := cmd.DelegatedBy.ID
 		now := time.Now().UTC()
 		message = store.Message{
-			ID: uuid.NewString(), ConversationID: cmd.ConversationID, Seq: conversation.LastMessageSeq + 1,
 			SenderType: store.MessageSenderTypeUser, SenderID: &cmd.AccountID, ClientMessageID: &cmd.ClientMessageID,
 			DelegatedByType: &delegatedByType, DelegatedByID: &delegatedByID, DelegatedByName: cmd.DelegatedBy.Name,
 			Body: finalBody, Summary: summary, CreatedAt: now, UpdatedAt: now,
 		}
-		if err := tx.Create(&message).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&store.Conversation{}).Where("id = ?", cmd.ConversationID).Updates(map[string]any{
-			"last_message_at": message.CreatedAt, "last_message_id": message.ID,
-			"last_message_seq": message.Seq, "last_message_summary": message.Summary, "updated_at": now,
-		}).Error; err != nil {
+		if err := store.AppendMessagesTx(tx, &conversation, &message); err != nil {
 			return err
 		}
 		if err := advanceUserConversationReadSeq(tx, access.Context, cmd.AccountID, message.Seq, &message.ID, now); err != nil {
@@ -290,6 +291,10 @@ func newAppCreateResultMessage(message store.Message) Message {
 }
 
 func mapAppCreateError(err error) error {
+	var applicationError *Error
+	if errors.As(err, &applicationError) {
+		return applicationError
+	}
 	switch {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return NotFoundError("会话不存在", err)

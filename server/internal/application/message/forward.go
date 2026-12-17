@@ -21,6 +21,7 @@ import (
 const (
 	maxForwardBundleDepth         = 5
 	maxForwardSummaryPreviewRunes = 100
+	maxForwardBundleBytes         = 1 << 20
 	messageTypeForwardBundle      = "forward_bundle"
 )
 
@@ -433,6 +434,9 @@ func buildForwardMessageDrafts(cmd normalizedForwardCommand, sources []preparedF
 	if cmd.Mode == ForwardModeSeparate {
 		drafts := make([]forwardMessageDraft, 0, len(sources))
 		for _, source := range sources {
+			if source.Metrics.BundleDepth > 0 && len(source.Body) > maxForwardBundleBytes {
+				return nil, fmt.Errorf("单条合并转发内容不能超过 1 MiB")
+			}
 			drafts = append(drafts, forwardMessageDraft{
 				Body: source.Body, ClientMessageID: "forward:" + cmd.ClientForwardID + ":" + source.MessageID, Summary: source.Summary,
 			})
@@ -441,10 +445,15 @@ func buildForwardMessageDrafts(cmd normalizedForwardCommand, sources []preparedF
 	}
 	items := make([]forwardBundleItem, 0, len(sources))
 	metrics := ForwardBodyMetrics{BundleDepth: 1}
+	var bodyBytes int
 	for _, source := range sources {
+		bodyBytes += len(source.Body)
+		if bodyBytes > maxForwardBundleBytes {
+			return nil, fmt.Errorf("单条合并转发内容不能超过 1 MiB")
+		}
 		items = append(items, forwardBundleItem{
 			Body: source.Body, SenderName: source.SenderName, SenderType: source.SenderType,
-			SentAt: source.SentAt, Summary: source.Summary,
+			SentAt: source.SentAt, Summary: truncateForwardSummary(source.Summary, maxForwardSummaryPreviewRunes),
 		})
 		metrics.BundleDepth = max(metrics.BundleDepth, source.Metrics.BundleDepth+1)
 	}
@@ -454,6 +463,9 @@ func buildForwardMessageDrafts(cmd normalizedForwardCommand, sources []preparedF
 	body, err := json.Marshal(forwardBundleMessageBody{ItemCount: len(items), Items: items, Type: messageTypeForwardBundle})
 	if err != nil {
 		return nil, err
+	}
+	if len(body) > maxForwardBundleBytes {
+		return nil, fmt.Errorf("单条合并转发内容不能超过 1 MiB")
 	}
 	return []forwardMessageDraft{{
 		Body: body, ClientMessageID: "forward:" + cmd.ClientForwardID, Summary: forwardBundleSummary(items),
@@ -488,12 +500,19 @@ func truncateForwardSummary(content string, limit int) string {
 
 func (s *Service) createForwardedMessagesForTarget(ctx context.Context, user store.User, conversationID string, drafts []forwardMessageDraft) ([]store.Message, error) {
 	var messages []store.Message
-	var createdMessages []store.Message
+	var createdMessages []*store.Message
 	var memberUserIDs []string
 	var appEvents []AppEvent
-	appEventLockHeld := false
 
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		bodies := make([]json.RawMessage, len(drafts))
+		for i, draft := range drafts {
+			bodies[i] = draft.Body
+		}
+		plan, err := lockSendApps(tx, conversationID, user.ID, bodies...)
+		if err != nil {
+			return err
+		}
 		access, err := loadUserConversationAccess(tx, conversationID, user.ID, true)
 		if err != nil {
 			return err
@@ -539,32 +558,22 @@ func (s *Service) createForwardedMessagesForTarget(ctx context.Context, user sto
 		}
 
 		now := time.Now().UTC()
-		messages = make([]store.Message, 0, len(drafts))
-		for _, draft := range drafts {
+		messages = make([]store.Message, len(drafts))
+		for i, draft := range drafts {
 			if existing, ok := existingByClientID[draft.ClientMessageID]; ok {
-				messages = append(messages, existing)
+				messages[i] = existing
 				continue
 			}
 			clientMessageID := draft.ClientMessageID
-			message := store.Message{
-				ID: uuid.NewString(), ConversationID: conversationID, Seq: conversation.LastMessageSeq + 1,
+			messages[i] = store.Message{
 				SenderType: store.MessageSenderTypeUser, SenderID: &user.ID, ClientMessageID: &clientMessageID,
 				Body: draft.Body, Summary: draft.Summary, CreatedAt: now, UpdatedAt: now,
 			}
-			if err := tx.Create(&message).Error; err != nil {
-				return err
-			}
-			conversation.LastMessageSeq = message.Seq
-			messages = append(messages, message)
-			createdMessages = append(createdMessages, message)
+			createdMessages = append(createdMessages, &messages[i])
 		}
 
 		if len(createdMessages) > 0 {
-			lastMessage := createdMessages[len(createdMessages)-1]
-			if err := tx.Model(&store.Conversation{}).Where("id = ?", conversationID).Updates(map[string]any{
-				"last_message_at": lastMessage.CreatedAt, "last_message_id": lastMessage.ID,
-				"last_message_seq": lastMessage.Seq, "last_message_summary": lastMessage.Summary, "updated_at": now,
-			}).Error; err != nil {
+			if err := store.AppendMessagesTx(tx, &conversation, createdMessages...); err != nil {
 				return err
 			}
 			ids, err := loadConversationDeliveryUserIDs(tx, access.Context)
@@ -573,12 +582,8 @@ func (s *Service) createForwardedMessagesForTarget(ctx context.Context, user sto
 			}
 			memberUserIDs = ids
 			if conversation.Kind == store.ConversationKindApp || conversation.Kind == store.ConversationKindTopic {
-				if s.appEventLocker != nil {
-					s.appEventLocker.Lock()
-					appEventLockHeld = true
-				}
 				for _, message := range createdMessages {
-					events, err := createAppMessageEventOutbox(tx, access.Context, user, message)
+					events, err := createAppMessageEventOutbox(tx, access.Context, user, *message, plan)
 					if err != nil {
 						return err
 					}
@@ -597,19 +602,16 @@ func (s *Service) createForwardedMessagesForTarget(ctx context.Context, user sto
 		}
 		return nil
 	})
-	if appEventLockHeld {
-		defer s.appEventLocker.Unlock()
-	}
 	if err != nil {
 		return nil, err
 	}
 
 	for _, storedMessage := range createdMessages {
-		message := newMessage(storedMessage)
+		message := newMessage(*storedMessage)
 		if s.notifications != nil {
 			deliveries := make([]Delivery, 0, len(memberUserIDs))
 			for _, userID := range memberUserIDs {
-				converted, viewErr := newMessageForUser(s.db.WithContext(ctx), storedMessage, userID)
+				converted, viewErr := newMessageForUser(s.db.WithContext(ctx), *storedMessage, userID)
 				if viewErr != nil {
 					converted = message
 				}

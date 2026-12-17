@@ -2,7 +2,6 @@ package message
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -39,8 +38,7 @@ func (s *Service) Create(ctx context.Context, cmd CreateCommand) (CreateResult, 
 	}
 
 	return s.createFinalizedMessage(
-		ctx, cmd.AccountID, conversationID, clientMessageID, replyToMessageID, preparedBody,
-		s.bodies.Finalize,
+		ctx, cmd.AccountID, conversationID, clientMessageID, replyToMessageID, sendBody{raw: preparedBody, finalize: s.bodies.Finalize},
 	)
 }
 
@@ -58,10 +56,7 @@ func (s *Service) CreatePrepared(ctx context.Context, cmd CreatePreparedCommand)
 		return CreateResult{}, InvalidRequestError(err.Error(), err)
 	}
 	return s.createFinalizedMessage(
-		ctx, cmd.AccountID, conversationID, clientMessageID, replyToMessageID, cmd.Body,
-		func(_ context.Context, body json.RawMessage) (json.RawMessage, string, error) {
-			return body, cmd.Summary, nil
-		},
+		ctx, cmd.AccountID, conversationID, clientMessageID, replyToMessageID, sendBody{raw: cmd.Body, summary: cmd.Summary},
 	)
 }
 
@@ -111,23 +106,17 @@ func (s *Service) PrepareUpload(ctx context.Context, cmd PrepareUploadCommand) (
 	return PrepareUploadResult{}, nil
 }
 
-type finalizeBodyFunc func(context.Context, json.RawMessage) (json.RawMessage, string, error)
-
 func (s *Service) createFinalizedMessage(
 	ctx context.Context,
 	accountID string,
 	conversationID string,
 	clientMessageID string,
 	replyToMessageID *string,
-	body json.RawMessage,
-	finalize finalizeBodyFunc,
+	body sendBody,
 ) (CreateResult, error) {
-	stored, created, memberUserIDs, mentionedUserIDs, choiceUserIDs, events, lockHeld, err := s.createUserMessage(
-		ctx, accountID, conversationID, clientMessageID, replyToMessageID, body, finalize,
+	stored, created, memberUserIDs, mentionedUserIDs, choiceUserIDs, events, err := s.createUserMessage(
+		ctx, accountID, conversationID, clientMessageID, replyToMessageID, body,
 	)
-	if lockHeld {
-		defer s.appEventLocker.Unlock()
-	}
 	if err != nil {
 		return CreateResult{}, mapCreateError(err)
 	}
@@ -167,18 +156,21 @@ func (s *Service) createUserMessage(
 	conversationID string,
 	clientMessageID string,
 	replyToMessageID *string,
-	body json.RawMessage,
-	finalize finalizeBodyFunc,
-) (store.Message, bool, []string, []string, []string, []AppEvent, bool, error) {
+	body sendBody,
+) (store.Message, bool, []string, []string, []string, []AppEvent, error) {
 	var created bool
 	var message store.Message
 	var events []AppEvent
-	lockHeld := false
 	memberUserIDs := []string{}
 	mentionedUserIDs := []string{}
 	choiceUserIDs := []string{}
 
-	err := s.db.Transaction(func(tx *gorm.DB) error {
+	key := linkSendKey{store.MessageSenderTypeUser, userID, conversationID, clientMessageID}
+	err := s.runSendTransaction(ctx, key, body, func(tx *gorm.DB, finish finishSendBody) error {
+		plan, err := lockSendApps(tx, conversationID, userID, body.raw)
+		if err != nil {
+			return err
+		}
 		access, err := loadUserConversationAccess(tx, conversationID, userID, true)
 		if err != nil {
 			return err
@@ -203,24 +195,17 @@ func (s *Service) createUserMessage(
 		if err := validateReplyToMessage(tx, conversationID, access.visibleFromSeq(), replyToMessageID); err != nil {
 			return err
 		}
-		finalBody, summary, err := finalize(ctx, body)
+		finalBody, summary, err := finish()
 		if err != nil {
 			return err
 		}
 		now := time.Now().UTC()
 		message = store.Message{
-			ID: uuid.NewString(), ConversationID: conversationID, Seq: conversation.LastMessageSeq + 1,
 			SenderType: store.MessageSenderTypeUser, SenderID: &userID, ClientMessageID: &clientMessageID,
 			ReplyToMessageID: replyToMessageID, Body: finalBody, Summary: summary,
 			CreatedAt: now, UpdatedAt: now,
 		}
-		if err := tx.Create(&message).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&store.Conversation{}).Where("id = ?", conversationID).Updates(map[string]any{
-			"last_message_at": message.CreatedAt, "last_message_id": message.ID,
-			"last_message_seq": message.Seq, "last_message_summary": message.Summary, "updated_at": now,
-		}).Error; err != nil {
+		if err := store.AppendMessagesTx(tx, &conversation, &message); err != nil {
 			return err
 		}
 		if err := advanceUserConversationReadSeq(tx, access.Context, userID, message.Seq, &message.ID, now); err != nil {
@@ -243,18 +228,10 @@ func (s *Service) createUserMessage(
 		if err := tx.First(&sender, "id = ?", userID).Error; err != nil {
 			return err
 		}
-		converted := newMessage(message)
-		if s.beforeAppEventLock != nil {
-			s.beforeAppEventLock(converted)
-		}
-		if s.appEventLocker != nil {
-			s.appEventLocker.Lock()
-			lockHeld = true
-		}
-		events, err = createAppMessageEventOutbox(tx, access.Context, sender, message)
+		events, err = createAppMessageEventOutbox(tx, access.Context, sender, message, plan)
 		return err
 	})
-	return message, created, memberUserIDs, mentionedUserIDs, choiceUserIDs, events, lockHeld, err
+	return message, created, memberUserIDs, mentionedUserIDs, choiceUserIDs, events, err
 }
 
 func ensureConversationSendable(db *gorm.DB, conversation store.Conversation) error {

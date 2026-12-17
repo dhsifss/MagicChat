@@ -14,6 +14,9 @@ export const ACCOUNT_DATA_CHANNELS = {
   rtc: "desktop-next:v1:rtc-request",
   initialize: "desktop-next:v1:account-data-initialize",
   refreshAll: "desktop-next:v1:account-data-refresh-all",
+  getSyncState: "desktop-next:v1:account-data-sync-state-get",
+  retryRealtime: "desktop-next:v1:account-data-realtime-retry",
+  leaveRealtime: "desktop-next:v1:account-data-realtime-leave",
   getProfile: "desktop-next:v1:account-profile-get",
   resolveContact: "desktop-next:v1:contact-profile-resolve",
   updateProfile: "desktop-next:v1:account-profile-update",
@@ -98,7 +101,12 @@ export const ACCOUNT_DATA_CHANNELS = {
 export type AccountDataDomain = "conversations" | "messages" | "contacts"
 export type AccountDataSyncEvent = {
   targetId: string
-  state: "loading" | "ready"
+  state: "loading" | "ready" | "failed"
+  phase?: "connecting" | "waiting" | "synchronizing"
+  attempt?: number
+  nextRetryAt?: number
+  error?: { code: string; message: string }
+  revision?: number
 }
 export type MessageSendFailure = {
   conversationId: string
@@ -813,6 +821,9 @@ export interface AccountDataBridge {
   rtc(input: RTCRequestInput): Promise<AuthResult<unknown>>
   initialize(targetId: string): Promise<AuthResult<null>>
   refreshAll(targetId: string): Promise<AuthResult<null>>
+  getSyncState(targetId: string): Promise<AuthResult<AccountDataSyncEvent>>
+  retryRealtime(targetId: string): Promise<AuthResult<null>>
+  leaveRealtime(targetId: string): Promise<AuthResult<null>>
   getProfile(targetId: string): Promise<AuthResult<AuthUser>>
   resolveContact(input: {
     targetId: string
