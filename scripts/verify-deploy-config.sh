@@ -337,8 +337,9 @@ assert_not_contains ".github/workflows/desktop-release.yml" "submodules:"
 assert_not_exists "client/packages"
 assert_not_exists "scripts/install-meet-client.py"
 assert_contains "compose.yml" 'MAGICDOC_URL: ${MAGICDOC_URL:-}'
-assert_contains "deploy/caddy/Caddyfile" 'reverse_proxy {$MAGICDOC_URL:http://magicdoc.invalid}'
-assert_contains "deploy/caddy/Caddyfile" "frame-ancestors 'self' https://"
 assert_not_contains ".github/workflows/docker.yml" "image: document-server"
+assert_not_contains "deploy/caddy/Caddyfile" "MAGICDOC_HOSTNAME"
+assert_not_contains "compose.yml" "MAGICDOC_HOSTNAME"
+assert_not_contains ".env.example" "MAGICDOC_HOSTNAME"
 
 echo "deploy config check passed"

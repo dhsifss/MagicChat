@@ -10,6 +10,7 @@ export type StandaloneDocuments = {
   identity_origin: string;
   integrations?: string[];
   login_providers?: { key: string; origin: string }[];
+  test_cross_site_login?: boolean;
 };
 
 function origin(raw: unknown): string {
@@ -63,6 +64,9 @@ export function parseStandaloneDocuments(value: unknown): StandaloneDocuments {
     url: target.href,
     origins,
     identity_origin: origin(data.identity_origin),
+    ...(data.test_cross_site_login === true
+      ? { test_cross_site_login: true }
+      : {}),
     ...(loginProviders === undefined
       ? {}
       : { login_providers: loginProviders }),

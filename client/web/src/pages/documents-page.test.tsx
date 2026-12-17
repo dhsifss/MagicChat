@@ -75,16 +75,16 @@ it("embeds the module list without replacing the current tab or opening another 
     </MemoryRouter>
   )
   const frame = await screen.findByTitle("文档工作台")
-  const fallback = screen.getByRole("link", { name: "独立窗口打开" })
-  expect(fallback).toHaveAttribute("href", "https://docs.example/studio/")
-  expect(fallback).toHaveAttribute("target", "_blank")
-  expect(fallback).toHaveAttribute("rel", "noopener noreferrer")
+  expect(screen.queryByRole("link", { name: "独立窗口打开" })).toBeNull()
   expect(frame).toHaveAttribute("src", "https://docs.example/studio/")
   expect(frame).toHaveAttribute(
     "sandbox",
     expect.stringContaining("allow-popups-to-escape-sandbox")
   )
   expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation")
+  expect(frame.getAttribute("sandbox")).not.toContain(
+    "allow-storage-access-by-user-activation"
+  )
   expect(screen.queryByRole("link", { name: "打开文档工作台" })).toBeNull()
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(fetcher).toHaveBeenCalledWith(
@@ -93,6 +93,40 @@ it("embeds the module list without replacing the current tab or opening another 
   )
   expect(screen.queryByRole("combobox")).toBeNull()
 })
+
+it.each([true, false, "true", undefined])(
+  "only allows Storage Access when the server explicitly enables test mode (%s)",
+  async (enabled) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              url: "https://docs.example/studio/",
+              origins: ["https://docs.example"],
+              identity_origin: "https://chat.example",
+              test_cross_site_login: enabled,
+            },
+          })
+        )
+      )
+    )
+    render(
+      <MemoryRouter>
+        <DocumentsPage />
+      </MemoryRouter>
+    )
+    const frame = await screen.findByTitle("文档工作台")
+    expect(
+      frame
+        .getAttribute("sandbox")
+        ?.includes("allow-storage-access-by-user-activation")
+    ).toBe(enabled === true)
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-top-navigation")
+  }
+)
 it("shows a retry when the module is unconfigured", async () => {
   vi.stubGlobal(
     "fetch",

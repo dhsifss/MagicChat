@@ -16,6 +16,9 @@ type MagicDocConfig struct {
 
 func loadMagicDocConfig() (MagicDocConfig, error) {
 	cfg := MagicDocConfig{MaxDocumentBytes: 50 << 20}
+	if value := os.Getenv("MAGICDOC_TEST_CROSS_SITE_LOGIN"); value != "" && value != "true" && value != "false" {
+		return cfg, fmt.Errorf("MAGICDOC_TEST_CROSS_SITE_LOGIN must be true or false (local IP testing only)")
+	}
 	raw := strings.TrimSpace(os.Getenv("MAGICDOC_ENABLED"))
 	if raw != "" && raw != "true" && raw != "false" {
 		return cfg, fmt.Errorf("MAGICDOC_ENABLED must be true or false")

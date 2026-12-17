@@ -78,3 +78,16 @@ func TestMagicDocConfigRequiresProviderWhenEnabled(t *testing.T) {
 		t.Fatal("invalid flag accepted")
 	}
 }
+
+func TestMagicDocCrossSiteTestFlagRejectsInvalidValues(t *testing.T) {
+	t.Setenv("MAGICDOC_ENABLED", "false")
+	t.Setenv("MAGICDOC_URL", "")
+	for _, flag := range []string{"", "false", "true", "TRUE", "1", "enabled"} {
+		t.Setenv("MAGICDOC_TEST_CROSS_SITE_LOGIN", flag)
+		_, err := loadMagicDocConfig()
+		valid := flag == "" || flag == "false" || flag == "true"
+		if (err == nil) != valid {
+			t.Fatalf("unexpected config validation for flag %q: %v", flag, err)
+		}
+	}
+}

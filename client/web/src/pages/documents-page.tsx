@@ -39,6 +39,7 @@ function DocumentLauncher({
   const [error, setError] = useState("")
   const [attempt, setAttempt] = useState(0)
   const [url, setURL] = useState("")
+  const [testCrossSiteLogin, setTestCrossSiteLogin] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     void fetch("/api/client/documents/workspace", {
@@ -58,6 +59,7 @@ function DocumentLauncher({
         })
         if (controller.signal.aborted) return
         setURL(destination)
+        setTestCrossSiteLogin(workspace.test_cross_site_login === true)
         const host = window as Window & {
           documentHost?: unknown
           ReactNativeWebView?: unknown
@@ -84,16 +86,11 @@ function DocumentLauncher({
     return (
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         <ClientDocumentTitle title="文档" disableMessageAlert />
-        <div className="flex justify-end border-b px-4 py-2 text-sm">
-          <a href={url} target="_blank" rel="noopener noreferrer">
-            独立窗口打开
-          </a>
-        </div>
         <iframe
           title="文档工作台"
           src={url}
           className="min-h-0 w-full flex-1 border-0"
-          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+          sandbox={`allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads${testCrossSiteLogin ? " allow-storage-access-by-user-activation" : ""}`}
         />
       </main>
     )

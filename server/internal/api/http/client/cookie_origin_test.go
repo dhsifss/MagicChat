@@ -1,6 +1,7 @@
 package client
 
 import (
+	"app/internal/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,6 +63,20 @@ func TestCookieWritesRequireAppOrigin(t *testing.T) {
 				t.Fatal("trusted request did not reach handler")
 			}
 		})
+	}
+}
+
+func TestOIDCOnlyCookieCannotAuthenticateAccountAPI(t *testing.T) {
+	service := &fakeAccountService{}
+	a := NewAccountAPI(service, service, nil)
+	e := echo.New()
+	e.GET("/api/client/me", func(c echo.Context) error { t.Fatal("OIDC cookie authenticated account API"); return nil }, a.RequireSession)
+	r := httptest.NewRequest("GET", "https://chat.example/api/client/me", nil)
+	r.AddCookie(&http.Cookie{Name: auth.OIDCBrowserSessionCookie, Value: "browser-session"})
+	w := httptest.NewRecorder()
+	e.ServeHTTP(w, r)
+	if w.Code != 401 || service.authToken != "" {
+		t.Fatal("account API accepted OIDC-only cookie")
 	}
 }
 

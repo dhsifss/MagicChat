@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"app/internal/application/account"
+	"app/internal/auth"
 
 	"github.com/labstack/echo/v4"
 )
@@ -383,6 +384,11 @@ func setSessionCookie(c echo.Context, token string, expiresAt time.Time) {
 		Secure:   requestUsesHTTPS(c.Request()),
 		SameSite: http.SameSiteLaxMode,
 	})
+	// A successful login may switch accounts. Do not leave an older parent's
+	// OIDC presentation available before the next workspace fetch seeds it.
+	if _, err := c.Request().Cookie(auth.OIDCBrowserSessionCookie); err == nil && requestUsesHTTPS(c.Request()) {
+		auth.SetOIDCBrowserSessionCookie(c.Response(), "")
+	}
 }
 
 func clearSessionCookie(c echo.Context) {
@@ -396,6 +402,9 @@ func clearSessionCookie(c echo.Context) {
 		Secure:   requestUsesHTTPS(c.Request()),
 		SameSite: http.SameSiteLaxMode,
 	})
+	if _, err := c.Request().Cookie(auth.OIDCBrowserSessionCookie); err == nil && requestUsesHTTPS(c.Request()) {
+		auth.SetOIDCBrowserSessionCookie(c.Response(), "")
+	}
 }
 
 func requestUsesHTTPS(request *http.Request) bool {

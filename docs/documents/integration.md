@@ -27,9 +27,19 @@ MAGICDOC_URL=http://10.10.4.141:18084
 
 `MAGICDOC_URL` 是唯一的文档服务地址，无需再配置单独的客户端地址。
 
-`MAGICDOC_HOSTNAME` 是仓库 Caddy 文档代理站点的部署变量，不是功能模块或 OIDC 的客户端标识。仓库现有文档代理会移除上游 Cookie、Authorization 和来源 IP 头，用于旧匿名兼容接口，不能直接作为需要 MagicDoc 登录 Cookie 的工作台网关。认证部署应使用能保留 MagicDoc 自身会话的网关，并验证登录回调、Cookie 及 WebSocket；不要把 MagicChat 凭据转给文档服务。
+MagicChat 网关只承载主站，不代理独立文档服务。后台填写 MagicDoc 自身可访问的地址；自备文档网关时须保留 MagicDoc 会话，并验证登录回调、Cookie 及 WebSocket。不要把 MagicChat 凭据转给文档服务。
 
 浏览器客户端通常嵌入工作台列表，具体文档在新窗口打开；HTTPS 页面访问 HTTP 文档服务时，列表也提供新窗口入口。原生客户端通过独立页面进入工作台，支持局域网 HTTP 地址。MagicChat 的 OIDC issuer 必须是 HTTPS origin，文档服务地址和登录回调不必与 issuer 同源。
+
+正式部署采用同一可注册主域名下的 HTTPS 子域名，例如 `chat.example.com` 和 `docs.example.com`，OIDC issuer 也位于同一站点。默认保持普通 `user_session` 的 `SameSite=Lax` 策略，不签发或接受跨站测试 Cookie，不增加 iframe Storage Access 权限。
+
+本地双 IP 的 Chrome 联调可以显式设置 `MAGICDOC_TEST_CROSS_SITE_LOGIN=true`，默认关闭；生产 Compose 不传递该开关。测试兼容只对私网或回环 HTTPS IP origin 生效，域名及公网 IP 即使误配置该开关也不能使用。开关同时控制以下行为：
+
+- 已认证、HTTPS、同源的工作台配置请求为当前父登录补发浏览器有效期五分钟的 `__Host-magicchat-oidc-session` Cookie，属性为 `Secure; HttpOnly; SameSite=None`。仅 OIDC authorize/resume 路由识别，仍按原会话权威状态验证；不向文档站传递主站凭据。
+- Web 根据服务端的 `test_cross_site_login=true` 响应，为 iframe 增加 `allow-storage-access-by-user-activation`。默认响应为 false，前端不因未知字段、字符串或本地存储值而启用。
+- 关闭测试开关后不再接受该 Cookie，并在下一次工作台配置请求中删除旧测试 Cookie。登录切换及退出仍会清除它，普通聊天 Cookie 策略不变。
+
+MagicDoc 自身的跨站测试会话和 OIDC 事务 Cookie 也需配合，但仅使用 `SameSite=None` 不能绕过 Safari 默认的第三方 Cookie 限制。Safari 跨站适配是单独的测试部署备选，尚未通过真实 Safari 验收；同站正式方案不依赖它。配合事项见 [Safari 嵌入登录接入要求](safari-embedded-login.md)。
 
 `MAGICDOC_MAX_DOCUMENT_BYTES` 默认 50 MiB，允许 1–200 MiB，限制旧服务端文档适配器的导入和响应读取，不控制独立工作台自身的上传配额。MagicDoc 的大小及格式限制由其部署决定；移动端生成文件的导出桥上限为 50 MiB。
 

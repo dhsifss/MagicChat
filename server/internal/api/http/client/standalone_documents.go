@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/url"
 
+	"app/internal/auth"
 	"app/internal/config"
 
 	"github.com/labstack/echo/v4"
@@ -54,6 +55,20 @@ func RegisterStandaloneDocuments(group *echo.Group, settings DocumentModuleConfi
 				}
 			}
 		}
-		return writeSuccess(c, 200, map[string]any{"url": editor + "/studio/", "origins": origins, "identity_origin": identityOrigin, "integrations": integrations, "login_providers": loginProviders})
+		// Seed only from this authenticated first-party workspace fetch. The
+		// document origin never receives the account credential. A separate cookie
+		// lets the subsequent cross-site OIDC navigation reuse the existing parent
+		// session without relaxing the main account cookie's SameSite policy.
+		credential, valid := sessionCredentialFromRequest(c.Request())
+		_, authenticated := CurrentAccountSession(c)
+		testCrossSiteLogin := auth.OIDCCrossSiteTestOrigin(identityOrigin) && auth.OIDCCrossSiteTestOrigin(editor)
+		if testCrossSiteLogin && valid && authenticated && credential.source == "cookie" && requestUsesHTTPS(c.Request()) && c.Request().Header.Get("Sec-Fetch-Site") == "same-origin" {
+			auth.SetOIDCBrowserSessionCookie(c.Response(), credential.token)
+		} else if !testCrossSiteLogin && requestUsesHTTPS(c.Request()) {
+			if _, err := c.Request().Cookie(auth.OIDCBrowserSessionCookie); err == nil {
+				auth.SetOIDCBrowserSessionCookie(c.Response(), "")
+			}
+		}
+		return writeSuccess(c, 200, map[string]any{"url": editor + "/studio/", "origins": origins, "identity_origin": identityOrigin, "integrations": integrations, "login_providers": loginProviders, "test_cross_site_login": testCrossSiteLogin})
 	})
 }

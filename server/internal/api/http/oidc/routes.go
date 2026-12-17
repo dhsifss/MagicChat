@@ -11,6 +11,7 @@ import (
 
 	"app/internal/application/account"
 	"app/internal/application/oidcprovider"
+	"app/internal/auth"
 
 	"github.com/labstack/echo/v4"
 )
@@ -85,6 +86,15 @@ func register(router *echo.Echo, accounts account.SessionAuthenticator, run exec
 	}
 	sessionID := func(r *http.Request) string {
 		cookie, e := r.Cookie("user_session")
+		if e == http.ErrNoCookie && auth.OIDCCrossSiteTestOrigin("https://"+r.Host) && (r.URL.Path == "/oidc/authorize" || r.URL.Path == "/oidc/resume") {
+			// A cross-site frame may omit the Lax account cookie. The workspace
+			// seeds this short-lived host-only cookie from a first-party request.
+			// Never accept it as a general account, logout or bearer credential.
+			cookies := r.CookiesNamed(auth.OIDCBrowserSessionCookie)
+			if len(cookies) == 1 && (r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
+				cookie, e = cookies[0], nil
+			}
+		}
 		if e != nil {
 			return ""
 		}

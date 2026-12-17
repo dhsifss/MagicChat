@@ -122,8 +122,6 @@ services:
     environment:
       PUBLIC_HOSTNAME: ${PUBLIC_HOSTNAME:-localhost}
       CLIENT_HTTPS_PORT: ${CLIENT_HTTPS_PORT:-443}
-      MAGICDOC_HOSTNAME: ${MAGICDOC_HOSTNAME:-magicdoc.localhost}
-      MAGICDOC_URL: ${MAGICDOC_URL:-http://magicdoc.invalid}
     ports:
       - "80:80"
       - "${CLIENT_HTTPS_PORT:-443}:443"

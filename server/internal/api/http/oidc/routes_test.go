@@ -16,6 +16,7 @@ import (
 
 	"app/internal/application/account"
 	"app/internal/application/oidcprovider"
+	"app/internal/auth"
 	"app/internal/config"
 	"app/internal/store"
 
@@ -40,6 +41,7 @@ func (a authenticator) AuthenticateSession(ctx context.Context, token string) (a
 	return account.AuthenticatedSession{ID: a.id, Account: account.Account{ID: a.subject}}, nil
 }
 func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
+	t.Setenv("MAGICDOC_TEST_CROSS_SITE_LOGIN", "true")
 	db, e := gorm.Open(sqlite.Open("file:"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	if e != nil {
 		t.Fatal(e)
@@ -52,7 +54,7 @@ func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
 	}
 	key, _ := rsa.GenerateKey(rand.Reader, 2048)
 	secretHash, _ := bcrypt.GenerateFromPassword([]byte("test-client-secret"), bcrypt.MinCost)
-	cfg := &config.OIDCConfig{Issuer: "https://chat.example", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, ClientSecretHash: string(secretHash)}}}
+	cfg := &config.OIDCConfig{Issuer: "https://10.10.6.234:8443", SigningKeys: []jose.JSONWebKey{{Key: key, KeyID: "op", Algorithm: "RS256", Use: "sig"}}, TokenSecret: strings.Repeat("ab", 32), Clients: []config.OIDCClient{{ID: "docs", RedirectURIs: []string{"https://docs.example/callback"}, Scopes: []string{"openid", "profile"}, ClientSecretHash: string(secretHash)}}}
 	provider, e := oidcprovider.New(db, cfg)
 	if e != nil {
 		t.Fatal(e)
@@ -81,6 +83,17 @@ func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
 	if ctx.Err() != nil {
 		t.Fatal("database authentication deadlocked with transaction")
 	}
+	// Cross-site iframe navigation omits user_session but still presents the
+	// workspace-seeded OIDC cookie. It must issue a code for the same parent.
+	embedded := httptest.NewRequest("GET", cfg.Issuer+"/oidc/authorize?"+q.Encode(), nil).WithContext(ctx)
+	embedded.Header.Set("Sec-Fetch-Site", "cross-site")
+	embedded.AddCookie(&http.Cookie{Name: auth.OIDCBrowserSessionCookie, Value: "cookie"})
+	embeddedResult := httptest.NewRecorder()
+	router.ServeHTTP(embeddedResult, embedded)
+	callback, err := url.Parse(embeddedResult.Header().Get("Location"))
+	if err != nil || embeddedResult.Code != 303 || callback.Host != "docs.example" || callback.Query().Get("code") == "" {
+		t.Fatal("embedded OIDC failed to reuse the existing parent login")
+	}
 	for _, path := range []string{"/.well-known/openid-configuration", "/oidc/jwks"} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest("GET", cfg.Issuer+path, nil))
@@ -103,6 +116,18 @@ func TestRoutesAuthenticateBeforeProviderTransaction(t *testing.T) {
 		if rec.Code != 401 {
 			t.Fatal("bootstrap accepted browser request")
 		}
+	}
+	// The auxiliary cookie must not revive an expired parent session.
+	if err := db.Model(&parent).Update("expires_at", time.Now().Add(-time.Minute)).Error; err != nil {
+		t.Fatal(err)
+	}
+	expiredRequest := httptest.NewRequest("GET", cfg.Issuer+"/oidc/authorize?"+q.Encode(), nil)
+	expiredRequest.AddCookie(&http.Cookie{Name: auth.OIDCBrowserSessionCookie, Value: "cookie"})
+	expiredResult := httptest.NewRecorder()
+	router.ServeHTTP(expiredResult, expiredRequest)
+	expiredTarget, _ := url.Parse(expiredResult.Header().Get("Location"))
+	if expiredTarget != nil && expiredTarget.Query().Get("code") != "" {
+		t.Fatal("OIDC-only cookie revived expired parent login")
 	}
 }
 
