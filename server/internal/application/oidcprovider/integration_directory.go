@@ -424,13 +424,13 @@ type relationshipCheck struct {
 }
 
 func (s *Service) MembershipsCheck(w http.ResponseWriter, r *http.Request) {
-	started := time.Now().UTC()
+	started := checkStarted(r.Context())
 	req, ok := s.integrationAuth(w, r, "directory.memberships.check", false)
 	if !ok {
 		return
 	}
 	var body struct {
-		Checks []relationshipCheck `json:"checks"`
+		Checks []delegationCheckInput `json:"checks"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	if decodeJSON(r, &body) != nil || len(body.Checks) < 1 || len(body.Checks) > 100 {
@@ -444,6 +444,15 @@ func (s *Service) MembershipsCheck(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sessions = append(sessions, sessionCheck{item.Subject, item.SID})
+	}
+	delegated, checks, modeErr := checkMode(body.Checks)
+	if modeErr != nil {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	if delegated {
+		s.delegationMemberships(w, r, req.GetClient().GetID(), body.Checks, checks, started)
+		return
 	}
 	client := req.GetClient().GetID()
 	active, err := s.checkedSessions(r.Context(), client, sessions, started)

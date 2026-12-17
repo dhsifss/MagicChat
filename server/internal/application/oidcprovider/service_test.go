@@ -46,7 +46,7 @@ func setup(t *testing.T) *fixture {
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	if db.Dialector.Name() == "sqlite" {
-		if e := db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}); e != nil {
+		if e := db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}, &store.ServiceDelegationSettings{}, &store.ServiceDelegationSenderKey{}, &store.ServiceDelegationOrigin{}, &store.ServiceDelegationTarget{}, &store.ServiceDelegationToken{}, &store.ServiceDelegationProofReplay{}); e != nil {
 			t.Fatal(e)
 		}
 	}

@@ -1,3 +1,4 @@
+import { OIDCDelegationPanel } from "./oidc-delegation-panel"
 import { KeyRoundIcon, PlusIcon, RefreshCwIcon } from "lucide-react"
 import { useEffect, useState, type FormEvent } from "react"
 import { toast } from "sonner"
@@ -358,6 +359,13 @@ export default function OIDCPage() {
               )}
             </CardContent>
           </Card>
+          {settings.delegation && settings.delegation_version && (
+            <OIDCDelegationPanel
+              key={`${settings.version}:${settings.delegation_version}`}
+              settings={settings}
+              onSaved={setSettings}
+            />
+          )}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-3">
               <CardTitle className="flex items-center gap-2">

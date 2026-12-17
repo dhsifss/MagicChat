@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"time"
 
+	"app/internal/application/servicedelegation"
 	"app/internal/auth"
 	"app/internal/store"
 
@@ -148,6 +149,14 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, parentID str
 		_ = db.RollbackTo("oidc_authorize").Error
 		fail(w, 500, "server_error")
 		return
+	}
+	if s.delegationEnabled {
+		err := s.delegation(r.Context()).Bind(servicedelegation.Grant{ClientID: reg.ID, Instance: reg.InstanceID, CredentialGeneration: reg.CredentialGeneration, GrantID: req.GetID(), Subject: p.UserID, ParentID: p.ID, Generation: reg.Generation, ExpiresAt: sess.AbsoluteExpiry})
+		if err != nil {
+			_ = db.RollbackTo("oidc_authorize").Error
+			fail(w, 500, "server_error")
+			return
+		}
 	}
 	s.OAuth.WriteAuthorizeResponse(r.Context(), w, req, resp)
 }

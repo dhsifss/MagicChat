@@ -40,7 +40,7 @@ func TestNotificationNeedsNoReverseCheckAndKeepsDelegationAndCommitBoundaries(t 
 					pool, _ := db.DB()
 					pool.SetMaxOpenConns(1)
 					t.Cleanup(func() { pool.Close() })
-					if err := db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}, &store.App{}, &store.Conversation{}, &store.ConversationMember{}); err != nil {
+					if err := db.AutoMigrate(&store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}, &store.ServiceDelegationSettings{}, &store.ServiceDelegationSenderKey{}, &store.ServiceDelegationOrigin{}, &store.ServiceDelegationTarget{}, &store.ServiceDelegationToken{}, &store.ServiceDelegationProofReplay{}, &store.App{}, &store.Conversation{}, &store.ConversationMember{}); err != nil {
 						t.Fatal(err)
 					}
 					key, _ := rsa.GenerateKey(rand.Reader, 2048)

@@ -104,19 +104,37 @@ func minTime(a, b time.Time) time.Time {
 }
 
 func (s *Service) SessionsCheck(w http.ResponseWriter, r *http.Request) {
-	started := time.Now().UTC()
+	started := checkStarted(r.Context())
 	req, ok := s.integrationAuth(w, r, "identity.sessions.check", false)
 	if !ok {
 		return
 	}
 	var body struct {
-		Sessions []sessionCheck `json:"sessions"`
+		Sessions []delegationSessionInput `json:"sessions"`
 	}
 	if decodeJSON(r, &body) != nil || len(body.Sessions) < 1 || len(body.Sessions) > 100 {
 		fail(w, 400, "invalid_request")
 		return
 	}
-	active, err := s.checkedSessions(r.Context(), req.GetClient().GetID(), body.Sessions, started)
+	input := make([]delegationCheckInput, 0, len(body.Sessions))
+	for _, v := range body.Sessions {
+		input = append(input, delegationCheckInput{Subject: v.Subject, SID: v.SID, TokenID: v.TokenID})
+	}
+	delegated, checks, err := checkMode(input)
+	if err != nil {
+		fail(w, 400, "invalid_request")
+		return
+	}
+
+	if delegated {
+		s.delegationSessions(w, r, req.GetClient().GetID(), checks, started)
+		return
+	}
+	legacy := make([]sessionCheck, 0, len(body.Sessions))
+	for _, v := range body.Sessions {
+		legacy = append(legacy, sessionCheck{v.Subject, v.SID})
+	}
+	active, err := s.checkedSessions(r.Context(), req.GetClient().GetID(), legacy, started)
 	if err != nil {
 		fail(w, 500, "server_error")
 		return
@@ -125,7 +143,7 @@ func (s *Service) SessionsCheck(w http.ResponseWriter, r *http.Request) {
 	result := make([]map[string]any, 0, len(body.Sessions))
 	allowedCount := 0
 	for _, item := range body.Sessions {
-		expiry, ok := active[item]
+		expiry, ok := active[sessionCheck{item.Subject, item.SID}]
 		if !ok {
 			expiry = started
 		}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"app/internal/application/servicedelegation"
 	"app/internal/config"
 	"app/internal/store"
 
@@ -37,26 +39,29 @@ func (e *ValidationError) Error() string { return e.Message }
 func invalid(message string) error       { return &ValidationError{Message: message} }
 
 type ManagementState struct {
-	Version      int64               `json:"version"`
-	Enabled      bool                `json:"enabled"`
-	Issuer       string              `json:"issuer"`
-	DiscoveryURL string              `json:"discovery_url"`
-	JWKSURL      string              `json:"jwks_url"`
-	SigningKeys  jose.JSONWebKeySet  `json:"signing_keys"`
-	Clients      []config.OIDCClient `json:"clients"`
-	ClientSecret string              `json:"client_secret,omitempty"`
-	ClientID     string              `json:"client_id,omitempty"`
+	Delegation        servicedelegation.State `json:"delegation"`
+	DelegationVersion int64                   `json:"delegation_version"`
+	Version           int64                   `json:"version"`
+	Enabled           bool                    `json:"enabled"`
+	Issuer            string                  `json:"issuer"`
+	DiscoveryURL      string                  `json:"discovery_url"`
+	JWKSURL           string                  `json:"jwks_url"`
+	SigningKeys       jose.JSONWebKeySet      `json:"signing_keys"`
+	Clients           []config.OIDCClient     `json:"clients"`
+	ClientSecret      string                  `json:"client_secret,omitempty"`
+	ClientID          string                  `json:"client_id,omitempty"`
 }
 
 // Manager shares registrations and keys through the database. Configuration
 // updates take an exclusive row lock; protocol requests hold a shared lock until
 // commit, so no replica can issue tokens from a withdrawn registration.
 type Manager struct {
-	db            *gorm.DB
-	issuer        string
-	mu            sync.Mutex
-	cachedVersion int64
-	cached        *Service
+	delegationReplay servicedelegation.ReplayGuard
+	db               *gorm.DB
+	issuer           string
+	mu               sync.Mutex
+	cachedVersion    int64
+	cached           *Service
 }
 
 func NewManager(db *gorm.DB, issuer string) *Manager { return &Manager{db: db, issuer: issuer} }
@@ -192,7 +197,17 @@ func (m *Manager) Get(ctx context.Context) (ManagementState, error) {
 	if err != nil {
 		return ManagementState{}, err
 	}
-	return m.state(row)
+	// Build the delegation view from authoritative registrations. The public
+	// client list produced by state has already had credential hashes removed.
+	cfg, err := m.decode(row)
+	if err != nil {
+		return ManagementState{}, err
+	}
+	state, err := m.state(row)
+	if err == nil {
+		state.Delegation, state.DelegationVersion, err = servicedelegation.View(m.configDB(ctx), cfg.Clients)
+	}
+	return state, err
 }
 func ensureKeys(cfg *config.OIDCConfig) error {
 	if len(cfg.SigningKeys) > 0 {
@@ -243,6 +258,9 @@ func (m *Manager) mutate(ctx context.Context, version int64, change func(*store.
 			return err
 		}
 		result, err = m.state(row)
+		if err == nil {
+			result.Delegation, result.DelegationVersion, err = servicedelegation.View(tx, cfg.Clients)
+		}
 		return err
 	})
 	return result, err
@@ -311,7 +329,33 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		if !create && index < 0 {
 			return ErrClientNotFound
 		}
+		if index < 0 {
+			// The original settings lock is exclusive here. Delegation saves take it
+			// shared before their own lock, making the namespace check atomic in both directions.
+			_, delegation, err := servicedelegation.ReadSettings(tx, "SHARE")
+			if err != nil {
+				return err
+			}
+			for _, resource := range delegation.Config.Resources {
+				if resource.Audience == input.ID {
+					return invalid("客户端 ID 不能与已登记的委托 audience 相同")
+				}
+			}
+		}
 		input.SecretConfigured = false
+		if index < 0 {
+			input.InstanceID = uuid.NewString()
+			input.CredentialGeneration = uuid.NewString()
+		} else {
+			input.InstanceID = cfg.Clients[index].InstanceID
+			input.CredentialGeneration = cfg.Clients[index].CredentialGeneration
+			if !cfg.Clients[index].Disabled && input.Disabled {
+				input.CredentialGeneration = uuid.NewString()
+				if err := servicedelegation.RetireClientKeys(tx, input.InstanceID); err != nil {
+					return err
+				}
+			}
+		}
 		if index < 0 {
 			var err error
 			secret, input.ClientSecretHash, err = generateClientSecret()
@@ -360,6 +404,10 @@ func (m *Manager) ResetClientSecret(ctx context.Context, version int64, id strin
 			return ErrClientNotFound
 		}
 		cfg.Clients[i].ClientSecretHash = hash
+		cfg.Clients[i].CredentialGeneration = uuid.NewString()
+		if err := servicedelegation.RetireClientKeys(tx, cfg.Clients[i].InstanceID); err != nil {
+			return err
+		}
 		cfg.Clients[i].Generation = row.Version + 1
 		return revokeClient(tx, id)
 	})
@@ -374,6 +422,9 @@ func (m *Manager) DeleteClient(ctx context.Context, version int64, id string) (M
 		i := slices.IndexFunc(cfg.Clients, func(c config.OIDCClient) bool { return c.ID == id })
 		if i < 0 {
 			return ErrClientNotFound
+		}
+		if err := servicedelegation.RetireClientKeys(tx, cfg.Clients[i].InstanceID); err != nil {
+			return err
 		}
 		cfg.Clients = slices.Delete(cfg.Clients, i, i+1)
 		return revokeClient(tx, id)
@@ -437,6 +488,8 @@ func (m *Manager) provider(row store.OIDCSettings) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	provider.delegationEnabled = true
+	provider.delegationReplay = &m.delegationReplay
 	m.cached = provider
 	m.cachedVersion = row.Version
 	return provider, nil
@@ -475,6 +528,9 @@ func (m *Manager) RunWorker(ctx context.Context) {
 			return
 		case <-ticker.C:
 			_ = m.SweepLogout(ctx)
+			if err := servicedelegation.Cleanup(ctx, m.configDB(ctx)); err != nil {
+				slog.WarnContext(ctx, "delegation cleanup unavailable")
+			}
 		}
 	}
 }

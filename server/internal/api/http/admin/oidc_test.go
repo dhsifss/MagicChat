@@ -28,7 +28,7 @@ func oidcAdminRouter(t *testing.T, origin string) (*echo.Echo, *oidcprovider.Man
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&store.AdminSession{}, &store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}); err != nil {
+	if err := db.AutoMigrate(&store.AdminSession{}, &store.User{}, &store.UserSession{}, &store.OIDCRecord{}, &store.OIDCClientLock{}, &store.OIDCSettings{}, &store.ServiceDelegationSettings{}, &store.ServiceDelegationSenderKey{}, &store.ServiceDelegationOrigin{}, &store.ServiceDelegationTarget{}, &store.ServiceDelegationToken{}, &store.ServiceDelegationProofReplay{}); err != nil {
 		t.Fatal(err)
 	}
 	manager := oidcprovider.NewManager(db, "https://chat.example")
@@ -174,5 +174,43 @@ func TestOIDCProductionOriginRemainsStrict(t *testing.T) {
 				t.Fatalf("trusted=%v want %v", got, tc.trusted)
 			}
 		})
+	}
+}
+
+func TestOIDCDelegationStrictModesAndIndependentVersion(t *testing.T) {
+	const origin = "https://chat.example"
+	router, manager, _, cookie := oidcAdminRouter(t, origin)
+	call := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PUT", origin+"/api/admin/oidc", strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		r.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, r)
+		return rec
+	}
+	for _, body := range []string{
+		`{"enabled":false}`, `{"expected_version":1,"enabled":false,"enabled":true}`, `{"expected_version":1,"enabled":false,"Enabled":true}`, `{"expected_version":1,"expected_delegation_version":1,"enabled":false,"delegation":{}}`,
+		`{"expected_version":1,"delegation":{}}`, `{"expected_version":1,"expected_delegation_version":1,"delegation":null}`, `{"expected_version":1,"enabled":false,"reapprove_clients":[]}`,
+		`{"expected_version":1,"expected_delegation_version":1,"delegation":{"enabled":false,"unexpected":true}}`,
+	} {
+		if rec := call(body); rec.Code != 400 {
+			t.Fatalf("accepted %s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	before, e := manager.Get(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	body := fmt.Sprintf(`{"expected_version":%d,"expected_delegation_version":%d,"delegation":{"enabled":false,"senders":[],"resources":[],"policies":[]}}`, before.Version, before.DelegationVersion)
+	if rec := call(body); rec.Code != 200 {
+		t.Fatalf("save %d %s", rec.Code, rec.Body.String())
+	}
+	after, _ := manager.Get(context.Background())
+	if after.Version != before.Version || after.DelegationVersion != before.DelegationVersion+1 {
+		t.Fatal("versions not independent")
+	}
+	if rec := call(body); rec.Code != 409 {
+		t.Fatalf("stale save %d", rec.Code)
 	}
 }

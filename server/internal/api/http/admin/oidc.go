@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"app/internal/application/oidcprovider"
+	"app/internal/application/servicedelegation"
 	"app/internal/config"
 	"github.com/labstack/echo/v4"
 )
@@ -61,28 +62,45 @@ func (a *OIDCAPI) decode(c echo.Context, value any) error {
 		return echo.NewHTTPError(400, "请求格式错误")
 	}
 	c.Request().Body = http.MaxBytesReader(c.Response(), c.Request().Body, 128<<10)
-	decoder := json.NewDecoder(c.Request().Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(value); err != nil {
-		return echo.NewHTTPError(400, "请求格式错误")
-	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
+	data, err := io.ReadAll(c.Request().Body)
+	if err != nil || servicedelegation.StrictJSON(data, value) != nil {
 		return echo.NewHTTPError(400, "请求格式错误")
 	}
 	return nil
 }
 func (a *OIDCAPI) setEnabled(c echo.Context) error {
 	var input struct {
-		Version int64 `json:"expected_version"`
-		Enabled *bool `json:"enabled"`
+		Version           *int64          `json:"expected_version"`
+		Enabled           json.RawMessage `json:"enabled"`
+		Delegation        json.RawMessage `json:"delegation"`
+		DelegationVersion *int64          `json:"expected_delegation_version"`
+		Reapprove         json.RawMessage `json:"reapprove_clients"`
 	}
 	if err := a.decode(c, &input); err != nil {
 		return err
 	}
-	if input.Enabled == nil {
-		return writeFailure(c, 400, "invalid_request", "请选择是否启用 OIDC")
+	if input.Version == nil || *input.Version < 1 {
+		return writeFailure(c, 400, "invalid_request", "缺少配置版本")
 	}
-	state, err := a.manager.SetEnabled(c.Request().Context(), input.Version, *input.Enabled)
+	var state oidcprovider.ManagementState
+	var err error
+	if len(input.Delegation) > 0 {
+		var cfg servicedelegation.Config
+		var reapprove []string
+		if len(input.Enabled) > 0 || input.DelegationVersion == nil || *input.DelegationVersion < 1 || string(input.Delegation) == "null" || servicedelegation.StrictJSON(input.Delegation, &cfg) != nil {
+			return writeFailure(c, 400, "invalid_request", "委托配置格式错误")
+		}
+		if len(input.Reapprove) > 0 && (string(input.Reapprove) == "null" || json.Unmarshal(input.Reapprove, &reapprove) != nil) {
+			return writeFailure(c, 400, "invalid_request", "重新批准名单格式错误")
+		}
+		state, err = a.manager.SaveDelegation(c.Request().Context(), *input.Version, *input.DelegationVersion, cfg, reapprove)
+	} else {
+		var enabled bool
+		if len(input.Enabled) == 0 || string(input.Enabled) == "null" || input.DelegationVersion != nil || len(input.Reapprove) > 0 || json.Unmarshal(input.Enabled, &enabled) != nil {
+			return writeFailure(c, 400, "invalid_request", "请选择是否启用 OIDC")
+		}
+		state, err = a.manager.SetEnabled(c.Request().Context(), *input.Version, enabled)
+	}
 	if err != nil {
 		return writeOIDCError(c, err)
 	}
@@ -144,12 +162,30 @@ func (a *OIDCAPI) resetSecret(c echo.Context) error {
 }
 func (a *OIDCAPI) rotate(c echo.Context) error {
 	var input struct {
-		Version int64 `json:"expected_version"`
+		Version        int64  `json:"expected_version"`
+		Purpose        string `json:"purpose"`
+		CompromisedKID string `json:"compromised_kid"`
 	}
 	if err := a.decode(c, &input); err != nil {
 		return err
 	}
-	state, err := a.manager.RotateSigningKey(c.Request().Context(), input.Version)
+	if input.Purpose != "" && input.Purpose != "oidc" && input.Purpose != "delegation" {
+		return writeFailure(c, 400, "invalid_request", "未知密钥用途")
+	}
+	rotate := a.manager.RotateSigningKey
+	if input.Purpose == "delegation" {
+		rotate = a.manager.RotateDelegationSigningKey
+	}
+	var state oidcprovider.ManagementState
+	var err error
+	if input.CompromisedKID != "" {
+		if input.Purpose != "delegation" {
+			return writeFailure(c, 400, "invalid_request", "紧急失效仅用于委托签名密钥")
+		}
+		state, err = a.manager.EmergencyDelegationSigningKey(c.Request().Context(), input.Version, input.CompromisedKID)
+	} else {
+		state, err = rotate(c.Request().Context(), input.Version)
+	}
 	if err != nil {
 		return writeOIDCError(c, err)
 	}

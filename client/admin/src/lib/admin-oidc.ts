@@ -1,6 +1,8 @@
 import { adminFetch } from "@/lib/auth"
 
 export type OIDCClient = {
+  client_instance_id?: string
+  credential_generation?: string
   client_id: string
   name: string
   disabled: boolean
@@ -12,7 +14,38 @@ export type OIDCClient = {
   service_scopes: string[]
   secret_configured?: boolean
 }
+export type DelegationConfig = {
+  enabled: boolean
+  senders: { client_id: string; dpop_jkts: string[] }[]
+  resources: {
+    client_id: string
+    audience: string
+    enabled: boolean
+    scopes: string[]
+  }[]
+  policies: {
+    source_client_id: string
+    target_client_id: string
+    enabled: boolean
+    approval_source: "admin_policy"
+    subject_policy: "allowlist" | "active_users"
+    subject_ids: string[]
+    scopes: string[]
+    identity_context: string[]
+  }[]
+}
+export type DelegationState = DelegationConfig & {
+  scope_catalog?: { scope: string; description: string }[]
+  bindings: {
+    client_id: string
+    client_instance_id: string
+    mismatch: boolean
+  }[]
+  activation_generation: string
+}
 export type OIDCSettings = {
+  delegation?: DelegationState
+  delegation_version?: number
   version: number
   enabled: boolean
   issuer: string
@@ -113,12 +146,43 @@ export const userScopeOptions = [
   ["directory.users.read", "用户目录"],
   ["directory.groups.read", "群组目录"],
   ["messages.documents.send", "文档通知"],
-["messages.notifications.send", "发送通知消息"],
+  ["messages.notifications.send", "发送通知消息"],
 ] as const
 export const serviceScopeOptions = [
   ["identity.sessions.check", "登录状态检查"],
   ["directory.memberships.check", "成员关系检查"],
-["directory.relationships.check", "聊天关系事实检查"],
-["notifications.events.send", "投递服务通知事件"],
+  ["directory.relationships.check", "聊天关系事实检查"],
+  ["notifications.events.send", "投递服务通知事件"],
   ["directory.projects.check", "项目关系检查"],
 ] as const
+
+export const saveOIDCDelegation = (
+  version: number,
+  delegationVersion: number,
+  delegation: DelegationConfig,
+  reapproveClients: string[] = [],
+  fetcher?: OIDCFetch
+) =>
+  request(
+    "",
+    "PUT",
+    {
+      expected_version: version,
+      expected_delegation_version: delegationVersion,
+      delegation,
+      ...(reapproveClients.length
+        ? { reapprove_clients: reapproveClients }
+        : {}),
+    },
+    fetcher
+  )
+export const rotateDelegationSigningKey = (
+  version: number,
+  fetcher?: OIDCFetch
+) =>
+  request(
+    "/signing-keys/rotate",
+    "POST",
+    { expected_version: version, purpose: "delegation" },
+    fetcher
+  )

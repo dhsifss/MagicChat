@@ -23,7 +23,7 @@ func newSigningKeyRing(cfg *config.OIDCConfig) *signingKeyRing {
 }
 func (s *signingKeyRing) Decode(_ context.Context, raw string) (*jwt.Token, error) {
 	return jwt.ParseWithClaims(raw, jwt.MapClaims{}, func(token *jwt.Token) (interface{}, error) {
-		if token.Method != jose.RS256 {
+		if token.Method != jose.RS256 || token.Header["typ"] == "at+jwt" {
 			return nil, fmt.Errorf("unsupported hint signing algorithm")
 		}
 		kid, _ := token.Header["kid"].(string)

@@ -19,6 +19,8 @@ type OIDCConfig struct {
 	Clients     []OIDCClient      `json:"clients"`
 }
 type OIDCClient struct {
+	InstanceID             string   `json:"client_instance_id"`
+	CredentialGeneration   string   `json:"credential_generation"`
 	Name                   string   `json:"name"`
 	Disabled               bool     `json:"disabled"`
 	Generation             int64    `json:"generation"`

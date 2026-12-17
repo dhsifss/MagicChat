@@ -3,6 +3,7 @@
 package oidcprovider
 
 import (
+	"app/internal/application/servicedelegation"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -32,11 +33,13 @@ import (
 const Audience = "magicchat-integrations"
 
 type Service struct {
-	Storage       *Storage
-	OAuth         fosite.OAuth2Provider
-	Config        *config.OIDCConfig
-	secret        []byte
-	renewalLimits sync.Map
+	delegationEnabled bool
+	delegationReplay  *servicedelegation.ReplayGuard
+	Storage           *Storage
+	OAuth             fosite.OAuth2Provider
+	Config            *config.OIDCConfig
+	secret            []byte
+	renewalLimits     sync.Map
 }
 
 func newProvider(db *gorm.DB, cfg *config.OIDCConfig) (*Service, error) {
@@ -104,10 +107,28 @@ func fail(w http.ResponseWriter, status int, code string) {
 }
 func (s *Service) Discovery(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
-	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials"}, "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check", "directory.relationships.check", "messages.notifications.send", "notifications.events.send"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
+	writeJSON(w, 200, map[string]any{"issuer": s.Config.Issuer, "authorization_endpoint": s.Config.Issuer + "/oidc/authorize", "token_endpoint": s.Config.Issuer + "/oidc/token", "jwks_uri": s.Config.Issuer + "/oidc/jwks", "userinfo_endpoint": s.Config.Issuer + "/oidc/userinfo", "revocation_endpoint": s.Config.Issuer + "/oidc/revoke", "end_session_endpoint": s.Config.Issuer + "/oidc/logout", "response_types_supported": []string{"code"}, "response_modes_supported": []string{"query"}, "grant_types_supported": []string{"authorization_code", "refresh_token", "client_credentials", servicedelegation.ExchangeGrant}, "access_token_signing_alg_values_supported": []string{"RS256"}, "dpop_signing_alg_values_supported": []string{"ES256"}, "magicchat_delegation": delegationDiscovery(s.Config.Issuer), "subject_types_supported": []string{"public"}, "id_token_signing_alg_values_supported": []string{"RS256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "revocation_endpoint_auth_methods_supported": []string{"client_secret_basic"}, "code_challenge_methods_supported": []string{"S256"}, "scopes_supported": []string{"openid", "profile", "email", "directory.users.read", "directory.groups.read", "messages.documents.send", "identity.sessions.check", "directory.memberships.check", "directory.projects.check", "directory.relationships.check", "messages.notifications.send", "notifications.events.send"}, "claims_supported": []string{"iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid", "name", "picture", "email"}, "backchannel_logout_supported": true, "backchannel_logout_session_supported": true})
 }
 func (s *Service) JWKS(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil || len(q) > 1 || len(q["purpose"]) > 1 || (len(q) > 0 && len(q["purpose"]) != 1) || (q.Has("purpose") && q.Get("purpose") != "oidc" && q.Get("purpose") != "delegation") {
+		fail(w, 400, "invalid_request")
+		return
+	}
+	if q.Get("purpose") == "delegation" {
+		_, cfg, err := servicedelegation.ReadSettings(s.Storage.db(r.Context()), "")
+		if err != nil {
+			fail(w, 500, "server_error")
+			return
+		}
+		keys := []jose.JSONWebKey{}
+		for _, k := range cfg.SigningKeys {
+			keys = append(keys, k.Public())
+		}
+		writeJSON(w, 200, jose.JSONWebKeySet{Keys: keys})
+		return
+	}
 	keys := []jose.JSONWebKey{}
 	for _, k := range s.Config.SigningKeys {
 		keys = append(keys, k.Public())
@@ -195,6 +216,10 @@ func validClientAuthentication(r *http.Request) bool {
 }
 
 func (s *Service) Token(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values("DPoP")) > 0 {
+		fail(w, 400, "invalid_dpop_proof")
+		return
+	}
 	if r.Method != "POST" || !strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 		fail(w, 400, "invalid_request")
 		return
@@ -325,13 +350,9 @@ func (s *Service) Userinfo(w http.ResponseWriter, r *http.Request) {
 
 // Token calls use this buffer helper in tests as well as native bootstrap validation.
 func decodeJSON(r *http.Request, v any) error {
-	d := json.NewDecoder(r.Body)
-	d.DisallowUnknownFields()
-	if e := d.Decode(v); e != nil {
-		return e
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return err
 	}
-	if e := d.Decode(new(any)); e != io.EOF {
-		return fmt.Errorf("trailing JSON")
-	}
-	return nil
+	return servicedelegation.StrictJSON(data, v)
 }

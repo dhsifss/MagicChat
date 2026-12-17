@@ -30,10 +30,16 @@ func Register(router *echo.Echo, s *oidcprovider.Service, accounts account.Sessi
 }
 func RegisterManaged(router *echo.Echo, manager *oidcprovider.Manager, accounts account.SessionAuthenticator, deps ...oidcprovider.IntegrationDependencies) {
 	register(router, accounts, func(c echo.Context, next func(*oidcprovider.Service, echo.Context) error, committed ...func()) error {
+		if (c.Request().URL.Path == "/oidc/token" || c.Request().URL.Path == "/oidc/revoke") && manager.DispatchDelegation(c.Response(), c.Request()) {
+			return nil
+		}
 		rec := httptest.NewRecorder()
 		withProvider := manager.WithProvider
 		if c.Request().URL.Path == "/oidc/jwks" {
 			withProvider = manager.WithVerificationProvider
+		}
+		if c.Request().URL.Path == "/integrations/v1/sessions/check" || c.Request().URL.Path == "/integrations/v1/memberships/check" {
+			withProvider = manager.WithCheckProvider
 		}
 		err := withProvider(c.Request().Context(), func(s *oidcprovider.Service, ctx context.Context) error {
 			request := c.Request().WithContext(ctx)
