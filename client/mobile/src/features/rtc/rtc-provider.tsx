@@ -1,7 +1,6 @@
 import { useIntegrations } from "@/providers/integration-provider";
 import type { IntegrationClient } from "../../../../sdk/typescript/integrations";
 import { createMeetingSession } from "@/infrastructure/rtc/meeting-session";
-import { meetingOrigin } from "@/infrastructure/rtc/meeting-origin";
 import { resolvePrivatePushRoute } from "@/notifications/push-private-server-api";
 import * as Notifications from "expo-notifications";
 import { parsePushNotificationData } from "@/notifications/push-types";
@@ -53,41 +52,11 @@ function createMeetingRuntime(
   sdk: Promise<IntegrationClient>,
 ) {
   const device = createRTCDeviceID();
-  type Launch = { url: string; enabled: boolean };
-  let configuration: Launch = { url: "", enabled: false };
-  let pendingConfiguration: Promise<Launch> | undefined;
-  const configurationListeners = new Set<() => void>();
-  const module = {
-    getSnapshot: () => configuration,
-    subscribe: (listener: () => void) => {
-      configurationListeners.add(listener);
-      return () => {
-        configurationListeners.delete(listener);
-      };
-    },
-  };
-  const loadLaunch = () => {
-    if (pendingConfiguration) return pendingConfiguration;
-    pendingConfiguration = sdk
-      .then((client) => client.meetings.launch())
-      .then((value) => {
-        if (!value) throw new Error("会议服务尚未配置");
-        const next = {
-          url: value.enabled && value.url ? meetingOrigin(value.url) : "",
-          enabled: value.enabled && !!value.url,
-        };
-        configuration = next;
-        configurationListeners.forEach((listener) => listener());
-        return next;
-      })
-      .finally(() => {
-        pendingConfiguration = undefined;
-      });
-    return pendingConfiguration;
-  };
   const media = new MobileRTCMedia();
   const transport = createMeetingSession(sdk, device, getRTCRingDeviceID);
   const request: RTCTransport = transport.request;
+  const controller = new RTCController(transport.ready, media, session.userId);
+  const module = { subscribe: controller.subscribe, getSnapshot: controller.getModuleSnapshot };
   return {
     scope: JSON.stringify([
       session.id,
@@ -96,11 +65,10 @@ function createMeetingRuntime(
       generation,
     ]),
     module,
-    loadLaunch,
     request,
     transport,
     media,
-    controller: new RTCController(request, media, session.userId),
+    controller,
   };
 }
 
@@ -134,42 +102,6 @@ function ReadyMobileRTCProvider({
     runtime.module.subscribe,
     runtime.module.getSnapshot,
   );
-  useEffect(() => {
-    let disposed = false;
-    let stop: (() => void) | undefined;
-    const refreshConfiguration = async () => {
-      const next = await runtime.loadLaunch();
-      if (disposed || !next.enabled) return;
-      const state = runtime.controller.getSnapshot();
-      if (
-        !state.busy &&
-        !state.mediaActive &&
-        !state.recovering &&
-        !(state.selected && runtime.controller.isJoining(state.selected.id)) &&
-        (!state.selected?.connection ||
-          state.selected.connection.connection_phase === "left" ||
-          state.selected.status === "ended") &&
-        (!state.enabled || runtime.transport.origin !== next.url)
-      ) {
-        await runtime.transport.close();
-        if (!disposed) await runtime.controller.start();
-      }
-    };
-    void sdk
-      .then((client) => {
-        if (disposed) return;
-        stop = client.subscribe((event) => {
-          if (event.name === "integrations.changed")
-            void refreshConfiguration().catch(() => {});
-        });
-        void refreshConfiguration().catch(() => {});
-      })
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      stop?.();
-    };
-  }, [runtime, sdk]);
   useEffect(() => {
     let mounted = true;
     const subscription = Notifications.addNotificationReceivedListener(
@@ -262,10 +194,7 @@ function ReadyMobileRTCProvider({
         settings,
         setSettings,
         scope: runtime.scope,
-        moduleEnabled:
-          configuration.enabled &&
-          (!runtime.transport.origin ||
-            runtime.transport.origin === configuration.url),
+        moduleEnabled: configuration.enabled,
       }}
     >
       {children}
@@ -332,6 +261,7 @@ function CallHost() {
   const invitation = incomingRTCInvitations(
     state.sessions,
     controller.serverNow(),
+    state.incomingIds,
   )[0];
   const owns =
     state.mediaActive ||

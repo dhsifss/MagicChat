@@ -158,7 +158,7 @@ export async function runEngine(
         dec.decode(new Uint8Array(core.memory.buffer, output, core.output_len())),
       )
       for (const packet of frames) {
-        if (packet.t !== 'io') {
+        if (packet.t !== 'io' || packet.op === 'meeting_media') {
           send(packet)
           continue
         }

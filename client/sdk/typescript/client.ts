@@ -30,7 +30,7 @@ export async function createClient(config: Config) {
 // 仅供账号管理器交接使用。验证沿用新实例的传输和凭据轮换，不开放给业务层。
 export async function prepareClient(config: Config) {
   const target = normalizeTarget(config)
-  const { call, subscribe, shutdown, device } = await openChannel(config.host, target)
+  const { call, subscribe, shutdown, device, bindMeetingMedia } = await openChannel(config.host, target)
   const client = {
     start: () =>
       call<{ userId: string }>('start', {
@@ -44,7 +44,7 @@ export async function prepareClient(config: Config) {
     subscribe,
     /** 复用当前账号的认证和调度，返回成功响应的 data；不进入离线队列。 */
     request: businessRequest(call),
-    ...integrationsAPI(call),
+    ...integrationsAPI(call, bindMeetingMedia),
     contacts: contactsAPI(call, subscribe),
     typing: typingAPI(call, subscribe),
     notifications: notificationsAPI(call, subscribe),

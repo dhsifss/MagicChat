@@ -37,6 +37,9 @@ type SendChange = SendStatusChanged &
   )
 
 interface EventData {
+  'meeting.state': import('../meeting-media.js').RTCCoreState
+  'meeting.attention': null
+  'meeting.minimize': null
   'meeting.invalidated': null
   'meeting.session': { origin: string }
   'integrations.changed': import('../integrations.js').ModuleSnapshot

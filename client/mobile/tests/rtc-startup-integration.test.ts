@@ -414,6 +414,7 @@ async function harness(
     expiresAt: String(Date.now() + 30000),
   };
   const appListeners = new Set<(state: string) => void>();
+  const rtcListeners = new Set<() => void>();
   const nativeListeners = new Set<(event: any) => void>();
   const native = {
     syncAsync: async (...args: any[]) => {
@@ -598,7 +599,14 @@ async function harness(
         if (name === "expo-notifications")
           return { addNotificationReceivedListener: () => ({ remove() {} }) };
         if (name === "@/realtime/realtime-context")
-          return { useRealtime: () => ({ subscribeRTC: () => () => {} }) };
+          return {
+            useRealtime: () => ({
+              subscribeRTC: (listener: () => void) => {
+                rtcListeners.add(listener);
+                return () => rtcListeners.delete(listener);
+              },
+            }),
+          };
         if (name === "@/providers/auth-provider")
           return {
             useAuth: () => ({ generation: 7 }),
@@ -720,6 +728,12 @@ async function harness(
       appListeners.forEach((fn) => fn("active"));
       void sdk.then((client) => client.modules.get()).catch(() => {});
     },
+    rtc() {
+      rtcListeners.forEach((fn) => fn());
+    },
+    get rtcListenerCount() {
+      return rtcListeners.size;
+    },
     replay(event: any) {
       pending = event;
       nativeListeners.forEach((fn) => fn(event));
@@ -736,11 +750,63 @@ async function harness(
         })),
       };
     },
+    ringRemote() {
+      snapshot = {
+        ...snapshot,
+        version: snapshot.version + 1,
+        status: "ringing",
+        allowed_actions: ["accept", "reject"],
+        invitations: snapshot.invitations.map((i) => ({
+          ...i,
+          status: "pending",
+          expires_at: new Date(Date.now() + 30000).toISOString(),
+        })),
+      };
+    },
     count(path: string) {
       return requests.filter((r) => r.path.includes(path)).length;
     },
   };
 }
+
+test("foreground RTC events refresh incoming calls and cancellations without push or polling", async (t) => {
+  const h = await harness(t);
+  h.clearPending();
+  const app = h.mount();
+  const incoming = () =>
+    incomingRTCInvitations(
+      app.controller.getSnapshot().sessions,
+      app.controller.serverNow(),
+    );
+  await until(
+    () =>
+      app.controller.getSnapshot().enabled ||
+      !!app.controller.getSnapshot().syncError,
+    "initial configuration and account binding settle",
+  );
+  await app.controller.refresh();
+  assert.equal(incoming().length, 1);
+  assert.equal(h.rtcListenerCount, 1);
+
+  h.cancelRemote();
+  h.rtc();
+  await until(
+    () => incoming().length === 0,
+    "RTC cancellation clears the incoming call before the next poll",
+  );
+  await app.controller.refresh();
+
+  h.ringRemote();
+  h.rtc();
+  await until(
+    () => incoming().length === 1,
+    "RTC invitation displays an incoming call before the next poll",
+  );
+  assert.equal(h.count("/push/routes/resolve"), 0);
+  assert.equal(h.count("/accept"), 0);
+  app.stop();
+  assert.equal(h.rtcListenerCount, 0);
+});
 
 test("persisted system answer restores login, rotates credentials, resolves route and connects once", async (t) => {
   const h = await harness(t, { expiredAccess: true });

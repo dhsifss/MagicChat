@@ -1,3 +1,4 @@
+import { withMeetingMedia } from './meeting-media.js'
 import { Worker } from 'node:worker_threads'
 import { accountKey } from './runtime.js'
 import type { WorkerOutput } from './common/frames.js'
@@ -22,6 +23,9 @@ export type {
 } from './auth/index.js'
 const owners = new Set<string>()
 export function desktopHost(options: Credentials & { directory: string }): Host {
+  return withMeetingMedia(desktopTransport(options))
+}
+function desktopTransport(options: Credentials & { directory: string }): Host {
   return async (target, receive) => {
     if (!options.session?.token) throw new Error('session_required')
     const key = await accountKey(target)

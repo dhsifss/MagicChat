@@ -1,3 +1,4 @@
+import { withMeetingMedia } from './meeting-media.js'
 import { integrationNetwork, integrationError } from './integration-network.js'
 import type { IntegrationTransport } from './integrations.js'
 import type { Host, Channel } from '../typescript/index.js'
@@ -29,7 +30,7 @@ export interface MobileBridge {
   open(target: Target, receive: (frame: Frame) => void): Promise<Channel>
 }
 export function mobileHost(bridge: MobileBridge): Host {
-  return (target, receive) => bridge.open(target, receive)
+  return withMeetingMedia((target, receive) => bridge.open(target, receive))
 }
 
 /** Android Engine 和 Swift Engine 的 UTF-8 帧适配。凭据由原生宿主管理。 */
@@ -40,6 +41,10 @@ export interface NativeEngine {
 export function nativeMobileHost(
   open: (target: Target, emit: (frame: string) => void) => NativeEngine,
   integration: IntegrationTransport = integrationNetwork,
+): Host { return withMeetingMedia(nativeTransport(open, integration)) }
+function nativeTransport(
+  open: (target: Target, emit: (frame: string) => void) => NativeEngine,
+  integration: IntegrationTransport,
 ): Host {
   return (target, receive) =>
     new Promise((resolve, reject) => {
@@ -63,7 +68,7 @@ export function nativeMobileHost(
             | WorkerOutput
             | {
                 t: 'io'
-                op: 'integration'
+                op: 'integration' | 'meeting_media'
                 id: number
                 args: import('./common/protocol.js').IntegrationOperation
               }
@@ -72,6 +77,7 @@ export function nativeMobileHost(
           } catch {
             frame = { t: 'fatal', error: 'bad_native_frame' }
           }
+          if (frame.t === 'io' && frame.op === 'meeting_media') { receive(frame as Frame); return }
           if (frame.t === 'io') {
             if (stopped) return
             void integration(frame.args, integrationAbort.signal).then(

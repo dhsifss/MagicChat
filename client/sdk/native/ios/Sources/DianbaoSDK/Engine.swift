@@ -48,7 +48,7 @@ public final class Engine: @unchecked Sendable {
         queue.async { [self] in
             guard !closed else {return}
             guard let f = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? Object,
-                  let type=f["t"] as? String,["call","cancel","done"].contains(type) else { fail(); return }
+                  let type=f["t"] as? String,["call","cancel","done","meeting_media"].contains(type) else { fail(); return }
             if f["op"] as? String == "start", (f["args"] as? Object)?["userId"] as? String != user {fail();return}
             if f["t"] as? String == "done" {
                 guard let id=f["id"] as? Int, integrationReplies.remove(id) != nil else { fail();return }
@@ -123,7 +123,7 @@ public final class Engine: @unchecked Sendable {
             queue.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in self?.pump(done) }
         case "files":
             try performFile(frame, id: id)
-        case "integration":
+        case "integration", "meeting_media":
             integrationReplies.insert(id)
             output(String(decoding: try JSONSerialization.data(withJSONObject: frame), as: UTF8.self))
         case "http":

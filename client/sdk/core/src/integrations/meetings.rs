@@ -18,7 +18,8 @@ pub(super) struct Native {
 }
 
 fn route(path: &str, method: &str) -> Result<String> {
-    if path.len() > 4096 || path.contains(['\\', '#', '%']) {
+    let pathname = path.split('?').next().unwrap_or(path);
+    if path.len() > 4096 || path.contains(['\\', '#']) || pathname.contains('%') {
         return Err("invalid_meeting_path".into());
     }
     let parsed = Url::parse(&format!("https://meeting.invalid{path}"))
@@ -78,7 +79,7 @@ fn route(path: &str, method: &str) -> Result<String> {
         ["api", "v1", "directory", kind] => {
             get && ["users", "groups"].contains(kind)
                 && parsed.query_pairs().all(|(key, _)| {
-                    ["keyword", "cursor", "limit", "offset"].contains(&key.as_ref())
+                    ["query", "keyword", "cursor", "limit", "offset"].contains(&key.as_ref())
                 })
         }
         ["api", "v1", "conversations", "direct"] => method == "POST" && parsed.query().is_none(),
@@ -93,7 +94,7 @@ fn route(path: &str, method: &str) -> Result<String> {
     if !permitted {
         return Err("invalid_meeting_path".into());
     }
-    let mut target = path
+    let mut target = pathname
         .replacen("/rtc/capabilities", "/api/v1/capabilities", 1)
         .replacen("/rtc/preferences", "/api/v1/preferences", 1)
         .replacen("/rtc/sessions", "/api/v1/meetings", 1)
@@ -101,6 +102,10 @@ fn route(path: &str, method: &str) -> Result<String> {
         .replace("/microphone-request/respond", "/respond_microphone");
     if target.ends_with("/invitations") {
         target = target.trim_end_matches("/invitations").to_owned() + "/invite";
+    }
+    if let Some((_, query)) = path.split_once('?') {
+        target.push('?');
+        target.push_str(query);
     }
     Ok(target)
 }
@@ -119,6 +124,20 @@ fn preferences(value: &Value) -> Result {
     )
 }
 impl Client {
+    pub(super) fn meeting_origin(&self) -> String {
+        self.integrations.native.origin.borrow().clone()
+    }
+    pub(super) fn meeting_pending(&self, path: &str) -> Option<Value> {
+        self.integrations
+            .native
+            .pending
+            .borrow()
+            .get(path)
+            .map(|(body, _)| body.clone())
+    }
+    pub(super) fn clear_meeting_pending(&self, path: &str) {
+        self.integrations.native.pending.borrow_mut().remove(path);
+    }
     fn check_meeting_epoch(&self, epoch: u64) -> Result<()> {
         if !self.ready.get() || self.integrations.native.epoch.get() != epoch {
             return Err("closed".into());
@@ -470,6 +489,9 @@ mod tests {
             "/api/v1/native/session",
             "/api/v1/preferences?token=x",
             "/rtc/sessions/%2e%2e/me",
+            "/api/v1/%64irectory/users?query=alice",
+            "/api/v1/directory/%75sers?query=alice",
+            "/api/v1/directory/users?token=%E5%BC%A0",
         ] {
             assert!(route(path, "GET").is_err(), "{path}");
         }
@@ -481,5 +503,19 @@ mod tests {
             .unwrap(),
             "/api/v1/meetings/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/invite"
         );
+    }
+
+    #[test]
+    fn directory_routes_preserve_search_queries() {
+        for path in [
+            "/api/v1/directory/users?query=alice",
+            "/api/v1/directory/users?keyword=/rtc/preferences/invitations",
+            "/api/v1/directory/users?keyword=%E5%BC%A0",
+            "/api/v1/directory/groups?query=Alice%20%26%20Bob%2FQA%3F",
+            "/api/v1/directory/users?query=%E5%BC%A0&cursor=a%2Fb%3D&limit=20&offset=0",
+        ] {
+            assert_eq!(route(path, "GET").unwrap(), path);
+            assert!(route(path, "POST").is_err(), "{path}");
+        }
     }
 }

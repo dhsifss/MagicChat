@@ -221,6 +221,7 @@ export function attachRTCSystem(
     const incoming = incomingRTCInvitations(
       state.sessions,
       controller.serverNow(),
+      state.incomingIds,
     )[0]
     const session = connected ?? incoming
     if (!session) {

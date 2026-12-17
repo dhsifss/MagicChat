@@ -4,6 +4,7 @@ import { isJsonInput } from './arguments.js'
 import { SDKError, errorInfo, type Options, type JsonObject, type Event } from './types.js'
 
 export interface Channel {
+  bindMeetingMedia?(media: import('../meeting-media.js').RTCMediaPort): () => void
   post(frame: Frame): void
   close(): void | Promise<void>
 }
@@ -153,6 +154,10 @@ export async function openChannel(host: Host, target: Target) {
   }
   return {
     call,
+    bindMeetingMedia: (media: import('../meeting-media.js').RTCMediaPort) => {
+      if (!channel.bindMeetingMedia) throw new SDKError('unsupported_media_host')
+      return channel.bindMeetingMedia(media)
+    },
     subscribe,
     shutdown,
     device: {

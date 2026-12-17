@@ -3,6 +3,7 @@
 use super::*;
 use url::Url;
 mod meetings;
+mod controller;
 mod push;
 
 #[derive(Default)]
@@ -15,6 +16,7 @@ pub(crate) struct Integrations {
     refresh: Mutex<()>,
     snapshot: RefCell<Value>,
     native: meetings::Native,
+    controller: controller::Controller,
 }
 
 fn origin(raw: &str) -> Result<String> {
@@ -220,6 +222,7 @@ impl Client {
             Err(code) => snapshot["meetingError"] = json!(code),
         }
         *self.integrations.snapshot.borrow_mut() = snapshot.clone();
+        self.invalidate_call_configuration();
         self.emit("integrations.changed", snapshot.clone());
         Ok(snapshot)
     }
@@ -268,6 +271,7 @@ impl Client {
                     .epoch
                     .set(self.integrations.epoch.get() + 1);
                 self.integrations.watching.set(false);
+                self.meeting_control("integrations.meetings.control.stop", &json!({})).await?;
                 self.native_meeting_call("integrations.meetings.close", &json!({}))
                     .await?;
                 *self.integrations.snapshot.borrow_mut() = Value::Null;
@@ -322,6 +326,7 @@ impl Client {
                 Ok(json!({"url":url,"workspace":config}))
             }
             "integrations.meetings.invalidate" => {
+                self.invalidate_call();
                 self.emit("meeting.invalidated", Value::Null);
                 Ok(Value::Null)
             }
@@ -340,6 +345,7 @@ impl Client {
             }
             "integrations.identity.bootstrap" => self.bootstrap_identity(a).await,
             _ if op.starts_with("integrations.push.") => self.integration_push(op, a).await,
+            _ if op.starts_with("integrations.meetings.control.") => self.meeting_control(op, a).await,
             _ if op.starts_with("integrations.meetings.") => self.native_meeting_call(op, a).await,
             _ => Err("unknown_command".into()),
         }

@@ -34,6 +34,7 @@ export function createMeetingPageBridge(options: {
     const incoming = incomingRTCInvitations(
       state.sessions,
       controller.serverNow(),
+      state.incomingIds,
     )[0]
     const selected = !owns && incoming ? incoming : state.selected
     options.send({
@@ -56,7 +57,7 @@ export function createMeetingPageBridge(options: {
         state.selected.status !== "ended" &&
         state.selected.connection.connection_phase !== "left")
     const session = !owned
-      ? (incomingRTCInvitations(state.sessions, controller.serverNow())[0] ??
+      ? (incomingRTCInvitations(state.sessions, controller.serverNow(), state.incomingIds)[0] ??
         state.selected)
       : state.selected
     if (!session) throw new Error("没有选中的会议")

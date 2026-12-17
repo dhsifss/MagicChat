@@ -108,7 +108,7 @@ public final class Engine implements AutoCloseable {
                 JSONObject input = new JSONObject(frame);
                 String type = input.getString("t");
                 if (type.equals("done") && !integrationReplies.remove(input.getLong("id"))) throw new JSONException("invalid_reply");
-                if (!type.equals("call") && !type.equals("cancel") && !type.equals("done"))
+                if (!type.equals("call") && !type.equals("cancel") && !type.equals("done") && !type.equals("meeting_media"))
                     throw new JSONException("frame");
                 if (input.optString("op").equals("start")
                         && !userId.equals(input.getJSONObject("args").getString("userId")))
@@ -154,6 +154,7 @@ public final class Engine implements AutoCloseable {
                     case "delay":
                         loop.schedule(() -> done(id, null, null), f.getLong("args"), TimeUnit.MILLISECONDS);
                         break;
+                    case "meeting_media":
                     case "integration":
                         integrationReplies.add(id);
                         listener.onFrame(f.toString());

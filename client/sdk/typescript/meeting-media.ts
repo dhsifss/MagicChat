@@ -142,6 +142,7 @@ export type RTCMediaPort = {
   screenAudioAllowed?(allowed: boolean): Promise<void>
 }
 export type RTCState = {
+  incomingIds?: string[]
   guestMeetings?: boolean
   recovering: boolean
   mediaActive: boolean
@@ -173,4 +174,15 @@ export function participantMatches(
     (value.participant_id ?? value.principal_id ?? value.user_id) === actor ||
     (value.kind !== 'guest' && value.user_id === actor)
   )
+}
+
+/** Immutable Rust projection; UI presentation state is added by the view adapter. */
+export type RTCCoreState = Omit<RTCState, 'minimized'> & {
+  joining: boolean
+  serverOffset: number
+  origin: string
+  configuredOrigin?: string
+  moduleEnabled: boolean
+  incomingIds?: string[]
+  microphoneRequest?: RTCParticipant | null
 }

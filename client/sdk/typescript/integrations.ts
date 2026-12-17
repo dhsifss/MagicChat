@@ -24,7 +24,10 @@ export type ModuleSnapshot = {
 }
 
 /** Pure API adapter. Decisions and account-scoped state stay in the Core. */
-export function integrationsAPI(call: Awaited<ReturnType<typeof openChannel>>['call']) {
+export function integrationsAPI(
+  call: Awaited<ReturnType<typeof openChannel>>['call'],
+  bindMedia?: Awaited<ReturnType<typeof openChannel>>['bindMeetingMedia'],
+) {
   return {
     push: {
       register: (input: {
@@ -61,6 +64,11 @@ export function integrationsAPI(call: Awaited<ReturnType<typeof openChannel>>['c
         ),
     },
     meetings: {
+      attachMedia: (media: import('./meeting-media.js').RTCMediaPort) => {
+        if (!bindMedia) throw new Error('unsupported_media_host')
+        return bindMedia(media)
+      },
+      control: meetingControlAPI(call),
       invalidate: () => call<void>('integrations.meetings.invalidate'),
       configureNative: (input: { deviceId: string; ringDeviceId: string }) =>
         call<void>('integrations.meetings.configure', input),
@@ -101,7 +109,7 @@ export async function createIntegrations(config: Target & { host: Host }) {
     throw error
   }
   return {
-    ...integrationsAPI(channel.call),
+    ...integrationsAPI(channel.call, channel.bindMeetingMedia),
     subscribe: channel.subscribe,
     close: async () => {
       // Shutdown immediately rejects callers and discards all late results.
@@ -110,3 +118,45 @@ export async function createIntegrations(config: Target & { host: Host }) {
   }
 }
 export type IntegrationClient = Awaited<ReturnType<typeof createIntegrations>>
+
+/** Domain commands. Paths, retries and state transitions belong to Rust. */
+export function meetingControlAPI(call: Awaited<ReturnType<typeof openChannel>>['call']) {
+  const command = <T = void>(name: string, args: Record<string, unknown> = {}) =>
+    call<T>('integrations.meetings.control.' + name, args)
+  return {
+    start: () => command<import('./meeting-media.js').RTCCoreState>('start'),
+    stop: () => command('stop'),
+    get: () => command<import('./meeting-media.js').RTCCoreState>('snapshot'),
+    refresh: () => command('refresh'),
+    setForeground: (foreground: boolean, stopCamera = false) =>
+      command('foreground', { foreground, stopCamera }),
+    begin: (
+      destination: import('./meeting-media.js').RTCResolvedMeeting,
+      mode: import('./meeting-media.js').RTCMediaMode,
+    ) => command('begin', { destination, mode }),
+    open: (sessionId: string) => command('open', { sessionId }),
+    select: (sessionId: string) => command('select', { sessionId }),
+    accept: (sessionId: string) =>
+      command<'accepted' | 'pending' | 'failed' | 'ignored'>('accept', { sessionId }),
+    reject: (sessionId: string) => command('reject', { sessionId }),
+    join: (sessionId: string) => command('join', { sessionId }),
+    leave: (end = false) => command('leave', { end }),
+    takeover: () => command('takeover'),
+    rejoin: () => command('rejoin'),
+    loadPreferences: () => command('preferences'),
+    savePreferences: (preferences: import('./meeting-media.js').RTCPreferences) =>
+      command('savePreferences', preferences),
+    toggleMicrophone: () => command('microphone'),
+    toggleCamera: () => command('camera'),
+    toggleScreen: () => command('screen'),
+    requestMicrophone: (userId: string) => command('requestMicrophone', { userId }),
+    respondMicrophone: (requestId: string, accepted: boolean) =>
+      command('respondMicrophone', { requestId, accepted }),
+    update: (body: Record<string, unknown>, userId?: string) => command('update', { body, userId }),
+    invite: (targets: import('./meeting-media.js').RTCMeetingDestination[], sessionId?: string) =>
+      command('invite', { targets, sessionId }),
+    inviteUsers: (userIds: string[]) => command('invite', { userIds }),
+    close: () => command('close'),
+    clearError: () => command('clearError'),
+  }
+}

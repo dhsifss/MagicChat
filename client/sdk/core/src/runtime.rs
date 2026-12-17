@@ -42,6 +42,10 @@ impl Client {
             .set(input["now"].as_i64().unwrap_or(self.now.get()));
         let key = input["id"].as_u64().unwrap_or(0);
         match input["t"].as_str() {
+            Some("meeting_media") => {
+                let c=self.clone(); let value=input["value"].clone();
+                self.spawn(async move { let _=c.call_media_event(&value).await; });
+            }
             Some("transfer") => self.file_progress(&input["value"]),
             Some("socket") => {
                 if let Err(code) = self.frame(input["value"].as_str().unwrap_or("")) {

@@ -27,6 +27,38 @@ class ClientSDKCoreTest {
       val reply = dispatch(JSONObject().put("t", "done").put("id", io.getLong("id")).put("value", config)).getJSONObject(0)
       assertEquals("https://docs.test/studio/docs/document-1", reply.getJSONObject("value").getString("url"))
       assertFalse(reply.toString().contains("Authorization"))
+      // Native control commands execute the same embedded Rust state machine.
+      // An unconfigured service must finish without native login or media.
+      var frames = call(3, "integrations.meetings.control.start", JSONObject())
+      val queue = java.util.ArrayDeque<JSONObject>()
+      for (i in 0 until frames.length()) queue.add(frames.getJSONObject(i))
+      var completed = false
+      var reads = 0
+      while (!queue.isEmpty()) {
+        val frame = queue.removeFirst()
+        when (frame.getString("t")) {
+          "io" -> {
+            assertEquals("integration", frame.getString("op"))
+            assertEquals("/rtc/launch", frame.getJSONObject("args").getString("path"))
+            reads++
+            assertTrue(reads <= 2)
+            frames = dispatch(JSONObject().put("t", "done").put("id", frame.getLong("id")).put("value", JSONObject().put("enabled", false).put("url", "")))
+            for (i in 0 until frames.length()) queue.add(frames.getJSONObject(i))
+          }
+          "reply" -> {
+            assertEquals(3L, frame.getLong("id"))
+            assertFalse(frame.getJSONObject("value").getBoolean("enabled"))
+            assertFalse(frame.getJSONObject("value").getBoolean("moduleEnabled"))
+            completed = true
+          }
+        }
+      }
+      assertTrue(completed)
+      val stop = call(4, "integrations.meetings.control.stop", JSONObject()).getJSONObject(0)
+      assertEquals("meeting_media", stop.getString("op"))
+      assertEquals("disconnect", stop.getJSONObject("args").getString("op"))
+      val stopped = dispatch(JSONObject().put("t", "done").put("id", stop.getLong("id")).put("value", JSONObject.NULL))
+      assertEquals(4L, stopped.getJSONObject(0).getLong("id"))
     } finally {
       Core.close(handle)
       path.delete()

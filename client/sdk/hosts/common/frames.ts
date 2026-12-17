@@ -17,6 +17,7 @@ export type WorkerOutput =
   | { t: 'session'; id: number; value: Session | null }
 
 interface Operations {
+  meeting_media: { op: string; args: unknown; epoch: number }
   integration: import('./protocol.js').IntegrationOperation
   init: {
     version: number

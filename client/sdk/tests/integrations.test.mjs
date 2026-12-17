@@ -131,6 +131,30 @@ test('native login is shared, pins the canonical issuer and keeps tokens out of 
   )
 })
 
+test('native directory searches preserve query parameters and encoded values through WASM', async (t) => {
+  const { client, calls } = await fixture(t)
+  await client.meetings.configureNative({ deviceId: 'runtime', ringDeviceId: 'installation' })
+  for (const path of [
+    '/api/v1/directory/users?query=alice',
+    '/api/v1/directory/users?keyword=/rtc/preferences/invitations',
+    '/api/v1/directory/users?keyword=%E5%BC%A0',
+    '/api/v1/directory/groups?query=Alice%20%26%20Bob%2FQA%3F',
+    '/api/v1/directory/users?query=%E5%BC%A0&cursor=a%2Fb%3D&limit=20&offset=0',
+  ]) {
+    assert.deepEqual(await client.meetings.request(path), { ok: true })
+    assert.equal(calls.at(-1).url, 'https://meet.test' + path)
+  }
+  const count = calls.length
+  for (const path of [
+    '/api/v1/%64irectory/users?query=alice',
+    '/api/v1/directory/%75sers?query=alice',
+    '/api/v1/directory/users?token=%E5%BC%A0',
+  ]) {
+    await assert.rejects(client.meetings.request(path), /invalid_meeting_path/)
+  }
+  assert.equal(calls.length, count)
+})
+
 test('lost write responses retain one idempotency key and reject a changed payload', async (t) => {
   let fail = true
   const { client, calls } = await fixture(t, (op) => {
@@ -253,4 +277,156 @@ test('legacy socket adapters publish only a typed invalidation, without forwardi
   client.subscribe((event) => events.push(event))
   await client.meetings.invalidate()
   assert.deepEqual(events, [{ name: 'meeting.invalidated', data: null }])
+})
+
+test('Rust controls native acceptance and invalidation without a UI orchestrator or public media credentials', async (t) => {
+  const invitation = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+  const connection = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  let snapshot = {
+    id: sessionId,
+    version: 1,
+    status: 'ringing',
+    kind: 'call',
+    media_mode: 'audio',
+    connection: null,
+    connections: [],
+    participants: [
+      { user_id: userId, removed: false, audio_blocked: false, microphone_blocked: false },
+    ],
+    invitations: [
+      {
+        id: invitation,
+        user_id: userId,
+        status: 'pending',
+        expires_at: new Date(Date.now() + 60000).toISOString(),
+      },
+    ],
+    allowed_actions: ['accept', 'reject'],
+    server_time: new Date().toISOString(),
+    room_id: resourceId,
+  }
+  const media = []
+  const disconnected = deferred()
+  let lateDisconnect
+  const { client, calls } = await fixture(t, (op) => {
+    if (op.url?.endsWith('/capabilities')) return { enabled: true, available: true }
+    if (op.url?.includes('/meetings/active')) return { sessions: [snapshot], next_offset: 0 }
+    if (op.url?.endsWith('/accept')) {
+      snapshot = {
+        ...snapshot,
+        version: 2,
+        status: 'active',
+        allowed_actions: ['join', 'leave', 'end'],
+      }
+      return snapshot
+    }
+    if (op.url?.endsWith('/join')) {
+      const c = {
+        id: connection,
+        user_id: userId,
+        generation: 1,
+        status: 'active',
+        connection_phase: 'connected',
+        phase_deadline: new Date(Date.now() + 20000).toISOString(),
+      }
+      snapshot = { ...snapshot, version: 3, connection: c, connections: [c] }
+      return {
+        snapshot,
+        session_id: sessionId,
+        connection_id: connection,
+        room_id: resourceId,
+        version: 3,
+        token: 'PRIVATE-MEDIA-TOKEN',
+        livekit_url: 'wss://media.test',
+        expires_at: new Date(Date.now() + 20000).toISOString(),
+        credential_status: 'issued',
+      }
+    }
+  })
+  const events = []
+  client.subscribe((event) => events.push(event))
+  const release = client.meetings.attachMedia({
+    requestPermissions: async () => {
+      media.push('permission')
+    },
+    connect: async (result, onDisconnect) => {
+      lateDisconnect = onDisconnect
+      assert.equal(result.token, 'PRIVATE-MEDIA-TOKEN')
+      media.push('connect')
+    },
+    disconnect: async () => {
+      media.push('disconnect')
+      disconnected.resolve()
+    },
+    microphone: async () => {},
+    camera: async () => {},
+    screen: async () => {},
+  })
+  t.after(release)
+  await client.meetings.configureNative({ deviceId: 'runtime', ringDeviceId: 'installation' })
+  await client.meetings.control.start()
+  assert.equal((await client.meetings.control.get()).incomingIds[0], sessionId)
+  assert.equal(await client.meetings.control.accept(sessionId), 'accepted')
+  assert.deepEqual(media, ['permission', 'connect'])
+  assert.equal((await client.meetings.control.get()).mediaActive, true)
+  snapshot = { ...snapshot, version: 4, status: 'ended', allowed_actions: [] }
+  const refreshed = new Promise((resolve) => {
+    const stop = client.subscribe((event) => {
+      if (
+        event.name === 'meeting.state' &&
+        event.data.selected?.status === 'ended' &&
+        !event.data.mediaActive
+      ) {
+        stop()
+        resolve()
+      }
+    })
+  })
+  await client.meetings.invalidate()
+  await refreshed
+  await disconnected.promise
+  assert.ok(media.includes('disconnect'))
+  assert.equal(JSON.stringify(events).includes('PRIVATE-MEDIA-TOKEN'), false)
+  assert.equal(JSON.stringify(events).includes('meeting-only-token'), false)
+  assert.equal(calls.filter((op) => op.url?.endsWith('/accept')).length, 1)
+  await client.meetings.control.stop()
+  assert.equal((await client.meetings.control.get()).busy, false)
+  await client.meetings.control.start()
+  lateDisconnect()
+  assert.equal((await client.meetings.control.get()).recovering, false)
+  assert.equal(calls.filter((op) => op.url?.endsWith('/join')).length, 1)
+})
+
+test('view effect replay waits for old cleanup and restores its Core subscription', async (t) => {
+  const { RTCController } = await import('../dist/typescript/meeting-controller.js')
+  let enabled = false
+  const { client } = await fixture(t, (op) => {
+    if (op.path === '/rtc/launch' && !enabled) return { enabled: false, url: '' }
+    if (op.url?.endsWith('/capabilities')) return { enabled: true, available: true }
+    if (op.url?.includes('/meetings/active')) return { sessions: [], next_offset: 0 }
+  })
+  const view = new RTCController(
+    Promise.resolve(client),
+    {
+      requestPermissions: async () => {},
+      connect: async () => {},
+      disconnect: async () => {},
+      microphone: async () => {},
+      camera: async () => {},
+      screen: async () => {},
+    },
+    userId,
+  )
+  t.after(() => view.stop())
+  await client.meetings.configureNative({ deviceId: 'runtime', ringDeviceId: 'installation' })
+  const firstMount = view.start()
+  view.stop()
+  await view.start()
+  await firstMount
+  assert.equal(view.getSnapshot().enabled, false)
+  enabled = true
+  await client.modules.get()
+  await view.refresh()
+  assert.equal(view.getSnapshot().enabled, true)
+  assert.equal(view.getModuleSnapshot().enabled, true)
 })

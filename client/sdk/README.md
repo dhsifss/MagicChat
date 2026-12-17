@@ -11,9 +11,9 @@
 
 `modules.watch()` 在前台定期刷新配置，通过 `integrations.changed` 发布快照；宿主使用 `setForeground()` 上报生命周期。`documents.open()` 返回受限的文档目标和配置，`meetings.open()` 解析会议入口。`identity.bootstrap()` 只返回绑定授权事务的一次性码，原生浏览器将其提交到已核准身份源的 `/oidc/native-session`，页面不接收账号 Token。
 
-原生会议先调用 `meetings.configureNative()` 绑定运行时及振铃设备，再使用 `meetings.request()`。会议会话凭据仅由 Core 持有，经 Host 执行请求，不进入状态订阅。服务配置变化时，已建立的会议仍绑定原服务；离开后宿主关闭该会议会话才允许重新绑定。HTTP 响应丢失后使用原命令及正文重试，Core 保留原幂等键；查询成功不会清除未确认写入。
+原生会议先调用 `meetings.configureNative()` 绑定运行时及振铃设备，通过 `meetings.attachMedia()` 注册平台媒体执行器，再使用 `meetings.control` 的类型化命令及 `meeting.state` 订阅。Rust 独占接听、加入、挂断、业务轮询、连接恢复和超时决策；`meetings.request()` 保留给受限的页面 API 桥。会议会话凭据及媒体连接凭据只经私有 Host I/O，不进入状态订阅。服务配置变化时，已建立的会议仍绑定原服务；离开后由 Core 决定重新绑定。HTTP 响应丢失后重试原意图，Core 保留原幂等键；查询成功不会清除未确认写入。
 
-`hosts/meeting-media-controller` 是可复用的媒体协调器：将平台权限、音视频轨道、媒体连接回调与页面展示状态连接起来。服务端业务状态与认证操作始终经 Core，LiveKit 和原生模块不进入 Interface。文档和会议消息的已知字段由 `readMessageBody` 投影，原始正文和未知扩展继续保留。
+`typescript/meeting-controller` 是视图适配器，只转发类型化命令、投影 Core 状态及维护最小化等展示状态。`hosts/meeting-media` 执行平台权限、音视频轨道及媒体连接操作，回调附带连接 ID 与代次交还 Core。`hosts/meeting-media-controller` 仅保留兼容导出。文档和会议消息的已知字段由 `readMessageBody` 投影，原始正文和未知扩展继续保留。
 
 仓库内通过 `node scripts/build-client-sdk.mjs` 构建同版本 WASM、TypeScript 和移动 Web Worker。Android/iOS 的 `client-sdk` Expo 模块在专用后台执行器中解释同一份 WASM。构建要求 Rust 的 `wasm32-unknown-unknown` 及目标平台工具链；生成文件不入库。
 

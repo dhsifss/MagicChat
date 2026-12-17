@@ -1,3 +1,4 @@
+import { meetingMediaExecutor } from './meeting-media.js'
 import { integrationError } from './integration-network.js'
 import type { Host, Channel } from '../typescript/common/channel.js'
 import type { Frame, IntegrationOperation } from './common/protocol.js'
@@ -18,11 +19,15 @@ export function integrationWorkerHost(
   return (_target, receive) =>
     new Promise<Channel>((resolve, reject) => {
       const abort = new AbortController()
+      const media = meetingMediaExecutor((frame) => {
+        if (!abort.signal.aborted) worker?.postMessage(frame)
+      })
       let ready = false
       let worker: IntegrationWorker | undefined
       const fail = () => {
         if (abort.signal.aborted) return
         clearTimeout(startup)
+        void media.close()
         abort.abort()
         receive({ t: 'fatal', error: 'worker_failure' })
         reject(new Error('worker_failure'))
@@ -40,18 +45,28 @@ export function integrationWorkerHost(
             ready = true
             clearTimeout(startup)
             resolve({
+              bindMeetingMedia: media.bind,
               post: (input) => {
                 if (!abort.signal.aborted) worker!.postMessage(input)
               },
               close: async () => {
                 clearTimeout(startup)
+                await media.close()
                 abort.abort()
                 await worker!.terminate()
               },
             })
-          } else if (frame.t === 'io' && frame.op === 'integration' && ready) {
+          } else if (
+            frame.t === 'io' &&
+            (frame.op === 'integration' || frame.op === 'meeting_media') &&
+            ready
+          ) {
             void Promise.resolve()
-              .then(() => request(frame.args as IntegrationOperation, abort.signal))
+              .then(() =>
+                frame.op === 'meeting_media'
+                  ? media.execute(frame.args as Parameters<typeof media.execute>[0])
+                  : request(frame.args as IntegrationOperation, abort.signal),
+              )
               .then(
                 (value) => {
                   if (!abort.signal.aborted) worker!.postMessage({ t: 'done', id: frame.id, value })

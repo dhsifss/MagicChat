@@ -6,9 +6,9 @@
 
 | 层 | 代码 | 职责 |
 | --- | --- | --- |
-| Core | `client/sdk/core/src/integrations` | 配置、资源和入口校验，OIDC/PKCE 事务，会议设备会话、请求白名单、幂等键、快照版本与偏好竞态，推送注册及通知路由 |
+| Core | `client/sdk/core/src/integrations` | 配置、资源和入口校验，OIDC/PKCE 事务，会议设备会话、通话状态机、刷新调度、恢复期限、请求白名单、幂等键、快照版本与偏好竞态，推送注册及通知路由 |
 | Interface | `client/sdk/typescript/integrations.ts` | `modules`、`documents`、`meetings`、`identity`、`push` 的异步 API、类型和订阅；消息扩展由统一读取接口投影 |
-| Host | `client/sdk/hosts`、移动端 `modules/client-sdk` | 字节传递、后台执行、网络与加密原语；媒体协调器连接权限、轨道和设备生命周期；既有实时连接只向 Core 提交失效信号，对外发布类型化事件 |
+| Host | `client/sdk/hosts`、移动端 `modules/client-sdk` | 字节传递、后台执行、网络与加密原语；媒体执行器执行 Core 指令，连接权限、轨道和设备生命周期；既有实时连接只向 Core 提交失效信号，对外发布类型化事件 |
 | UI | Web、Electron Renderer、移动端 `features` | 文档和会议容器、卡片、最小化、布局、错误展示、保存确认和平台交互 |
 
 一个实例绑定不可变的服务器 ID、地址和用户 ID，外部请求还绑定创建实例时的登录代次，同一用户重新登录也不能接收旧结果。账号或登录代次变化时，宿主关闭旧实例及原生资源；旧请求不得交付给新账号。关闭会拒绝等待者并使 Core 的旧代次失效，会议登录晚到时尽力清理对应会话；父登录撤销仍是权威边界。
@@ -29,9 +29,13 @@
 
 原生会议通过 `meetings.configureNative()` 绑定运行时与振铃设备。Core 完成 PKCE 登录事务、验证身份、保管会议会话并构造受限请求。账号凭据不发送到会议服务，会议 Token 不进入页面状态订阅。HTTP 错误向调用者保留稳定错误码和状态，通知路由失效与账号失效分别处理。
 
-Core 为原生媒体协调器的写操作生成并保留 UUIDv7 幂等键。响应丢失后重试相同意图复用原键；未确认前禁止用同一路径提交不同正文。普通查询不会清除未确认写入，并发相同意图在键分配时合并身份。快照按服务端版本合并；旧偏好读取不能覆盖较晚确认的设备设置。
+Core 为会议业务写操作生成并保留 UUIDv7 幂等键。响应丢失后重试相同意图复用原键；未确认前禁止用同一路径提交不同正文。普通查询不会清除未确认写入，并发相同意图在键分配时合并身份。快照按服务端版本合并；旧偏好读取不能覆盖较晚确认的设备设置。
 
-`hosts/meeting-media-controller.ts` 提供共享媒体协调器，负责权限与音频焦点等待、原生媒体连接回调、轨道开关、设备恢复和展示状态。所有服务端查询及写入均经 Core，LiveKit/WebRTC、CallKit、Telecom、推送通道和原生视频视图保留在平台。会议页面重载或最小化不销毁正在运行的通话；服务配置变化不迁移已建立的会话，离开后才允许重新绑定。
+`core/src/integrations/controller.rs` 是会议业务状态的唯一写入者，负责接听、加入、挂断、快照刷新、恢复期限、重试和配置重新绑定。实时事件只使 Core 失效，Core 自行调度刷新；显式刷新等待当前结果，事件合并后仍会重新校准。模块配置只在启动或失效时读取，不随每次会议快照刷新重复获取。
+
+`meetings.control` 提供类型化的 `accept`、`join`、`leave`、`takeover`、偏好与设备命令。命令使用会话 ID，由 Core 读取已观察的会话，页面快照不能授权操作。`typescript/meeting-controller.ts` 只投影 Core 快照、转发命令及维护最小化等展示状态，Provider 只连接订阅、前后台和系统来电。
+
+`hosts/meeting-media.ts` 执行 Core 发出的权限、连接和轨道指令，并将媒体回调连同连接 ID 和代次交还 Core。媒体连接凭据只经过此私有 I/O 通道，不进入公共订阅。LiveKit/WebRTC、CallKit、Telecom、推送通道和原生视频视图保留在平台。会议页面重载或最小化不销毁正在运行的通话；服务配置变化不迁移已建立的会话，离开后由 Core 重新绑定。
 
 推送注册、撤销和路由解析调用 SDK 专用 API。后台清理可使用明确绑定的已保存账号传输，不借用当前活动账号。旧服务器仅在明确拒绝 RTC 注册字段时重试普通推送载荷；通知取消、过期及系统接听继续受安装授权、账号代次和原有截止约束。
 
@@ -50,7 +54,7 @@ node scripts/build-client-sdk.mjs
 
 ## 验证范围
 
-Web、桌面、移动端的既有自动测试分别为 719、853、1082 项；共享 SDK 的既有测试及新增配置、登录、幂等、关闭与消息扩展测试通过。Chromium Worker 与 Electron ASAR 包内的真实 WASM 调用通过。新增原生模块已完成 Android Kotlin/JNI 和 iOS Simulator 目标编译，Android API 35 模拟器执行嵌入 WASM 的文档解析及关闭句柄检查。服务端全量 Go 测试与 PostgreSQL 升级检查通过。
+Web、桌面、移动端的既有自动测试分别为 719、853、1083 项；共享 SDK 的 145 项自动测试通过，覆盖配置、登录、幂等、关闭、消息扩展以及无 UI 控制器参与的通话和媒体凭据隔离。Chromium Worker 与 Electron ASAR 包内的真实 WASM 调用通过。新增原生模块已完成 Android Kotlin/JNI 和 iOS Simulator 目标编译，Android API 35 模拟器执行嵌入 WASM 的文档解析、会议控制及关闭句柄检查。服务端全量 Go 测试与 PostgreSQL 升级检查通过。
 
 iOS 本机 CoreSimulator 与 Xcode 组件版本不匹配，本次完成模拟器目标编译，未完成 iOS 模拟器运行验收；不将模拟验证等同于真机测试。实际服务的完整编辑、协作、会议媒体及系统来电联调仍应按各模块验收文档执行。
 

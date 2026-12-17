@@ -28,6 +28,7 @@ impl Client {
                     | "rtc.share.updated"
             )
         ) {
+            self.invalidate_call();
             self.emit("meeting.invalidated", Value::Null);
             return Ok(());
         }
@@ -51,6 +52,7 @@ impl Client {
                     }
                     self.live.failures.set(0);
                     self.emit("connection.changed", json!("ready"));
+                    self.invalidate_call();
                     self.emit("meeting.invalidated", Value::Null);
                     self.device_connection();
                     self.resync();

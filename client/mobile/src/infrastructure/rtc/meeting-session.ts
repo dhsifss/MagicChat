@@ -28,6 +28,7 @@ export function createMeetingSession(
   };
   Object.defineProperty(request, "coreOwnedWrites", { value: true })
   return {
+    ready,
     get origin() {
       return origin;
     },

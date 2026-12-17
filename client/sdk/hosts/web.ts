@@ -1,3 +1,4 @@
+import { withMeetingMedia } from './meeting-media.js'
 import type { Host } from '../typescript/index.js'
 import type { Frame } from './runtime.js'
 import {
@@ -49,6 +50,9 @@ export async function login(input: Login, signal?: AbortSignal) {
 
 // 使用同源 Cookie，不把访问凭证放进 WebSocket URL。
 export function webHost(workerURL?: URL): Host {
+  return withMeetingMedia(webTransport(workerURL))
+}
+function webTransport(workerURL?: URL): Host {
   return (target, receive) =>
     new Promise((resolve, reject) => {
       if (new URL(target.serverUrl).origin !== location.origin) {
