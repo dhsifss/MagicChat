@@ -1,5 +1,24 @@
 import { randomUUID } from "node:crypto"
-import type { WebContents } from "electron"
+import type { LoadURLOptions, WebContents } from "electron"
+
+export async function loadDocumentPage(
+  contents: WebContents,
+  url: string,
+  options?: LoadURLOptions,
+) {
+  // Electron resolves loadURL even when the final HTTP response is an error.
+  let status = 0
+  const navigated = (_event: unknown, _url: string, responseCode: number) => {
+    status = responseCode
+  }
+  contents.on("did-navigate", navigated)
+  try {
+    await contents.loadURL(url, options)
+    if (status >= 400) throw new Error(`文档页面加载失败（HTTP ${status}），请重新连接`)
+  } finally {
+    if (!contents.isDestroyed()) contents.removeListener("did-navigate", navigated)
+  }
+}
 
 /** Browser adapter for a Core-authorized one-use login transaction. */
 export function documentIdentity(
@@ -9,6 +28,7 @@ export function documentIdentity(
     providerOrigins: string[]
     bootstrap(authorize: string, transaction: string, issuer: string): Promise<{ code: string }>
     assertCurrent(): Promise<void>
+    onFailure(): void
   },
 ) {
   let active = false
@@ -48,7 +68,7 @@ export function documentIdentity(
       if (disposed || contents.isDestroyed()) return
       resumed = raw
       consuming = true
-      await contents.loadURL(options.issuer + "/oidc/native-session", {
+      await loadDocumentPage(contents, options.issuer + "/oidc/native-session", {
         postData: [
           {
             type: "rawData",
@@ -63,6 +83,7 @@ export function documentIdentity(
       active = false
       resumed = undefined
       consuming = false
+      if (!disposed && !contents.isDestroyed()) options.onFailure()
     })
   }
   contents.on("will-navigate", navigate)

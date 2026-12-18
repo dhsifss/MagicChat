@@ -62,6 +62,9 @@ export function DocumentsPage({
       })
     }
     setError("")
+    const unsubscribe = desktop.documents.onOpenFailed((failure) => {
+      if (active && failure.targetId === targetId) setError(failure.message)
+    })
     update()
     const observer = new ResizeObserver(scheduleUpdate)
     observer.observe(element)
@@ -78,6 +81,7 @@ export function DocumentsPage({
       if (scheduled !== null) cancelAnimationFrame(scheduled)
       observer.disconnect()
       overlays.disconnect()
+      unsubscribe()
       window.removeEventListener("resize", scheduleUpdate)
       void desktop.documents.layout({ targetId, bounds: null })
     }

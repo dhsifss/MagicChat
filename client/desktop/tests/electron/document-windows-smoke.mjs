@@ -12,12 +12,16 @@ try {
     root,
     logLevel: "error",
     build: {
-      ssr: "src/main/document-workspace.ts",
+      ssr: true,
       outDir: temporary,
       emptyOutDir: true,
       rollupOptions: {
         external: ["electron"],
-        output: { format: "esm", entryFileNames: "workspace.mjs" },
+        input: {
+          workspace: path.join(root, "src/main/document-workspace.ts"),
+          integrations: path.join(root, "src/main/integration-sdk.ts"),
+        },
+        output: { format: "esm", entryFileNames: "[name].mjs" },
       },
     },
   })

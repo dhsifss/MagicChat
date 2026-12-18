@@ -35,6 +35,7 @@ const bridge: DesktopBridge = {
   documents: {
     open: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.openDocuments, input),
     layout: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.layoutDocuments, input),
+    onOpenFailed: (callback) => subscribe(DESKTOP_CHANNELS.documentOpenFailed, callback),
   },
   rtcSystem: {
     sync: (value) => ipcRenderer.invoke(RTC_SYSTEM_CHANNELS.sync, value),

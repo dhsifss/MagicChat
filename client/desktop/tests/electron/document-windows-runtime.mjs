@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog } from "electron"
 import { createServer } from "node:http"
 import assert from "node:assert/strict"
 import { DocumentWorkspace } from "./workspace.mjs"
+import { fetchOIDCBootstrap } from "./integrations.mjs"
 app.setPath("userData", new URL("./profile", import.meta.url).pathname)
 app.on("window-all-closed", () => {})
 let server, main, workspace
@@ -10,14 +11,52 @@ void (async () => {
     await app.whenReady()
     console.log("Electron ready")
     const received = []
-    server = createServer((req, res) => {
+    let rejectBootstrap = false
+    let transaction
+    const authorize = "/oidc/authorize?redirect_uri="
+    server = createServer(async (req, res) => {
       const url = new URL(req.url, "http://fixture")
       received.push({ path: url.pathname, headers: req.headers })
-      if (url.pathname === "/api/client/auth/document-session") {
-        const path = url.searchParams.get("path")
-        const id = path?.split("/").at(-1)
-        res.writeHead(302, {
-          Location: path === "/documents" ? "/studio/" : "/studio/docs/" + id,
+      if (url.pathname === "/studio/auth/login") {
+        res.writeHead(303, { Location: authorize + encodeURIComponent(origin + "/studio/") })
+        res.end()
+        return
+      }
+      if (url.pathname === "/api/client/auth/oidc-bootstrap") {
+        let body = ""
+        for await (const chunk of req) body += chunk
+        const valid =
+          req.method === "POST" &&
+          req.headers.authorization === "Bearer fixture-token" &&
+          req.headers.origin === undefined &&
+          req.headers["sec-fetch-site"] === undefined &&
+          req.headers.cookie === undefined
+        res.setHeader("Content-Type", "application/json")
+        if (!valid || rejectBootstrap) {
+          res.statusCode = 401
+          res.end('{"error":"invalid_token"}')
+          return
+        }
+        const input = JSON.parse(body)
+        transaction = input.view_transaction
+        res.end('{"code":"fixture-code"}')
+        return
+      }
+      if (url.pathname === "/oidc/native-session") {
+        let body = ""
+        for await (const chunk of req) body += chunk
+        const form = new URLSearchParams(body)
+        if (form.get("code") !== "fixture-code" || form.get("view_transaction") !== transaction) {
+          res.writeHead(400).end()
+          return
+        }
+        res.writeHead(303, { Location: authorize + encodeURIComponent(origin + "/studio/") })
+        res.end()
+        return
+      }
+      if (url.pathname === "/oidc/authorize") {
+        res.writeHead(303, {
+          Location: "/studio/",
           "Set-Cookie": [
             "user_session=private-chat-cookie; Path=/",
             "doc_session=provider-cookie; Path=/",
@@ -29,7 +68,9 @@ void (async () => {
       res.setHeader("Content-Type", "text/html")
       res.end(
         url.pathname === "/studio/"
-          ? '<!doctype html><title>Document list</title><input id="search" value="retained search"><a id="existing" href="/studio/docs/existing">Open existing</a>'
+          ? req.headers.cookie?.includes("doc_session=provider-cookie")
+            ? '<!doctype html><title>Document list</title><input id="search" value="retained search"><a id="existing" href="/studio/docs/existing">Open existing</a>'
+            : '<!doctype html><script>location.replace("/studio/auth/login")</script>'
           : "<!doctype html><title>Document fixture</title><p>Document content</p><script>window.magicdocAppearance={set(value){window.appearance=value}}</script>",
       )
     })
@@ -46,7 +87,15 @@ void (async () => {
       targetId: "fixture",
       serverUrl: origin,
       userId: "alice",
-      token: async () => "fixture-token",
+      assertCurrent: async () => {},
+      bootstrap: async (authorizeUrl, transaction) => {
+        const response = await fetchOIDCBootstrap(origin, {
+          headers: { Authorization: "Bearer fixture-token", "Content-Type": "application/json" },
+          body: JSON.stringify({ authorize_url: authorizeUrl, view_transaction: transaction }),
+        })
+        if (!response.ok) throw new Error("fixture bootstrap rejected")
+        return response.json()
+      },
       workspace: async () => ({
         url: origin + "/studio/",
         origins: [origin],
@@ -62,10 +111,19 @@ void (async () => {
         await new Promise((resolve) => setTimeout(resolve, 20))
       }
     }
+    // If bootstrap fails after the page initially loads, stop covering the
+    // renderer with an empty native view; reopening must run the login again.
+    rejectBootstrap = true
+    await workspace.open(credentials, { bounds })
+    await waitFor(() => main.contentView.children.length === 0, "failed login hid no view")
+    workspace.layout(credentials.targetId, bounds)
+    assert.equal(main.contentView.children.length, 0, "layout events must not cover the retry UI")
+    rejectBootstrap = false
     await workspace.open(credentials, { bounds })
     assert.equal(BrowserWindow.getAllWindows().length, 1, "module list stays in main window")
     assert.equal(main.contentView.children.length, 1)
     const list = main.contentView.children[0].webContents
+    await waitFor(() => list.getTitle() === "Document list", "native sign-in did not render list")
     assert.equal(list.getURL(), origin + "/studio/")
     await list.executeJavaScript('document.querySelector("#existing").click()', true)
     await waitFor(
@@ -142,6 +200,7 @@ void (async () => {
       editorRequests.some((r) => (r.headers.cookie || "").includes("doc_session=")),
       "provider session is retained",
     )
+    assert.equal(received.filter((r) => r.path === "/api/client/auth/oidc-bootstrap").length, 2)
     workspace.layout(credentials.targetId, null)
     assert.equal(main.contentView.children.length, 0, "switching back to chat hides list")
     workspace.layout(credentials.targetId, bounds)

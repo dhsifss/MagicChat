@@ -99,6 +99,7 @@ export const DESKTOP_CHANNELS = {
   openMeeting: "desktop-next:v1:open-meeting",
   openDocuments: "desktop-next:v1:open-documents",
   layoutDocuments: "desktop-next:v1:layout-documents",
+  documentOpenFailed: "desktop-next:v1:document-open-failed",
   rendererReady: "desktop-next:v1:renderer-ready",
   openHomepage: "desktop-next:v1:open-homepage",
   openExternalLink: "desktop-next:v1:open-external-link",
@@ -164,6 +165,7 @@ export interface DesktopBridge {
       targetId: string
       bounds: { x: number; y: number; width: number; height: number } | null
     }): Promise<AuthResult<null>>
+    onOpenFailed(callback: (failure: { targetId: string; message: string }) => void): () => void
   }
   readonly rtcSystem: {
     sync(value: import("./rtc-system").DesktopRTCSystemState): Promise<AuthResult<null>>

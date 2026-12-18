@@ -1,4 +1,4 @@
-import { createDesktopIntegrations } from "./integration-sdk"
+import { createDesktopIntegrations, fetchOIDCBootstrap } from "./integration-sdk"
 import type { IntegrationClient } from "../../../sdk/typescript/integrations"
 import { randomUUID } from "node:crypto"
 import { BrowserWindow, type Session } from "electron"
@@ -1082,14 +1082,17 @@ export class AuthController {
       assertCurrent()
       const send = async (token: string) => {
         assertCurrent()
-        return active.session.fetch(target.serverUrl + "/api/client" + operation.path, {
+        const options: RequestInit = {
           method: operation.method,
           credentials: "omit",
           redirect: "error",
           signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]),
           headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
           body: operation.body ? JSON.stringify(operation.body) : undefined,
-        })
+        }
+        if (operation.method === "POST" && operation.path === "/auth/oidc-bootstrap")
+          return fetchOIDCBootstrap(target.serverUrl, options)
+        return active.session.fetch(target.serverUrl + "/api/client" + operation.path, options)
       }
       const token = await this.accessToken(active)
       let response = await send(token)
@@ -1100,13 +1103,13 @@ export class AuthController {
       const payload = (await response.json()) as {
         success?: boolean
         data?: unknown
-        error?: { code?: string; message?: string }
+        error?: string | { code?: string; message?: string }
       }
       assertCurrent()
       if (!response.ok || (!operation.raw && !payload.success))
         throw new AuthFailure(
-          payload.error?.code ?? "network",
-          payload.error?.message ?? "服务暂不可用",
+          typeof payload.error === "string" ? payload.error : (payload.error?.code ?? "network"),
+          (typeof payload.error === "object" && payload.error?.message) || "服务暂不可用",
         )
       return operation.raw ? payload : payload.data
     })

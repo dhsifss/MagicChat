@@ -1,4 +1,5 @@
-import { documentIdentity } from "./document-identity"
+import { documentIdentity, loadDocumentPage } from "./document-identity"
+import { DESKTOP_CHANNELS } from "../shared/desktop"
 import {
   parseStandaloneDocuments,
   isStandaloneDocumentNavigation,
@@ -42,22 +43,6 @@ type Credentials = {
 }
 export type WorkspaceBounds = { x: number; y: number; width: number; height: number }
 
-async function loadWorkspacePage(view: WebContentsView, url: string) {
-  // Electron resolves loadURL for HTTP error pages too. An empty 404 response
-  // must not become the successfully cached workspace for this account.
-  let status = 0
-  const navigated = (_event: unknown, _url: string, responseCode: number) => {
-    status = responseCode
-  }
-  view.webContents.on("did-navigate", navigated)
-  try {
-    await view.webContents.loadURL(url)
-    if (status >= 400) throw new Error(`文档页面加载失败（HTTP ${status}），请重新连接`)
-  } finally {
-    if (!view.webContents.isDestroyed()) view.webContents.removeListener("did-navigate", navigated)
-  }
-}
-
 export class DocumentWorkspace {
   private resources = new Map<
     string,
@@ -74,6 +59,8 @@ export class DocumentWorkspace {
     standalone: StandaloneDocuments
     view: WebContentsView
     opening: Promise<void>
+    openPage: (url: string) => Promise<void>
+    identityFailed: boolean
     attached: boolean
     dirty: boolean
     clear: () => void
@@ -117,6 +104,10 @@ export class DocumentWorkspace {
     }
     if (this.entry) {
       const entry = this.entry
+      if (entry.identityFailed) {
+        entry.identityFailed = false
+        entry.opening = entry.openPage(providerURL)
+      }
       this.layout(credentials.targetId, input.bounds)
       try {
         await entry.opening
@@ -130,7 +121,7 @@ export class DocumentWorkspace {
           current.pathname === resourcePath
         if (input.integrationId && !atProvider && !atBootstrap) {
           if (!this.canClose("请确认当前文档已保存，确定打开另一篇文档吗？")) return null
-          entry.opening = loadWorkspacePage(entry.view, providerURL)
+          entry.opening = entry.openPage(providerURL)
           await entry.opening
         }
       } catch (error) {
@@ -167,6 +158,20 @@ export class DocumentWorkspace {
       providerOrigins: standalone.origins,
       bootstrap: credentials.bootstrap,
       assertCurrent: credentials.assertCurrent,
+      onFailure: () => {
+        if (this.entry !== entry || window.isDestroyed()) return
+        const message = "文档自动登录失败，请重新连接"
+        if (this.resourceWindow) {
+          void dialog.showMessageBox(window, { type: "error", message }).catch(() => undefined)
+          return
+        }
+        entry.identityFailed = true
+        this.layout(entry.targetId, null)
+        window.webContents.send(DESKTOP_CHANNELS.documentOpenFailed, {
+          targetId: entry.targetId,
+          message,
+        })
+      },
     })
     isolated.webRequest.onBeforeSendHeaders(async (details, done) => {
       try {
@@ -443,6 +448,16 @@ export class DocumentWorkspace {
       standalone,
       view,
       opening: Promise.resolve(),
+      openPage: (url: string) =>
+        loadDocumentPage(view.webContents, url).catch((error) => {
+          if (
+            nativeIdentity.isAuthorizing &&
+            ["ERR_ABORTED", "ERR_FAILED"].includes((error as { code?: string }).code ?? "")
+          )
+            return
+          throw error
+        }),
+      identityFailed: false,
       attached: false,
       dirty: false,
       clear: () => {
@@ -464,14 +479,7 @@ export class DocumentWorkspace {
     // Includes nested editor navigations, while coalescing all frame loads.
     view.webContents.on("did-stop-loading", updateTheme)
     this.layout(credentials.targetId, input.bounds)
-    entry.opening = loadWorkspacePage(view, url).catch((error) => {
-      if (
-        nativeIdentity.isAuthorizing &&
-        ["ERR_ABORTED", "ERR_FAILED"].includes((error as { code?: string }).code ?? "")
-      )
-        return
-      throw error
-    })
+    entry.opening = entry.openPage(url)
     try {
       await entry.opening
     } catch (error) {
@@ -603,7 +611,7 @@ export class DocumentWorkspace {
     const window = this.getMainWindow(),
       entry = this.entry
     if (!window || window.isDestroyed() || !entry || entry.targetId !== targetId) return null
-    if (bounds === null) {
+    if (bounds === null || entry.identityFailed) {
       if (entry.attached) window.contentView.removeChildView(entry.view)
       entry.attached = false
       return null

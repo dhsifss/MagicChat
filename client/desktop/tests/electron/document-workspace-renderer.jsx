@@ -9,6 +9,7 @@ const record = async (method, input) => {
 }
 window.desktop = {
   documents: {
+    onOpenFailed: () => () => {},
     open: (input) => record("open", input),
     layout: (input) => record("layout", input),
   },
