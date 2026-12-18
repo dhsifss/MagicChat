@@ -1,3 +1,4 @@
+import { LoadingState } from "@/components/loading-state"
 import { OIDCDelegationPanel } from "./oidc-delegation-panel"
 import { KeyRoundIcon, PlusIcon, RefreshCwIcon } from "lucide-react"
 import { useEffect, useState, type FormEvent } from "react"
@@ -202,9 +203,11 @@ export default function OIDCPage() {
         </div>
       )}
       {loading && (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在加载 OIDC 配置…
-        </p>
+        <LoadingState
+          variant="compact"
+          label="正在加载 OIDC 配置…"
+          className="min-h-48 rounded-xl border bg-card"
+        />
       )}
       {settings && (
         <>

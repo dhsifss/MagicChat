@@ -18,7 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, AppState, Modal, View } from "react-native";
-import { Phone, Video } from "lucide-react-native";
+import { Phone } from "lucide-react-native";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { CompactIconButton } from "@/components/buttons/compact-icon-button";
 import { XGUIButton, useXGUITheme } from "@/xgui";
@@ -216,7 +216,7 @@ export function useRTCConversationActions(
       !runtime.moduleEnabled ||
       !state?.enabled ||
       !conversation ||
-      !["direct", "group"].includes(conversation.type)
+      conversation.type !== "direct"
     )
       return [];
     const meeting = state.sessions.find(
@@ -235,17 +235,7 @@ export function useRTCConversationActions(
         else void runtime.controller.begin(conversation.id, "audio");
       },
     };
-    return conversation.type === "group" && !meeting
-      ? [
-          audio,
-          {
-            icon: Video,
-            label: "视频会议",
-            onPress: () =>
-              void runtime.controller.begin(conversation.id, "video"),
-          },
-        ]
-      : [audio];
+    return [audio];
   }, [conversation, runtime, state]);
 }
 const emptySubscribe = () => () => {};
@@ -351,6 +341,7 @@ export function RTCConversationButtons({
   conversation: { id: string; type: string };
 }) {
   const actions = useRTCConversationActions(conversation);
+  if (!actions.length) return null;
   return (
     <View style={{ flexDirection: "row" }}>
       <MobileRTCSettings />

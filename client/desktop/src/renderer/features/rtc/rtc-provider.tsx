@@ -1,9 +1,16 @@
+import { PhoneIcon, VideoIcon } from "lucide-react"
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
 import type { MeetingLaunchRequest } from "../../../../../shared/meeting-page"
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
+import {
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+} from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
+import { MeetingNotificationSettings } from "./meeting-notification-settings"
 
-type Launch = { url: string; enabled: boolean }
+type Launch = { url: string; enabled: boolean; identity_origin?: string }
 const Context = createContext<
   (Launch & { reportError: (message: string) => void; targetId: string }) | null
 >(null)
@@ -32,7 +39,8 @@ export function RTCProvider({
         const value = await request<Launch>("/rtc/launch")
         if (!cancelled) setConfiguration({ request, launch: value })
       } catch {
-        if (!cancelled) setConfiguration(null)
+        // A failed refresh is not a module disable. Keep this account's last
+        // confirmed launcher until an explicit configuration update arrives.
       } finally {
         loading = false
       }
@@ -80,42 +88,52 @@ function useOpen() {
     },
   }
 }
-export function RTCButtons({ conversationId }: { conversationId: string; type: string }) {
+export function RTCButtons({ conversationId, type }: { conversationId: string; type: string }) {
   const { enabled, open } = useOpen()
-  return enabled ? (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => open("/", { conversation_id: conversationId, media_mode: "audio" })}
-      >
-        语音通话
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => open("/", { conversation_id: conversationId, media_mode: "video" })}
-      >
-        视频通话
-      </Button>
-    </>
+  return enabled && type === "direct" ? (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() => open("/", { conversation_id: conversationId, media_mode: "audio" })}
+    >
+      <PhoneIcon className="size-4" aria-hidden />
+      语音通话
+    </Button>
   ) : null
 }
 export function RTCMeetingMenuItems({
+  conversations,
   selectedId,
 }: {
   conversations: { id: string; name: string; type: string }[]
   selectedId?: string | null
 }) {
   const { enabled, open } = useOpen()
+  const selected = conversations.find(
+    (item) => item.id === selectedId && ["direct", "group"].includes(item.type),
+  )
+  const launch = (media_mode: "audio" | "video") =>
+    open("/", { ...(selected ? { conversation_id: selected.id } : {}), media_mode })
   return enabled ? (
-    <DropdownMenuItem
-      onSelect={() => open("/", selectedId ? { conversation_id: selectedId } : undefined)}
-    >
-      发起会议
-    </DropdownMenuItem>
+    <DropdownMenuSub>
+      <DropdownMenuSubTrigger>
+        <VideoIcon className="size-4" aria-hidden />
+        发起会议
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent>
+        <DropdownMenuItem onSelect={() => launch("audio")}>
+          <PhoneIcon className="size-4" aria-hidden />
+          语音会议
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => launch("video")}>
+          <VideoIcon className="size-4" aria-hidden />
+          视频会议
+        </DropdownMenuItem>
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
   ) : null
 }
+
 export function useRTCRecordAction(sessionId: string) {
   const { enabled, open } = useOpen()
   return enabled ? () => open("/meetings/" + encodeURIComponent(sessionId)) : undefined
@@ -133,13 +151,15 @@ export function RTCRecordButton({ sessionId }: { sessionId: string }) {
     </Button>
   )
 }
-export function RTCNotificationSettings() {
-  const { enabled, open } = useOpen()
-  if (!enabled) return null
+export function RTCNotificationSettings({ disabled = false }: { disabled?: boolean } = {}) {
+  const launch = useContext(Context)
+  if (!launch?.enabled || !launch.url) return null
   return (
-    <Button variant="outline" onClick={() => open("/", { settings: "1" })}>
-      会议通知设置
-    </Button>
+    <MeetingNotificationSettings
+      key={JSON.stringify([launch.targetId, launch.url, launch.identity_origin])}
+      targetId={launch.targetId}
+      disabled={disabled}
+    />
   )
 }
 export function RTCSettingsButton() {

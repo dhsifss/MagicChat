@@ -32,6 +32,7 @@ const subscribeAccountDataChanged = createSubscriptionMultiplexer<AccountDataCha
 
 const bridge: DesktopBridge = {
   openMeeting: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.openMeeting, input),
+  meetingPreferences: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.meetingPreferences, input),
   documents: {
     open: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.openDocuments, input),
     layout: (input) => ipcRenderer.invoke(DESKTOP_CHANNELS.layoutDocuments, input),

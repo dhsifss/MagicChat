@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, View } from "react-native";
-import { Phone, Video } from "lucide-react-native";
+import { Phone } from "lucide-react-native";
 import { useLocalSearchParams } from "expo-router";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { useIntegrations } from "@/providers/integration-provider";
@@ -122,7 +122,7 @@ export function useRTCConversationActions(
     if (
       !launch?.enabled ||
       !conversation ||
-      !["direct", "group"].includes(conversation.type)
+      conversation.type !== "direct"
     )
       return [];
     return [
@@ -133,15 +133,6 @@ export function useRTCConversationActions(
           launch.open("/", {
             conversation_id: conversation.id,
             media_mode: "audio",
-          }),
-      },
-      {
-        icon: Video,
-        label: conversation.type === "group" ? "视频会议" : "视频通话",
-        onPress: () =>
-          launch.open("/", {
-            conversation_id: conversation.id,
-            media_mode: "video",
           }),
       },
     ];

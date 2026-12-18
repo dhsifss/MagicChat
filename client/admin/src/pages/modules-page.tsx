@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react"
 import { toast } from "sonner"
 import { SaveIcon } from "lucide-react"
 import { Spinner } from "@/components/ui/spinner"
+import { LoadingState } from "@/components/loading-state"
 import {
   Field,
   FieldDescription,
@@ -141,6 +142,13 @@ export default function ModulesPage() {
         </CardContent>
       </Card>
       <div className="flex min-w-0 flex-col gap-3 lg:col-span-2">
+        {loading && (
+          <LoadingState
+            variant="inline"
+            label="正在加载功能模块配置"
+            className="justify-start"
+          />
+        )}
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}

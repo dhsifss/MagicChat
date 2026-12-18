@@ -39,6 +39,93 @@ const code = ts.transpileModule(
   },
 ).outputText;
 
+test("native call shortcuts hide groups and expose only voice calls in direct chats", async () => {
+  const source = ts.createSourceFile(
+    "rtc-provider.tsx",
+    await readFile(
+      new URL("../src/features/rtc/rtc-provider.tsx", import.meta.url),
+      "utf8",
+    ),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const hook = source.statements.find(
+    (node) =>
+      ts.isFunctionDeclaration(node) &&
+      node.name?.text === "useRTCConversationActions",
+  )!;
+  const begin: unknown[][] = [],
+    selected: unknown[] = [];
+  const meeting = {
+    id: "meeting",
+    conversation_id: "direct",
+    status: "active",
+    kind: "meeting",
+  };
+  const state = {
+    enabled: true,
+    creationEnabled: true,
+    sessions: [] as (typeof meeting)[],
+  };
+  const runtime = {
+    moduleEnabled: true,
+    controller: {
+      subscribe() {},
+      getSnapshot: () => state,
+      begin: (...args: unknown[]) => {
+        begin.push(args);
+      },
+      select: (value: unknown) => {
+        selected.push(value);
+      },
+    },
+  };
+  const exports: any = {};
+  runInNewContext(
+    ts.transpileModule(hook.getText(source), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText,
+    {
+      exports,
+      Context: {},
+      Phone: "Phone",
+      emptySubscribe() {},
+      emptySnapshot() {},
+      useContext: () => runtime,
+      useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) =>
+        snapshot(),
+      useMemo: (fn: () => unknown) => fn(),
+    },
+  );
+  for (const type of ["group", "topic", "agent"])
+    assert.equal(
+      exports.useRTCConversationActions({ id: type, type }).length,
+      0,
+    );
+  const actions = exports.useRTCConversationActions({
+    id: "direct",
+    type: "direct",
+  });
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].label, "语音通话");
+  actions[0].onPress();
+  assert.deepEqual(begin, [["direct", "audio"]]);
+  state.sessions = [meeting];
+  exports
+    .useRTCConversationActions({ id: "direct", type: "direct" })[0]
+    .onPress();
+  assert.deepEqual(selected, [meeting]);
+  state.creationEnabled = false;
+  state.sessions = [];
+  assert.equal(
+    exports.useRTCConversationActions({ id: "direct", type: "direct" }).length,
+    0,
+  );
+});
+
 function browser(configured = true) {
   const states: any[] = [];
   let providerDependencies: unknown[] | undefined;
@@ -256,22 +343,28 @@ test("mobile Web opens the configured meeting site and uses its browser login fl
   try {
     await h.settle();
     const actions = h.exports.useRTCConversationActions({
-      id: "group",
-      type: "group",
+      id: "direct",
+      type: "direct",
     });
-    assert.equal(actions.length, 2);
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0].label, "语音通话");
+    assert.equal(
+      h.exports.useRTCConversationActions({ id: "group", type: "group" })
+        .length,
+      0,
+    );
     actions[0].onPress();
     await h.settle();
     assert.equal(
       h.states[0].url,
-      "https://meet.test/?conversation_id=group&media_mode=audio",
+      "https://meet.test/?conversation_id=direct&media_mode=audio",
     );
     h.activity(true);
-    actions[1].onPress();
+    actions[0].onPress();
     await h.settle();
     assert.equal(
       h.states[0].url,
-      "https://meet.test/?conversation_id=group&media_mode=audio",
+      "https://meet.test/?conversation_id=direct&media_mode=audio",
       "existing meeting stays loaded",
     );
     h.activity(false);
@@ -282,12 +375,12 @@ test("mobile Web opens the configured meeting site and uses its browser login fl
     await h.settle();
     assert.equal(h.states[0].url, "https://meet.test/meetings/ended");
     h.exports
-      .useRTCConversationActions({ id: "other", type: "group" })[1]
+      .useRTCConversationActions({ id: "other", type: "direct" })[0]
       .onPress();
     await h.settle();
     assert.equal(
       h.states[0].url,
-      "https://meet.test/?conversation_id=other&media_mode=video",
+      "https://meet.test/?conversation_id=other&media_mode=audio",
     );
     assert.deepEqual(
       h.requests,
@@ -303,7 +396,7 @@ test("mobile Web hides unconfigured modules and updates entries on focus", async
   const h = browser(false);
   const hidden = () => {
     assert.equal(
-      h.exports.useRTCConversationActions({ id: "group", type: "group" })
+      h.exports.useRTCConversationActions({ id: "direct", type: "direct" })
         .length,
       0,
     );
@@ -330,7 +423,7 @@ test("mobile Web never exposes the previous account's meeting launcher during a 
     await h.settle();
     assert.equal(h.exports.RTCRecordButton({ sessionId: "meeting" }), null);
     assert.equal(
-      h.exports.useRTCConversationActions({ id: "group", type: "group" })
+      h.exports.useRTCConversationActions({ id: "direct", type: "direct" })
         .length,
       0,
     );

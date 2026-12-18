@@ -23,6 +23,38 @@ it.each([
       expect(
         new URL(frame.getAttribute("src")!).searchParams.get("embed_origin")
       ).toBe(location.origin)
+      const shell = screen.getByRole("region", { name: "会议页面" })
+      expect(shell.className).toContain("560px")
+      fireEvent(
+        window,
+        new MessageEvent("message", {
+          origin,
+          source: (frame as HTMLIFrameElement).contentWindow,
+          data: { kind: "magicmeet:status", active: true },
+        })
+      )
+      expect(shell.className).toContain("560px")
+      fireEvent(
+        window,
+        new MessageEvent("message", {
+          origin,
+          source: (frame as HTMLIFrameElement).contentWindow,
+          data: { kind: "magicmeet:status", active: true, media_mode: "video" },
+        })
+      )
+      expect(shell.className).toContain("960px")
+      fireEvent.click(screen.getByRole("button", { name: "放大窗口" }))
+      expect(shell.className).toContain("inset-4")
+      fireEvent.click(screen.getByRole("button", { name: "还原窗口" }))
+      fireEvent(
+        window,
+        new MessageEvent("message", {
+          origin,
+          source: (frame as HTMLIFrameElement).contentWindow,
+          data: { kind: "magicmeet:status", active: false },
+        })
+      )
+      expect(shell.className).toContain("560px")
     } else {
       expect(screen.queryByTitle("MagicMeet 会议")).toBeNull()
       expect(screen.getByRole("status")).toHaveTextContent(

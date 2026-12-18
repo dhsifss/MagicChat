@@ -209,6 +209,13 @@ func (m *Manager) SaveDelegation(ctx context.Context, version, delegationVersion
 		result.Delegation, result.DelegationVersion, err = servicedelegation.View(tx, cfg.Clients)
 		return err
 	})
+	// Another OIDC edit may hold the shared configuration row beyond this
+	// operation's lock budget. Its transaction has rolled back; let the
+	// administrator refresh the optimistic versions instead of returning 500.
+	var lockError interface{ SQLState() string }
+	if errors.As(err, &lockError) && lockError.SQLState() == "55P03" {
+		err = ErrConflict
+	}
 	if err == nil {
 		slog.InfoContext(ctx, "delegation configuration saved", "delegation_version", result.DelegationVersion, "reapprove_clients", reapprove)
 	}

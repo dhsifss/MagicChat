@@ -1,5 +1,5 @@
+import { DocumentLoadingState } from "@/components/documents/document-loading-state"
 import * as React from "react"
-import { Loader2 } from "lucide-react"
 import { useBlocker, type BlockerFunction } from "react-router"
 import { Button } from "@/components/ui/button"
 import { magicDocRequest } from "@/lib/magicdoc-api"
@@ -221,13 +221,10 @@ function ExternalDocument(props: Props) {
           }
         />
       ) : (
-        <div
-          role="status"
-          className="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground"
-        >
-          <Loader2 className="size-4 animate-spin" />
-          正在打开文档
-        </div>
+        <DocumentLoadingState
+          label="正在打开文档"
+          description="正在连接 MagicDoc，请稍候"
+        />
       )}
     </section>
   )

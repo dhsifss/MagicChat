@@ -1,11 +1,25 @@
 import { integrationErrorMessage } from "../../../shared/integration-error"
 import { randomUUID } from "node:crypto"
-import { BrowserWindow, desktopCapturer, dialog, session } from "electron"
+import { BrowserWindow, desktopCapturer, dialog, screen } from "electron"
+import { acquireMeetingBrowser } from "./meeting-browser-session"
 import { type MeetingLaunch } from "../../../shared/meeting-page"
 import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 
 export class MeetingWindow {
   private entry: { targetId: string; origin: string; window: BrowserWindow } | undefined
+  constructor(
+    private readonly getTheme: () => Promise<"light" | "dark" | "system"> = async () => "system",
+  ) {}
+
+  async syncTheme(theme: "light" | "dark" | "system") {
+    const entry = this.entry
+    if (!entry || entry.window.isDestroyed()) return
+    await entry.window.webContents.executeJavaScriptInIsolatedWorld(1003, [
+      {
+        code: `if (location.origin === ${JSON.stringify(entry.origin)}) document.documentElement.dataset.theme = ${JSON.stringify(theme)};`,
+      },
+    ])
+  }
   async open(
     credentials: {
       targetId: string
@@ -26,8 +40,10 @@ export class MeetingWindow {
     const configuration = await credentials.launch()
     await credentials.assertCurrent()
     if (!configuration.enabled || !configuration.url) throw new Error("会议服务尚未配置")
-    const destination = (await credentials.openMeeting(path, params)).url
-    const origin = new URL(destination).origin
+    const target = new URL((await credentials.openMeeting(path, params)).url)
+    target.searchParams.set("compact", "1")
+    const destination = target.href
+    const origin = target.origin
     const identity = new URL(configuration.identity_origin)
     if (
       identity.protocol !== "https:" ||
@@ -59,10 +75,13 @@ export class MeetingWindow {
       }
       this.closeAll()
     }
-    const isolated = session.fromPartition(`meeting-${randomUUID()}`)
+    const browser = acquireMeetingBrowser(credentials.targetId, origin)
+    const isolated = browser.session
     const window = new BrowserWindow({
-      width: 1120,
-      height: 820,
+      width: params?.media_mode === "audio" ? 440 : 560,
+      height: params?.media_mode === "audio" ? 360 : 440,
+      minWidth: 360,
+      minHeight: 320,
       title: "会议",
       show: false,
       webPreferences: {
@@ -75,23 +94,58 @@ export class MeetingWindow {
       },
     })
     this.entry = { targetId: credentials.targetId, origin, window }
+    // Session callbacks can outlive a BrowserWindow when inline settings retain
+    // the same session. Never read a destroyed window's webContents getter.
+    const contents = window.webContents
+    const contentsId = contents.id
     const trusted = () =>
-      !window.isDestroyed() && new URL(window.webContents.getURL() || origin).origin === origin
-    isolated.setPermissionRequestHandler((contents, permission, callback, details) => {
+      !window.isDestroyed() &&
+      !contents.isDestroyed() &&
+      new URL(contents.getURL() || origin).origin === origin
+    let presentation: "audio" | "video" | undefined
+    let checkingLayout = false
+    const layoutTimer = setInterval(() => {
+      if (checkingLayout || !trusted()) return
+      checkingLayout = true
+      void window.webContents
+        .executeJavaScript("({active:window.__magicMeetActive,mode:window.__magicMeetMediaMode})")
+        .then((value: { active?: boolean; mode?: string }) => {
+          if (
+            window.isDestroyed() ||
+            !trusted() ||
+            !value ||
+            value.active !== true ||
+            !["audio", "video"].includes(value.mode ?? "") ||
+            presentation === value.mode
+          )
+            return
+          presentation = value.mode as "audio" | "video"
+          if (window.isMaximized() || window.isFullScreen()) return
+          const area = screen.getDisplayMatching(window.getBounds()).workAreaSize
+          window.setSize(Math.min(960, area.width - 32), Math.min(640, area.height - 32))
+          window.center()
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          checkingLayout = false
+        })
+    }, 750)
+    layoutTimer.unref()
+    isolated.setPermissionRequestHandler((requestContents, permission, callback, details) => {
       callback(
-        contents === window.webContents &&
+        trusted() &&
+          requestContents === contents &&
           details.isMainFrame &&
-          trusted() &&
           ["media", "display-capture", "fullscreen", "clipboard-sanitized-write"].includes(
             permission,
           ),
       )
     })
     isolated.setPermissionCheckHandler(
-      (contents, permission, _origin, details) =>
-        contents === window.webContents &&
-        details.isMainFrame === true &&
+      (requestContents, permission, _origin, details) =>
         trusted() &&
+        requestContents === contents &&
+        details.isMainFrame === true &&
         ["media", "display-capture", "fullscreen", "clipboard-sanitized-write"].includes(
           permission,
         ),
@@ -99,13 +153,13 @@ export class MeetingWindow {
     isolated.setDisplayMediaRequestHandler(
       createRTCDisplayMediaHandler({
         platform: process.platform,
-        isMainFrame: (frame) => frame === window.webContents.mainFrame && trusted(),
+        isMainFrame: (frame) => trusted() && frame === contents.mainFrame,
         selectSource: async () => {
           const sources = (await desktopCapturer.getSources({ types: ["screen", "window"] })).slice(
             0,
             8,
           )
-          if (!sources.length) return undefined
+          if (!sources.length || !trusted()) return undefined
           const choice = await dialog.showMessageBox(window, {
             type: "question",
             message: "选择要共享的屏幕或窗口",
@@ -113,7 +167,7 @@ export class MeetingWindow {
             cancelId: sources.length,
             defaultId: sources.length,
           })
-          return sources[choice.response]
+          return trusted() ? sources[choice.response] : undefined
         },
       }),
     )
@@ -121,15 +175,97 @@ export class MeetingWindow {
     let initialNavigationReplaced = false
     let consumed = true
     let resumedAuthorization: string | undefined
-    isolated.webRequest.onBeforeSendHeaders((details, done) => {
+    let recovering = false
+    let recoveryStopped = false
+    let account: string | undefined
+    let attempts = 0
+    let retryAt = 0
+    const loginURL = (destination: string) => {
+      const target = new URL(destination)
+      return (
+        origin +
+        "/auth/launch?" +
+        new URLSearchParams({ return_to: target.pathname + target.search })
+      )
+    }
+    const checkSession = async () => {
+      if (recovering || recoveryStopped || bootstrapping || window.isDestroyed()) return
+      const current = window.webContents.getURL()
+      const url = new URL(current || origin)
+      if (
+        url.origin !== origin ||
+        (url.pathname !== "/" && !/^\/meetings\/[a-f0-9-]{36}$/i.test(url.pathname))
+      )
+        return
+      recovering = true
+      try {
+        const value = (await window.webContents.executeJavaScriptInIsolatedWorld(1003, [
+          {
+            code: `(async () => {
+            if (location.origin !== ${JSON.stringify(origin)}) return null;
+            const response = await fetch('/api/v1/me', { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10000) });
+            if (!response.ok) return null;
+            const value = await response.json();
+            return { account: value.user?.id ?? null };
+          })()`,
+          },
+        ])) as { account: string | null } | null
+        if (
+          !value ||
+          window.isDestroyed() ||
+          recoveryStopped ||
+          window.webContents.getURL() !== current
+        )
+          return
+        if (value.account) {
+          if (account && value.account !== account) recoveryStopped = true
+          account = value.account
+          return
+        }
+        // Never reload an active call, silently repair an account switch, or
+        // confuse a network failure with logout. Explicit logout stops recovery.
+        if (!account || attempts >= 3 || Date.now() < retryAt) return
+        // Page-owned state lives in the main world; isolated worlds only share
+        // DOM, not JavaScript globals. Unknown activity always blocks reload.
+        const active = await window.webContents.executeJavaScript("window.__magicMeetActive")
+        if (active !== false) return
+        attempts++
+        retryAt = Date.now() + (attempts === 1 ? 30000 : 120000)
+        await credentials.assertCurrent()
+        if (this.entry?.window !== window || window.isDestroyed() || recoveryStopped) return
+        if ((await window.webContents.executeJavaScript("window.__magicMeetActive")) !== false)
+          return
+        await window.loadURL(loginURL(current))
+      } catch {
+        // The intercepted OIDC load owns authentication error reporting.
+      } finally {
+        recovering = false
+      }
+    }
+    const recoveryTimer = setInterval(() => void checkSession(), 15000)
+    recoveryTimer.unref()
+    window.webContents.on("did-finish-load", () => {
+      void this.getTheme()
+        .then((theme) => this.syncTheme(theme))
+        .catch(() => undefined)
+      void checkSession()
+    })
+    window.on("focus", () => void checkSession())
+    const stopHeaders = browser.onHeaders(contentsId, (details, done) => {
       const url = new URL(details.url)
+      if (
+        details.webContentsId === contentsId &&
+        ((url.origin === origin && url.pathname === "/auth/logout" && details.method === "POST") ||
+          (url.origin === issuer && url.pathname === "/oidc/logout"))
+      )
+        recoveryStopped = true
       if (
         url.origin === issuer &&
         url.pathname === "/oidc/native-session" &&
         details.method === "POST" &&
         bootstrapping &&
         !consumed &&
-        details.webContentsId === window.webContents.id &&
+        details.webContentsId === contentsId &&
         details.resourceType === "mainFrame"
       ) {
         consumed = true
@@ -185,7 +321,10 @@ export class MeetingWindow {
       })()
         .catch((error) => {
           if (!window.isDestroyed())
-            void dialog.showMessageBox(window, { type: "error", message: integrationErrorMessage(error, "会议自动登录失败") })
+            void dialog.showMessageBox(window, {
+              type: "error",
+              message: integrationErrorMessage(error, "会议自动登录失败"),
+            })
         })
         .finally(() => {
           bootstrapping = false
@@ -209,12 +348,17 @@ export class MeetingWindow {
         event.preventDefault()
     })
     window.on("closed", () => {
+      clearInterval(layoutTimer)
+      clearInterval(recoveryTimer)
+      recoveryStopped = true
       if (this.entry?.window === window) this.entry = undefined
-      isolated.webRequest.onBeforeSendHeaders(null)
-      void isolated.clearStorageData()
+      stopHeaders()
+      browser.release()
     })
     try {
-      await window.loadURL(destination)
+      // The isolated partition starts without an RP login. Enter its standard
+      // OIDC flow immediately so the existing host bootstrap can authorize it.
+      await window.loadURL(loginURL(destination))
       window.show()
     } catch (error) {
       // Cancelling an issuer redirect may reject the superseded load with

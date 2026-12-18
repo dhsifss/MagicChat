@@ -12,6 +12,10 @@ const code = ts.transpileModule(
   await readFile(new URL("../src/main/meeting-window.ts", import.meta.url), "utf8"),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText
+const browserCode = ts.transpileModule(
+  await readFile(new URL("../src/main/meeting-browser-session.ts", import.meta.url), "utf8"),
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
+).outputText
 function harness(interruptInitial = false) {
   const windows: any[] = []
   const network: any[] = []
@@ -39,6 +43,9 @@ function harness(interruptInitial = false) {
     urls: any[] = []
     contents = new EventEmitter()
     active: boolean | undefined = false
+    mode: string | undefined
+    sizes: number[][] = []
+    account: string | null = "meeting-alice"
     webContents: any
     constructor(options: any) {
       super()
@@ -46,9 +53,17 @@ function harness(interruptInitial = false) {
       windows.push(this)
       this.webContents = Object.assign(this.contents, {
         id: 1,
+        isDestroyed: () => this.destroyed,
         mainFrame: {},
         getURL: () => this.urls.at(-1)?.url ?? "",
-        executeJavaScript: async () => this.active,
+        executeJavaScript: async (code: string) =>
+          code.includes("__magicMeetMediaMode")
+            ? { active: this.active, mode: this.mode }
+            : this.active,
+        executeJavaScriptInIsolatedWorld: async (_world: number, scripts: { code: string }[]) =>
+          scripts[0].code.includes("/api/v1/me")
+            ? { account: this.account, active: this.active !== false }
+            : null,
         setWindowOpenHandler: (value: any) => {
           handlers.popup = value
         },
@@ -82,6 +97,19 @@ function harness(interruptInitial = false) {
         })
       }
     }
+    setSize(width: number, height: number) {
+      this.sizes.push([width, height])
+    }
+    center() {}
+    isMaximized() {
+      return false
+    }
+    isFullScreen() {
+      return false
+    }
+    getBounds() {
+      return { x: 0, y: 0, width: 440, height: 360 }
+    }
     show() {}
     focus() {}
     isDestroyed() {
@@ -93,12 +121,32 @@ function harness(interruptInitial = false) {
     }
   }
   const exports: any = {}
+  let browserModule: any
+  const requireModule = (name: string): any => {
+    if (name === "./meeting-browser-session") {
+      if (!browserModule) {
+        browserModule = {}
+        runInNewContext(browserCode, { exports: browserModule, require: requireModule })
+      }
+      return browserModule
+    }
+    if (name.endsWith("/integration-error")) return { integrationErrorMessage }
+    if (name === "node:crypto") return { randomUUID: () => "random-window" }
+    if (name === "electron") return { session: { fromPartition: () => isolated } }
+    throw new Error(name)
+  }
+  let layoutTick: (() => void) | undefined
   runInNewContext(code, {
     exports,
     URL,
     URLSearchParams,
     Buffer,
     AbortSignal,
+    setInterval(fn: () => void, delay: number) {
+      if (delay === 750) layoutTick = fn
+      return setInterval(fn, delay)
+    },
+    clearInterval,
     process: { platform: "linux" },
     require(name: string) {
       if (name.endsWith("/integration-error")) return { integrationErrorMessage }
@@ -108,6 +156,7 @@ function harness(interruptInitial = false) {
       if (name === "electron")
         return {
           BrowserWindow: FakeWindow,
+          screen: { getDisplayMatching: () => ({ workAreaSize: { width: 1280, height: 800 } }) },
           session: { fromPartition: () => isolated },
           net: {
             fetch: async (url: string, init: any) => {
@@ -118,7 +167,7 @@ function harness(interruptInitial = false) {
           desktopCapturer: { getSources: async () => [] },
           dialog: { showMessageBox: async () => ({ response: 0 }), showMessageBoxSync: () => 0 },
         }
-      throw new Error(name)
+      return requireModule(name)
     },
   })
   const credentials = {
@@ -147,11 +196,96 @@ function harness(interruptInitial = false) {
     windows,
     network,
     credentials,
+    layout: async () => {
+      layoutTick?.()
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    },
     get handlers() {
       return handlers
     },
   }
 }
+test("new meeting windows authorize automatically and preserve the original launch parameters", async () => {
+  const h = harness()
+  await h.manager.open(h.credentials, "/", {
+    media_mode: "audio",
+    conversation_id: "11111111-1111-4111-8111-111111111111",
+  })
+  const url = new URL(h.windows[0].urls[0].url)
+  assert.equal(url.origin, "https://meet.test")
+  assert.equal(url.pathname, "/auth/launch")
+  const destination = new URL(url.searchParams.get("return_to")!, url.origin)
+  assert.equal(destination.searchParams.get("media_mode"), "audio")
+  assert.equal(destination.searchParams.get("compact"), "1")
+  assert.equal(h.windows[0].options.width, 440)
+  assert.equal(h.windows[0].options.height, 360)
+  assert.equal(
+    destination.searchParams.get("conversation_id"),
+    "11111111-1111-4111-8111-111111111111",
+  )
+  h.manager.closeAll()
+})
+
+test("an observed idle meeting login recovers on expiry, while active meetings and explicit logout stay put", async () => {
+  const h = harness()
+  await h.manager.open(h.credentials)
+  const window = h.windows[0]
+  await window.loadURL("https://meet.test/")
+  window.webContents.emit("did-finish-load")
+  await new Promise((resolve) => setImmediate(resolve))
+  window.account = null
+  window.active = true
+  window.emit("focus")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(window.urls.at(-1).url, "https://meet.test/")
+  window.active = false
+  window.emit("focus")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(new URL(window.urls.at(-1).url).pathname, "/auth/launch")
+  await window.loadURL("https://meet.test/")
+  h.handlers.headers(
+    { url: "https://meet.test/auth/logout", method: "POST", webContentsId: 1, requestHeaders: {} },
+    () => {},
+  )
+  window.emit("focus")
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(window.urls.at(-1).url, "https://meet.test/")
+  h.manager.closeAll()
+})
+
+test("host account changes during authorization cannot resume a stale meeting login", async () => {
+  const h = harness()
+  let release!: () => void
+  let current = true
+  const credentials = {
+    ...h.credentials,
+    assertCurrent: async () => {
+      if (!current) throw new Error("account changed")
+    },
+    bootstrap: async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      return { code: "old-account-code" }
+    },
+  }
+  await h.manager.open(credentials)
+  const window = h.windows[0]
+  window.webContents.emit(
+    "will-redirect",
+    { preventDefault() {} },
+    "https://chat.test/oidc/authorize?redirect_uri=https%3A%2F%2Fmeet.test%2Fauth%2Fcallback",
+  )
+  current = false
+  release()
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(
+    window.urls.some((entry: { url: string }) => entry.url.endsWith("/oidc/native-session")),
+    false,
+  )
+  h.manager.closeAll()
+})
+
 test("meeting window is isolated, keeps one live meeting and fences media permissions", async () => {
   const h = harness()
   await h.manager.open(h.credentials)
@@ -180,6 +314,47 @@ test("meeting window is isolated, keeps one live meeting and fences media permis
   assert.equal(window.destroyed, true)
 })
 
+test("late session permission and capture callbacks deny access after their meeting window closes", async () => {
+  const h = harness()
+  await h.manager.open(h.credentials)
+  const window = h.windows[0]
+  const contents = window.webContents
+  const frame = contents.mainFrame
+  const { check, permission, display, headers } = h.handlers
+  h.manager.closeAll()
+  Object.defineProperty(window, "webContents", {
+    get() {
+      throw new TypeError("Object has been destroyed")
+    },
+  })
+  assert.equal(check(contents, "media", "https://meet.test", { isMainFrame: true }), false)
+  assert.equal(check(null, "media", "https://meet.test", { isMainFrame: true }), false)
+  let allowed: boolean | undefined
+  permission(
+    contents,
+    "media",
+    (value: boolean) => {
+      allowed = value
+    },
+    { isMainFrame: true },
+  )
+  assert.equal(allowed, false)
+  let capture: unknown
+  await display({ frame, audioRequested: false }, (value: unknown) => {
+    capture = value
+  })
+  assert.deepEqual(capture, {})
+  let returned = false
+  headers(
+    { url: "https://meet.test/", method: "GET", webContentsId: contents.id, requestHeaders: {} },
+    () => {
+      returned = true
+    },
+  )
+  assert.equal(returned, true)
+  await h.layout()
+})
+
 test("idle settings and ended records can navigate in the existing window", async () => {
   const h = harness()
   await h.manager.open(h.credentials, "/", { settings: "1" })
@@ -187,16 +362,16 @@ test("idle settings and ended records can navigate in the existing window", asyn
   const first = "/meetings/11111111-1111-4111-8111-111111111111"
   const second = "/meetings/22222222-2222-4222-8222-222222222222"
   await h.manager.open(h.credentials, first)
-  assert.equal(window.urls.at(-1).url, "https://meet.test" + first)
+  assert.equal(window.urls.at(-1).url, "https://meet.test" + first + "?compact=1")
   window.active = true
   await h.manager.open(h.credentials, second)
-  assert.equal(window.urls.at(-1).url, "https://meet.test" + first)
+  assert.equal(window.urls.at(-1).url, "https://meet.test" + first + "?compact=1")
   window.active = false
   await h.manager.open(h.credentials, second)
-  assert.equal(window.urls.at(-1).url, "https://meet.test" + second)
+  assert.equal(window.urls.at(-1).url, "https://meet.test" + second + "?compact=1")
   window.active = undefined
   await h.manager.open(h.credentials, "/")
-  assert.equal(window.urls.at(-1).url, "https://meet.test" + second)
+  assert.equal(window.urls.at(-1).url, "https://meet.test" + second + "?compact=1")
   assert.equal(h.windows.length, 1)
   h.manager.closeAll()
 })
@@ -313,5 +488,27 @@ test("invalid identity configuration cannot select an arbitrary bootstrap destin
     )
     assert.equal(h.windows.length, 0)
     assert.equal(h.network.length, 0)
+  }
+})
+
+test("audio and video calls grow after entering the room and respect subsequent user sizing", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials, "/", { media_mode: "video" })
+    const window = h.windows[0]
+    assert.equal(window.options.width, 560)
+    window.active = true
+    await h.layout()
+    assert.equal(window.sizes.length, 0) // Loading/auth pages do not choose a call layout.
+    window.mode = "video"
+    await h.layout()
+    assert.deepEqual(window.sizes, [[960, 640]])
+    await h.layout()
+    assert.equal(window.sizes.length, 1) // Never fight a user's subsequent resize.
+    window.mode = "audio"
+    await h.layout()
+    assert.deepEqual(window.sizes.at(-1), [960, 640])
+  } finally {
+    h.manager.closeAll()
   }
 })

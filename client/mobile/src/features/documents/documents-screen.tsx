@@ -17,6 +17,7 @@ import { RefreshCw } from "lucide-react-native";
 import { WebView } from "react-native-webview";
 import { AppHeader } from "@/components/navigation/app-header";
 import { ContentState } from "@/components/feedback/content-state";
+import { DocumentLoadingState } from "./document-loading-state";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import type { AuthenticatedTarget } from "@/core/server-target";
 import {
@@ -52,11 +53,12 @@ export function DocumentsScreen() {
   if (enabled && enabledScope !== scope) setEnabledScope(scope);
   if (!enabled && enabledScope !== scope)
     return (
-      <View>
-        <ContentState
-          loading={!modules}
-          message={!modules ? "正在加载文档配置" : "文档服务未配置"}
-        />
+      <View style={{ flex: 1 }}>
+        {!modules ? (
+          <DocumentLoadingState message="正在加载文档配置" />
+        ) : (
+          <ContentState message="文档服务未配置" />
+        )}
       </View>
     );
   return (
@@ -496,7 +498,7 @@ function DocumentWorkspaceScreen() {
           }}
         />
       ) : (
-        <ContentState loading message="正在打开文档" />
+        <DocumentLoadingState />
       )}
       {authenticationURL && source && sessionRecovery && (
         <WebView

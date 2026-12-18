@@ -1,3 +1,8 @@
+export type MeetingNotificationPreferences = {
+  receive_calls: "members" | "friends" | "nobody"
+  do_not_disturb: boolean
+  device_ring_enabled: boolean
+}
 import type { AccountDataBridge } from "./account-data"
 import type { AuthBridge, AuthResult } from "./auth"
 import type { MediaBridge } from "./media"
@@ -97,6 +102,7 @@ export type SystemInfo = {
 
 export const DESKTOP_CHANNELS = {
   openMeeting: "desktop-next:v1:open-meeting",
+  meetingPreferences: "desktop-next:v1:meeting-preferences",
   openDocuments: "desktop-next:v1:open-documents",
   layoutDocuments: "desktop-next:v1:layout-documents",
   documentOpenFailed: "desktop-next:v1:document-open-failed",
@@ -183,6 +189,10 @@ export interface DesktopBridge {
     path?: string
     params?: Record<string, string>
   }): Promise<AuthResult<null>>
+  meetingPreferences(input: {
+    targetId: string
+    change?: Partial<MeetingNotificationPreferences>
+  }): Promise<AuthResult<MeetingNotificationPreferences>>
   captureScreenshot(): Promise<AuthResult<null>>
   openExternalLink(url: string): Promise<AuthResult<null>>
   openWebLink(url: string): Promise<AuthResult<null>>

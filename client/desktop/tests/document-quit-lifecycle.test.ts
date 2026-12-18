@@ -66,6 +66,7 @@ function fixture() {
     exports: {},
     documentWorkspace: { canClose: () => allowed, closeAll: cleanup },
     meetingWindow: { canQuit: () => true, closeAll() {} },
+    meetingSettings: { close: cleanup },
     disposeRTCSystemLifecycle: cleanup,
     clearUnreadAttention: cleanup,
     shortcuts: { close: cleanup },
@@ -104,6 +105,6 @@ for (const entry of ["quit", "nativeQuit"] as const) {
     assert.deepEqual(f.state(), { hidden: 1, destroyed: 0, trayDestroyed: 0, disposed: 0 })
     f.allow()
     f[entry]()
-    assert.deepEqual(f.state(), { hidden: 1, destroyed: 1, trayDestroyed: 1, disposed: 7 })
+    assert.deepEqual(f.state(), { hidden: 1, destroyed: 1, trayDestroyed: 1, disposed: 8 })
   })
 }

@@ -68,7 +68,8 @@ for (const [protocol, origin, embedded] of [
         location: { protocol, replace: (url: string) => replaced.push(url) },
       },
       require(name: string) {
-        if (name.endsWith("/integration-error")) return { integrationErrorMessage };
+        if (name.endsWith("/integration-error"))
+          return { integrationErrorMessage };
         if (name === "@/providers/integration-provider")
           return { useIntegrations: () => sdk };
         if (name === "react")
@@ -101,7 +102,15 @@ for (const [protocol, origin, embedded] of [
             Linking: { openURL: (url: string) => opened.push(url) },
           };
         if (name === "@/components/mi-sans-text") return { Text: "Text" };
-        if (name === "@/xgui") return { XGUIButton: "Button" };
+        if (name === "./document-loading-state")
+          return { DocumentLoadingState: "DocumentLoadingState" };
+        if (name === "@/xgui")
+          return {
+            XGUIButton: "Button",
+            useXGUITheme: () => ({
+              colors: { background0: "#ededed", textSecondary: "#737373" },
+            }),
+          };
         if (name === "@/providers/auth-provider")
           return {
             useAuthenticatedSession: () => target,

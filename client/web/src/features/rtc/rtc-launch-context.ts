@@ -1,10 +1,12 @@
 import { createContext, useContext } from "react"
+import type { IntegrationClient } from "../../../../sdk/typescript/integrations"
 
 type Launch = { url: string; enabled: boolean }
 export const MeetingLaunchContext = createContext<
   | (Launch & {
       reportError: (message: string) => void
       open: (path: string, params?: Record<string, string>) => void
+      sdk?: IntegrationClient
     })
   | null
 >(null)

@@ -29,7 +29,7 @@ for (const host of ["desktop"]) {
       opened: string[] = []
     const listeners = new Map<string, () => void>()
     const timers: (() => void)[] = []
-    const jsx = (type: any, props: any) => ({ type, props })
+    const jsx = (type: any, props: any, key?: string) => ({ type, props, key })
     const exports: any = {}
     const launchContextSource = ts.transpileModule(
       await readFile(
@@ -43,6 +43,7 @@ for (const host of ["desktop"]) {
       exports,
       URL,
       URLSearchParams,
+      JSON,
       window: {
         setInterval(fn: () => void, delay: number) {
           assert.equal(delay, 30000)
@@ -84,6 +85,9 @@ for (const host of ["desktop"]) {
             })
           return launchContext
         }
+        if (name === "lucide-react") return { PhoneIcon: "PhoneIcon", VideoIcon: "VideoIcon" }
+        if (name === "./meeting-notification-settings")
+          return { MeetingNotificationSettings: "MeetingNotificationSettings" }
         if (name === "react")
           return {
             createContext: () => ({ Provider: "Provider" }),
@@ -109,16 +113,27 @@ for (const host of ["desktop"]) {
         throw new Error(name)
       },
     })
-    let launch = { url: "", enabled: false }
-    const request = async () => launch
+    let launch = { url: "", enabled: false, identity_origin: "https://chat.example" }
+    let unavailable = false
+    const request = async () => {
+      if (unavailable) throw new Error("network unavailable")
+      return launch
+    }
     const render = (transport = request) => {
       cursor = 0
       context = exports.RTCProvider({ children: null, request: transport, targetId: "target" })
         .props.value
     }
     const checkEntries = (visible: boolean) => {
+      assert.equal(exports.RTCButtons({ conversationId: "chat", type: "group" }), null)
+      assert.equal(exports.RTCButtons({ conversationId: "chat", type: "topic" }), null)
+      if (visible) {
+        const voice = exports.RTCButtons({ conversationId: "chat", type: "direct" })
+        assert.equal(voice.type, "Button")
+        assert.equal(voice.props.children.at(-1), "语音通话")
+      }
       for (const entry of [
-        exports.RTCButtons({ conversationId: "chat", type: "group" }),
+        exports.RTCButtons({ conversationId: "chat", type: "direct" }),
         exports.RTCMeetingMenuItems({ conversations: [], selectedId: "chat" }),
         exports.RTCRecordButton({ sessionId: "meeting" }),
         exports.RTCNotificationSettings(),
@@ -131,10 +146,37 @@ for (const host of ["desktop"]) {
     await new Promise<void>((resolve) => setImmediate(resolve))
     render()
     checkEntries(false)
-    launch = { url: "https://meet.example", enabled: true }
+    launch = { url: "https://meet.example", enabled: true, identity_origin: "https://chat.example" }
     await listeners.get("focus")!()
     render()
     checkEntries(true)
+    const settings = exports.RTCNotificationSettings()
+    launch = { ...launch, url: "https://new-meet.example" }
+    await timers[0]()
+    render()
+    const newServiceSettings = exports.RTCNotificationSettings()
+    assert.notEqual(
+      newServiceSettings.key,
+      settings.key,
+      "a service URL change must remount settings and reload preferences",
+    )
+    assert.equal(newServiceSettings.props.targetId, settings.props.targetId)
+    launch = { ...launch, identity_origin: "https://new-chat.example" }
+    await timers[0]()
+    render()
+    assert.notEqual(
+      exports.RTCNotificationSettings().key,
+      newServiceSettings.key,
+      "an identity provider change must reload preferences",
+    )
+    launch = { ...launch, url: "https://meet.example" }
+    await timers[0]()
+    render()
+    unavailable = true
+    await timers[0]()
+    render()
+    checkEntries(true) // A temporary failure must not erase confirmed entries.
+    unavailable = false
     exports.RTCRecordButton({ sessionId: "meeting" }).props.onClick()
     await Promise.resolve()
     if (host === "desktop") assert.equal(opened[0], "https://meet.example/meetings/meeting")
@@ -142,10 +184,10 @@ for (const host of ["desktop"]) {
       render()
       assert.equal(states[2]?.url, "https://meet.example/meetings/meeting")
     }
-    render(async () => ({ url: "", enabled: false }))
+    render(async () => ({ ...launch, url: "", enabled: false }))
     checkEntries(false) // Never show the previous account's meeting address.
     render()
-    launch = { url: "", enabled: false }
+    launch = { ...launch, url: "", enabled: false }
     await timers[0]()
     render()
     checkEntries(false)

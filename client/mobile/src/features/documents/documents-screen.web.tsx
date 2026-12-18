@@ -3,13 +3,15 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocalSearchParams } from "expo-router";
 import { View, Linking } from "react-native";
 import { Text } from "@/components/mi-sans-text";
-import { XGUIButton } from "@/xgui";
+import { DocumentLoadingState } from "./document-loading-state";
+import { XGUIButton, useXGUITheme } from "@/xgui";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { useIntegrations } from "@/providers/integration-provider";
 
 // Document cards open this route synchronously in a new tab. Resolve the
 // configured provider here and continue in that tab, preserving the chat page.
 export function DocumentsScreen() {
+  const { colors } = useXGUITheme();
   const sdk = useIntegrations();
   const target = useAuthenticatedSession();
   const { generation } = useAuth();
@@ -82,16 +84,28 @@ export function DocumentsScreen() {
       </View>
     );
   return (
-    <View style={{ padding: 24, gap: 12 }}>
-      <Text accessibilityRole={error ? "alert" : "text"}>
-        {error || (mixedContent ? "此文档服务需在新窗口打开" : "正在打开文档…")}
-      </Text>
-      {error && (
-        <XGUIButton
-          onPress={() => {
-            setAttempt((value) => value + 1);
-          }}
+    <View
+      style={{
+        flex: 1,
+        backgroundColor: colors.background0,
+        padding: 24,
+        gap: 12,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {!error && !mixedContent ? (
+        <DocumentLoadingState />
+      ) : (
+        <Text
+          accessibilityRole={error ? "alert" : "text"}
+          style={{ color: colors.textSecondary, textAlign: "center" }}
         >
+          {error || "此文档服务需在新窗口打开"}
+        </Text>
+      )}
+      {error && (
+        <XGUIButton onPress={() => setAttempt((value) => value + 1)}>
           重试
         </XGUIButton>
       )}

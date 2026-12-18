@@ -1,5 +1,7 @@
 import { DocumentWorkspace } from "./document-workspace"
 import { MeetingWindow } from "./meeting-window"
+import { MeetingSettingsView } from "./meeting-settings-view"
+import { integrationErrorMessage } from "../../../shared/integration-error"
 import { documentWorkspacePath } from "../../../shared/document-workspace"
 import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
 import { DesktopRTCSystem } from "./rtc-system"
@@ -374,7 +376,10 @@ void app.whenReady().then(async () => {
     path.join(__dirname, "../preload/documentWorkspace.cjs"),
     () => auth.getAppSettings().then((settings) => settings.theme),
   )
-  const meetingWindow = new MeetingWindow()
+  const meetingWindow = new MeetingWindow(() =>
+    auth.getAppSettings().then((settings) => settings.theme),
+  )
+  const meetingSettings = new MeetingSettingsView()
   let notificationSettings: NotificationSettings = DEFAULT_NOTIFICATION_SETTINGS
   let activeConversation: { targetId: string; conversationId: string } | null = null
   const activeNotifications = new Set<SystemNotification>()
@@ -805,6 +810,7 @@ void app.whenReady().then(async () => {
       taskWindows.closeAll()
       documentWorkspace.closeAll()
       meetingWindow.closeAll()
+      meetingSettings.close()
     },
   })
   handleIpc(DESKTOP_CHANNELS.layoutDocuments, async (input) => {
@@ -839,6 +845,26 @@ void app.whenReady().then(async () => {
   handleIpc(DESKTOP_CHANNELS.openHomepage, async () => {
     await shell.openExternal(JIYING_HOMEPAGE)
     return null
+  })
+  handleIpc(DESKTOP_CHANNELS.meetingPreferences, async (input) => {
+    if (
+      !isRecord(input) ||
+      typeof input.targetId !== "string" ||
+      (input.change !== undefined && !isRecord(input.change))
+    )
+      throw new AuthFailure("invalid_request", "会议设置无效")
+    try {
+      return await meetingSettings.preferences(
+        auth.documentWorkspaceCredentials(input.targetId),
+        input.change as import("../shared/desktop").MeetingNotificationPreferences | undefined,
+      )
+    } catch (error) {
+      if (error instanceof AuthFailure) throw error
+      throw new AuthFailure(
+        "meeting_preferences_failed",
+        integrationErrorMessage(error, "会议通知设置暂不可用，请重试"),
+      )
+    }
   })
   handleIpc(DESKTOP_CHANNELS.openMeeting, async (input) => {
     if (
@@ -927,6 +953,7 @@ void app.whenReady().then(async () => {
     mediaPreview.notifyThemeChanged(theme)
     taskWindows.notifyThemeChanged(theme)
     await documentWorkspace.syncTheme(theme).catch(() => undefined)
+    await meetingWindow.syncTheme(theme).catch(() => undefined)
     return null
   })
   handleIpc(DESKTOP_CHANNELS.setContentZoom, async (input) => {
@@ -1073,6 +1100,7 @@ void app.whenReady().then(async () => {
     if (event.defaultPrevented) return
     documentWorkspace.closeAll()
     meetingWindow.closeAll()
+    meetingSettings.close()
     disposeRTCSystemLifecycle()
     clearUnreadAttention()
     shortcuts.close()

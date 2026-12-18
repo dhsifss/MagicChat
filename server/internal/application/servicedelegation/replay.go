@@ -2,7 +2,7 @@ package servicedelegation
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +26,8 @@ type ReplayGuard struct {
 	grants  map[string]rateEntry
 }
 
+var errReplayAuthorityChanged = errors.New("replay database authority changed")
+
 func ReplayAuthority(db *gorm.DB) (string, error) {
 	var row struct {
 		Identity string
@@ -36,7 +38,7 @@ func ReplayAuthority(db *gorm.DB) (string, error) {
 		return "", err
 	}
 	if row.Recovery || row.Identity == "" {
-		return "", fmt.Errorf("replay database is not primary")
+		return "", errReplayAuthorityChanged
 	}
 	return row.Identity, nil
 }
@@ -80,7 +82,7 @@ func (g *ReplayGuard) Consume(ctx context.Context, db *gorm.DB, issuer, purpose 
 	// The short transaction has no enclosing provider/authorization connection.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var inserted bool
+	var inserted, writeAttempted bool
 	e = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL lock_timeout = '500ms'").Error; err != nil {
 			return err
@@ -93,19 +95,28 @@ func (g *ReplayGuard) Consume(ctx context.Context, db *gorm.DB, issuer, purpose 
 			return err
 		}
 		if strings.TrimSpace(string(approved)) != issuer+"\n"+identity {
-			return fmt.Errorf("replay authority changed")
+			return errReplayAuthorityChanged
 		}
 		now := time.Now().UTC()
 		row := store.ServiceDelegationProofReplay{Purpose: issuer + "/" + purpose, JKT: p.JKT, JTI: p.JTI, CreatedAt: now, ExpiresAt: now.Add(90 * time.Second)}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		writeAttempted = true
 		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row)
 		inserted = result.RowsAffected == 1
 		return result.Error
 	})
 	if e != nil {
-		g.mu.Lock()
-		g.trip(path)
-		g.mu.Unlock()
-		return &ProtocolError{"server_error", 500}
+		// Setup and authority reads cannot consume a proof. Only uncertain
+		// writes or a confirmed authority change require operator recovery.
+		if writeAttempted || errors.Is(e, errReplayAuthorityChanged) {
+			g.mu.Lock()
+			g.trip(path)
+			g.mu.Unlock()
+			return &ProtocolError{"server_error", 500}
+		}
+		return &ProtocolError{"temporarily_unavailable", 503}
 	}
 	g.mu.Lock()
 	failed = g.failed
@@ -143,6 +154,10 @@ func (g *ReplayGuard) CheckReady(db *gorm.DB, issuer string) error {
 		return &ProtocolError{"temporarily_unavailable", 503}
 	}
 	identity, e := ReplayAuthority(db)
+	if e != nil && !errors.Is(e, errReplayAuthorityChanged) {
+		// A cancelled read does not establish a change to replay authority.
+		return &ProtocolError{"temporarily_unavailable", 503}
+	}
 	if e != nil || strings.TrimSpace(string(pin)) != issuer+"\n"+identity {
 		g.mu.Lock()
 		g.trip(path)

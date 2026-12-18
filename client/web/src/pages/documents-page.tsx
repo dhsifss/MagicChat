@@ -3,6 +3,7 @@ import { useIntegrations } from "@/lib/integration-context"
 import { useEffect, useState } from "react"
 import { Link, useParams } from "react-router"
 import { ClientDocumentTitle } from "@/components/client-document-title"
+import { DocumentLoadingState } from "@/components/documents/document-loading-state"
 import { Button } from "@/components/ui/button"
 
 export function DocumentsPage() {
@@ -42,7 +43,8 @@ function DocumentLauncher({
   useEffect(() => {
     const controller = new AbortController()
     if (!sdk) return
-    void sdk.documents.open({ integrationId, resourceId }, { signal: controller.signal })
+    void sdk.documents
+      .open({ integrationId, resourceId }, { signal: controller.signal })
       .then(({ workspace, url: destination }) => {
         if (controller.signal.aborted) return
         setURL(destination)
@@ -82,11 +84,16 @@ function DocumentLauncher({
       </main>
     )
   return (
-    <main className="flex h-svh min-w-0 flex-col items-center justify-center gap-3 bg-background p-5">
+    <main className="flex min-h-svh min-w-0 flex-1 flex-col items-center justify-center gap-5 bg-background p-6 text-center">
       <ClientDocumentTitle title="文档" disableMessageAlert />
       {error ? (
         <>
-          <p role="alert">{error}</p>
+          <p
+            role="alert"
+            className="max-w-sm text-sm/relaxed break-words text-muted-foreground"
+          >
+            {error}
+          </p>
           <Button
             onClick={() => {
               setError("")
@@ -99,17 +106,23 @@ function DocumentLauncher({
         </>
       ) : (
         <>
-          <p role="status">
-            {url
-              ? mixedContent
-                ? "此文档服务需在新窗口打开"
-                : "文档由 MagicDoc 管理"
-              : "正在打开 MagicDoc…"}
-          </p>
+          {!url || !mixedContent ? (
+            <DocumentLoadingState
+              label="正在打开 MagicDoc…"
+              description="正在连接文档工作区，请稍候"
+              className="flex-none"
+            />
+          ) : (
+            <p role="status" className="max-w-sm text-sm text-muted-foreground">
+              此文档服务需在新窗口打开
+            </p>
+          )}
           {url && (
-            <a href={url} target="_blank" rel="noopener noreferrer">
-              打开文档工作台
-            </a>
+            <Button asChild variant="outline">
+              <a href={url} target="_blank" rel="noopener noreferrer">
+                打开文档工作台
+              </a>
+            </Button>
           )}
         </>
       )}
