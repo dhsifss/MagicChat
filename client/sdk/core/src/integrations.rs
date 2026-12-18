@@ -264,6 +264,90 @@ impl Client {
         }
         Ok(value)
     }
+    // Native document recovery keeps the provider's PKCE/browser transaction in
+    // its original WebView. Consume the one-use handoff outside the browser so
+    // no issuer cookie or iframe navigation to the issuer is required.
+    async fn reauthenticate_document(&self, a: &Value) -> Result {
+        let epoch = self.integrations.epoch.get();
+        let config = parse_documents(
+            &self
+                .integration_request("GET", "/documents/workspace", Value::Null, false)
+                .await?,
+        )?;
+        let issuer = text(&config, "identity_origin")?;
+        let authorize = text(a, "authorizeUrl")?;
+        let url = Url::parse(&authorize).map_err(|_| "invalid_authorize")?;
+        let mut query = std::collections::HashMap::new();
+        for (key, value) in url.query_pairs() {
+            if query.insert(key.to_string(), value.to_string()).is_some() {
+                return Err("invalid_authorize".into());
+            }
+        }
+        let callback = query.get("redirect_uri").ok_or("invalid_authorize")?;
+        let mut callback = Url::parse(callback).map_err(|_| "invalid_authorize")?;
+        let state = query
+            .get("state")
+            .filter(|s| !s.is_empty())
+            .ok_or("invalid_authorize")?;
+        let client = query.get("client_id").ok_or("invalid_authorize")?;
+        if url.origin().ascii_serialization() != issuer
+            || url.path() != "/oidc/authorize"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.fragment().is_some()
+            || !array(&config["integrations"])?
+                .iter()
+                .any(|id| id == client)
+            || !array(&config["origins"])?
+                .iter()
+                .any(|o| o == &callback.origin().ascii_serialization())
+            || !callback.username().is_empty()
+            || callback.password().is_some()
+            || callback.path() != "/studio/auth/callback"
+            || callback.query().is_some()
+            || callback.fragment().is_some()
+            || query
+                .get("prompt")
+                .is_some_and(|p| p != "none" && !p.is_empty())
+            || query.contains_key("max_age")
+        {
+            return Err("invalid_authorize".into());
+        }
+        let transaction = text(a, "transaction")?;
+        let grant = self
+            .bootstrap_identity(
+                &json!({"authorizeUrl":authorize,"transaction":transaction,"issuer":issuer}),
+            )
+            .await?;
+        if epoch != self.integrations.epoch.get() || !self.ready.get() {
+            return Err("closed".into());
+        }
+        let code = self
+            .io(
+                "integration",
+                json!({
+                    "action":"external", "url":format!("{issuer}/oidc/native-code"),
+                    "method":"POST", "headers":{}, "form":true,
+                    "body":{"code":text(&grant,"code")?,"view_transaction":transaction}
+                }),
+            )
+            .await?;
+        if epoch != self.integrations.epoch.get() || !self.ready.get() {
+            return Err("closed".into());
+        }
+        if code["state"] != *state {
+            return Err("invalid_authorize".into());
+        }
+        let authorization_code = text(&code, "code")?;
+        if authorization_code.is_empty() {
+            return Err("bad_response".into());
+        }
+        callback
+            .query_pairs_mut()
+            .append_pair("code", &authorization_code)
+            .append_pair("state", state);
+        Ok(json!({"callbackUrl":callback.as_str()}))
+    }
     pub(crate) async fn integration_call(&self, op: &str, a: &Value) -> Result {
         match op {
             "integrations.close" => {
@@ -325,6 +409,7 @@ impl Client {
                 let url = document_url(&config, a)?;
                 Ok(json!({"url":url,"workspace":config}))
             }
+            "integrations.documents.reauthenticate" => self.reauthenticate_document(a).await,
             "integrations.meetings.invalidate" => {
                 self.invalidate_call();
                 self.emit("meeting.invalidated", Value::Null);

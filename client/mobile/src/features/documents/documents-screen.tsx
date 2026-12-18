@@ -12,7 +12,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useNavigation, useLocalSearchParams } from "expo-router";
 import { usePreventRemove } from "expo-router/react-navigation";
-import { Alert, View } from "react-native";
+import { Alert, AppState, Platform, View } from "react-native";
 import { RefreshCw } from "lucide-react-native";
 import { WebView } from "react-native-webview";
 import { AppHeader } from "@/components/navigation/app-header";
@@ -34,6 +34,7 @@ import {
 } from "@/domain/document-workspace-export";
 import { documentBlobExportScript } from "../../../../shared/document-file-export";
 import { DocumentExportReceiver } from "@/data/documents/file-export";
+import { MobileDocumentSessionRecovery } from "@/data/documents/session-recovery";
 
 export function DocumentsScreen() {
   const session = useAuthenticatedSession();
@@ -102,12 +103,50 @@ function DocumentWorkspaceScreen() {
   const resumedAuthorization = useRef("");
   const committedPage = useRef("");
   const identityNavigation = useRef<DocumentIdentityNavigation | null>(null);
+  const loginEpoch = useRef(0);
   const [attempt, setAttempt] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   const [source, setSource] = useState<Awaited<
     ReturnType<typeof createDocumentWorkspaceSource>
   > | null>(null);
+  const [authenticationURL, setAuthenticationURL] = useState<string | null>(
+    null,
+  );
+  const recoveryBridgeId = useMemo(() => Crypto.randomUUID(), [sdk, attempt]);
+  const sessionRecovery = useMemo(
+    () =>
+      source && sdk
+        ? new MobileDocumentSessionRecovery({
+            origin: source.editorOrigin,
+            issuer: source.workspace.identity_origin,
+            bridgeId: recoveryBridgeId,
+            sdk,
+            currentPage: () => currentPage.current,
+            inject: (script) => webview.current?.injectJavaScript(script),
+            authentication:
+              Platform.OS === "android"
+                ? {
+                    open: setAuthenticationURL,
+                    navigate: setAuthenticationURL,
+                    close: () => setAuthenticationURL(null),
+                  }
+                : undefined,
+          })
+        : null,
+    [sdk, source?.editorOrigin, source?.workspace, recoveryBridgeId],
+  );
+  useEffect(() => {
+    if (!sessionRecovery) return;
+    sessionRecovery.start();
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state === "active") sessionRecovery.foreground();
+    });
+    return () => {
+      subscription.remove();
+      sessionRecovery.close();
+    };
+  }, [sessionRecovery]);
   const downloads = useMemo(
     () => createDocumentDownloadRuntime(target),
     [target],
@@ -119,7 +158,9 @@ function DocumentWorkspaceScreen() {
     ";\n" +
     providerTheme(source?.editorOrigin) +
     ";\n" +
-    documentBlobExportScript(source?.editorOrigin ?? null, target.url);
+    documentBlobExportScript(source?.editorOrigin ?? null, target.url) +
+    ";\n" +
+    (sessionRecovery?.script ?? "");
   useEffect(() => {
     webview.current?.injectJavaScript(
       themeScript + providerTheme(source?.editorOrigin),
@@ -131,6 +172,9 @@ function DocumentWorkspaceScreen() {
   );
   useEffect(() => {
     let active = true;
+    loginEpoch.current++;
+    authorizing.current = false;
+    resumedAuthorization.current = "";
     exportContext.current = null;
     currentPage.current = "";
     committedPage.current = "";
@@ -153,11 +197,11 @@ function DocumentWorkspaceScreen() {
         }
       })
       .catch((reason) => {
-        if (active)
-          setError(integrationErrorMessage(reason, "打开文档失败"));
+        if (active) setError(integrationErrorMessage(reason, "打开文档失败"));
       });
     return () => {
       active = false;
+      loginEpoch.current++;
     };
   }, [sdk, target, identity, attempt, integrationId, resourceId]);
   usePreventRemove(dirty, ({ data }) =>
@@ -174,6 +218,8 @@ function DocumentWorkspaceScreen() {
   );
   function reload() {
     const reconnect = () => {
+      sessionRecovery?.close();
+      loginEpoch.current++;
       fileExport.reset();
       setSource(null);
       setError("");
@@ -230,10 +276,14 @@ function DocumentWorkspaceScreen() {
           injectedJavaScriptBeforeContentLoadedForMainFrameOnly={false}
           onLoadEnd={() =>
             webview.current?.injectJavaScript(
-              themeScript + providerTheme(source?.editorOrigin),
+              themeScript +
+                providerTheme(source?.editorOrigin) +
+                ";\n" +
+                (sessionRecovery?.script ?? ""),
             )
           }
           onNavigationStateChange={({ url, loading }) => {
+            sessionRecovery?.navigated(url);
             if (!loading) {
               committedPage.current = url;
               identityNavigation.current?.committed(url);
@@ -257,6 +307,7 @@ function DocumentWorkspaceScreen() {
           mixedContentMode="never"
           originWhitelist={["http://*", "https://*", "blob:*"]}
           onShouldStartLoadWithRequest={(request) => {
+            if (sessionRecovery?.navigation(request.url)) return false;
             const navigation = new URL(request.url, source.uri);
             if (
               navigation.origin === source.workspace.identity_origin &&
@@ -290,6 +341,7 @@ function DocumentWorkspaceScreen() {
                 return false;
               }
               authorizing.current = true;
+              const epoch = loginEpoch.current;
               const transaction = Crypto.randomUUID();
               const authorizeUrl = request.url;
               void sdk
@@ -301,6 +353,7 @@ function DocumentWorkspaceScreen() {
                   }),
                 )
                 .then((grant) => {
+                  if (epoch !== loginEpoch.current) return;
                   resumedAuthorization.current = authorizeUrl;
                   setSource({
                     ...source,
@@ -317,10 +370,9 @@ function DocumentWorkspaceScreen() {
                   });
                 })
                 .catch((reason) => {
+                  if (epoch !== loginEpoch.current) return;
                   authorizing.current = false;
-                  setError(
-                    integrationErrorMessage(reason, "文档登录失败"),
-                  );
+                  setError(integrationErrorMessage(reason, "文档登录失败"));
                 });
               return false;
             }
@@ -348,6 +400,8 @@ function DocumentWorkspaceScreen() {
           onMessage={(event) => {
             try {
               const message = JSON.parse(event.nativeEvent.data);
+              if (sessionRecovery?.message(message, event.nativeEvent.url))
+                return;
               if (
                 message.type === "document-dirty" &&
                 typeof message.dirty === "boolean" &&
@@ -443,6 +497,60 @@ function DocumentWorkspaceScreen() {
         />
       ) : (
         <ContentState loading message="正在打开文档" />
+      )}
+      {authenticationURL && source && sessionRecovery && (
+        <WebView
+          key={recoveryBridgeId}
+          source={{ uri: authenticationURL }}
+          containerStyle={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: 1,
+            height: 1,
+            flex: 0,
+            opacity: 0,
+          }}
+          style={{ width: 1, height: 1, flex: 0 }}
+          pointerEvents="none"
+          accessible={false}
+          // Android CookieManager is app-scoped. Do not enable incognito here:
+          // mounting another incognito WebView clears the editor's cookies.
+          incognito={false}
+          sharedCookiesEnabled={false}
+          thirdPartyCookiesEnabled={false}
+          javaScriptEnabled={false}
+          domStorageEnabled={false}
+          cacheEnabled={false}
+          javaScriptCanOpenWindowsAutomatically={false}
+          setSupportMultipleWindows={false}
+          mixedContentMode="never"
+          originWhitelist={["http://*", "https://*"]}
+          onShouldStartLoadWithRequest={(request) => {
+            if (sessionRecovery.navigation(request.url)) return false;
+            try {
+              const url = new URL(request.url);
+              if (
+                !url.username &&
+                !url.password &&
+                url.origin === source.editorOrigin &&
+                [
+                  "/studio/auth/login",
+                  "/studio/auth/callback",
+                  "/studio/",
+                ].includes(url.pathname)
+              )
+                return true;
+            } catch {}
+            sessionRecovery.authenticationFailed();
+            return false;
+          }}
+          onLoadEnd={(event) =>
+            sessionRecovery.authenticationLoaded(event.nativeEvent.url)
+          }
+          onError={() => sessionRecovery.authenticationFailed()}
+          onHttpError={() => sessionRecovery.authenticationFailed()}
+        />
       )}
     </View>
   );

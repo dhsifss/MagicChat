@@ -40,6 +40,8 @@ function fixture(dirty: boolean) {
   runInNewContext(script, {
     exports,
     dirty,
+    sessionRecovery: null,
+    loginEpoch: { current: 0 },
     fileExport: {
       reset: () => {
         resets++;

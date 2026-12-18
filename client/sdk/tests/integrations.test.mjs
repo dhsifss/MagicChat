@@ -98,6 +98,57 @@ test('module watch is account scoped, observes updates and stops on close', asyn
   await assert.rejects(client.documents.workspace(), /closed/)
 })
 
+const documentAuthorize = 'https://issuer.test/oidc/authorize?client_id=magicdoc&state=state&redirect_uri=' +
+  encodeURIComponent('https://docs.test/studio/auth/callback')
+test('native document recovery consumes a one-use code outside the WebView and pins the callback', async (t) => {
+  const { client, calls } = await fixture(t)
+  const events = []
+  client.subscribe(event => events.push(event))
+  const result = await client.documents.reauthenticate({ authorizeUrl: documentAuthorize, transaction: 'view-1' })
+  assert.equal(result.callbackUrl, 'https://docs.test/studio/auth/callback?code=authorization-code&state=state')
+  const consume = calls.find(op => op.url?.endsWith('/oidc/native-code'))
+  assert.deepEqual(consume.body, { code: 'one-use', view_transaction: 'view-1' })
+  assert.equal(consume.form, true)
+  assert.equal(consume.headers.Authorization, undefined)
+  assert.equal(JSON.stringify(events).includes('authorization-code'), false)
+})
+
+test('native document recovery rejects foreign issuers, callbacks, clients, and forced interactive login', async (t) => {
+  const { client, calls } = await fixture(t)
+  for (const [field, value] of [
+    ['redirect_uri', 'https://evil.test/studio/auth/callback'],
+    ['redirect_uri', 'https://docs.test/studio/auth/callback?other=1'],
+    ['redirect_uri', 'https://docs.test/other'],
+    ['client_id', 'unregistered'], ['prompt', 'login'], ['max_age', '0'],
+  ]) {
+    const url = new URL(documentAuthorize)
+    url.searchParams.set(field, value)
+    await assert.rejects(client.documents.reauthenticate({ authorizeUrl: url.href, transaction: 'view-1' }), /invalid_authorize/)
+  }
+  for (const url of [documentAuthorize.replace('issuer.test', 'evil.test'), documentAuthorize + '&state=duplicate'])
+    await assert.rejects(client.documents.reauthenticate({ authorizeUrl: url, transaction: 'view-1' }), /invalid_authorize/)
+  assert.ok(calls.every(op => op.path !== '/auth/oidc-bootstrap' && op.action !== 'external'))
+})
+
+test('native document recovery rejects a mismatched OAuth state and a result after account shutdown', async (t) => {
+  const gate = deferred()
+  let entered
+  const started = new Promise(resolve => { entered = resolve })
+  const { client } = await fixture(t, async op => {
+    if (!op.url?.endsWith('/oidc/native-code')) return
+    entered()
+    return gate.promise
+  })
+  const recovery = client.documents.reauthenticate({ authorizeUrl: documentAuthorize, transaction: 'view-1' })
+  const rejected = assert.rejects(recovery, /closed|stopped/)
+  await started
+  await client.close()
+  gate.resolve({ code: 'late-code', state: 'state' })
+  await rejected
+  const second = await fixture(t, op => op.url?.endsWith('/oidc/native-code') ? { code: 'code', state: 'wrong' } : undefined)
+  await assert.rejects(second.client.documents.reauthenticate({ authorizeUrl: documentAuthorize, transaction: 'view-2' }), /invalid_authorize/)
+})
+
 test('native login is shared, pins the canonical issuer and keeps tokens out of public events', async (t) => {
   const { client, calls } = await fixture(t)
   const events = []

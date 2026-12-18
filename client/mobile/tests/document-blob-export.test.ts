@@ -84,6 +84,7 @@ function screenFixture(
     wordMessages: any[][] = [];
   const sourceState = {
     editorOrigin,
+    workspace: { identity_origin: target.url, origins: [editorOrigin] },
     uri: target.url + "/api/client/auth/document-session",
     headers: { Authorization: "Bearer native-token" },
   };
@@ -93,6 +94,14 @@ function screenFixture(
   runInNewContext(code, {
     exports,
     useIntegrations: () => Promise.resolve({}),
+    Platform: { OS: "ios" },
+    Crypto: { randomUUID: () => "test-recovery-bridge" },
+    MobileDocumentSessionRecovery: class {
+      script = "";
+      message() {
+        return false;
+      }
+    },
     useAuthenticatedSession: () => target,
     useLocalSearchParams: () => ({}),
     useRouter: () => ({ back() {} }),

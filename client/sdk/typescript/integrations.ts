@@ -54,6 +54,11 @@ export function integrationsAPI(
       setForeground: (foreground: boolean) => call<void>('integrations.foreground', { foreground }),
     },
     documents: {
+      /** Native hosts only: finish the provider's pending browser login. */
+      reauthenticate: (
+        input: { authorizeUrl: string; transaction: string },
+        o?: Options,
+      ) => call<{ callbackUrl: string }>('integrations.documents.reauthenticate', input, o),
       workspace: (o?: Options) =>
         call<DocumentWorkspace>('integrations.documents.workspace', {}, o),
       open: (target: DocumentTarget = {}, o?: Options) =>

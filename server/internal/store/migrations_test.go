@@ -94,6 +94,7 @@ func TestMigrationDirectoryContainsExpectedMigrations(t *testing.T) {
 		"00079_single_document_service_url.sql",
 		"00080_service_delegation.sql",
 		"00081_add_conversation_events.sql",
+		"00082_document_migration_fence.sql",
 	}
 	if len(matches) != len(want) {
 		t.Fatalf("migration file count = %d, want %d: %v", len(matches), len(want), matches)

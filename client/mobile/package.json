@@ -71,6 +71,8 @@
   "scripts": {
     "start": "expo start",
     "test": "node --experimental-strip-types --experimental-loader=./tests/alias-loader.mjs --test tests/*.test.ts",
+    "test:documents:ios": "node --experimental-strip-types tests/document-native-smoke.mjs ios",
+    "test:documents:android": "node --experimental-strip-types tests/document-native-smoke.mjs android",
     "test:rtc:ios": "node tests/ios/rtc-smoke.mjs",
     "test:rtc:ios:app:build": "node tests/ios/build-app.mjs",
     "test:rtc:ios:app": "node tests/ios/rtc-app.mjs",

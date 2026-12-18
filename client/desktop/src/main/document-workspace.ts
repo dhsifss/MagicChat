@@ -1,4 +1,5 @@
 import { documentIdentity, loadDocumentPage } from "./document-identity"
+import { DocumentSessionRecovery } from "./document-session-recovery"
 import { DESKTOP_CHANNELS } from "../shared/desktop"
 import {
   parseStandaloneDocuments,
@@ -149,6 +150,12 @@ export class DocumentWorkspace {
         webSecurity: true,
       },
     })
+    const recovery = new DocumentSessionRecovery(
+      standalone.url,
+      standalone.identity_origin,
+      isolated,
+      credentials,
+    )
     const popups = new Map<
       number,
       { contents: WebContents; identity: DocumentIdentityNavigation }
@@ -175,6 +182,11 @@ export class DocumentWorkspace {
     })
     isolated.webRequest.onBeforeSendHeaders(async (details, done) => {
       try {
+        const recoveryRequest = recovery.request(details)
+        if (recoveryRequest) {
+          done(recoveryRequest)
+          return
+        }
         const request = new URL(details.url)
         if (
           details.webContentsId === view.webContents.id &&
@@ -353,6 +365,7 @@ export class DocumentWorkspace {
     })
     view.webContents.on("did-create-window", (popup) => {
       const contents = popup.webContents
+      recovery.watch(contents)
       const contentsID = contents.id
       const identity = new DocumentIdentityNavigation(standalone)
       const key = "popup:" + contentsID
@@ -461,6 +474,7 @@ export class DocumentWorkspace {
       attached: false,
       dirty: false,
       clear: () => {
+        recovery.close()
         nativeIdentity.close()
         nativeTheme.removeListener("updated", updateTheme)
         isolated.webRequest.onBeforeSendHeaders(null)
@@ -476,6 +490,7 @@ export class DocumentWorkspace {
         entry.dirty = args[0]
     })
     this.entry = entry
+    recovery.watch(view.webContents)
     // Includes nested editor navigations, while coalescing all frame loads.
     view.webContents.on("did-stop-loading", updateTheme)
     this.layout(credentials.targetId, input.bounds)

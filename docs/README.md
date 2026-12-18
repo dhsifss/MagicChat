@@ -26,7 +26,7 @@
 | [OIDC与文档授权设计](documents/oidc-design.md) | 身份、文档权限、关系租约、通知与迁移的职责边界 |
 | [集成 API](documents/integration-api.md) | 目录、批量会话/群关系、通知及错误契约 |
 | [契约与性能验证](documents/magicdoc-contract-verification.md) | 实现范围、本机压测、复测方法与未测边界 |
-| [升级迁移方案](documents/upgrade-migration-feasibility.md) | 来源盘点、DOCX/Markdown 转换、归属与权限恢复及接收端前提 |
+| [文档迁移命令](../tools/document-migration/MIGRATION.md) | 数据与权限映射、冻结导入、完成确认及失败恢复 |
 | [离线迁移工具](../tools/document-migration/README.md) | 旧协作状态解码和格式转换工具 |
 
 ## 服务端（server/）

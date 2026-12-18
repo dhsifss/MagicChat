@@ -89,3 +89,12 @@ func (s *Store) client(ctx context.Context) (*objectstore.Client, error) {
 }
 
 var _ fileapp.BlobStorage = (*Store)(nil)
+
+// GetTemporary reads frozen document image bytes for offline migration.
+func (s *Store) GetTemporary(ctx context.Context, key string) (io.ReadCloser, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.GetTemporaryObject(ctx, key)
+}

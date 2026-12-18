@@ -1,8 +1,8 @@
-# 旧文档离线转换工具
+# 文档迁移与离线转换工具
 
-本目录提供 Yjs 状态解码、Markdown 导出、DOCX 转换及资产校验。工具只读取调用者提供的本地快照和图片，生成本地文件，不需要数据库、账号密码或服务地址。
+本目录提供 Yjs 状态解码、Markdown 导出、DOCX 转换及资产校验。本页的单文件转换命令只读取本地快照和图片；数据库导出及远端暂存的配置、维护要求和交付边界见[迁移命令说明](MIGRATION.md)。
 
-文档由独立部署的 [MagicDoc](https://github.com/chaitin/MagicDoc) 管理，配置见[接入说明](../../docs/documents/integration.md)。迁移方向为 Tiptap/Yjs 富文本转 DOCX、Markdown 保留 UTF-8 原文。工具不承担远端导入、所有者与权限恢复；完整升级迁移的前提见[迁移方案](../../docs/documents/upgrade-migration-feasibility.md)。
+文档由独立部署的 [MagicDoc](https://github.com/chaitin/MagicDoc) 管理，配置见[接入说明](../../docs/documents/integration.md)。批量迁移采用 Tiptap/Yjs 富文本转 Markdown 后导入在线文档，原 Markdown 保留 UTF-8 原文；本页仍提供独立 DOCX 离线导出。[迁移命令](MIGRATION.md) 支持数据库导出、检查、Markdown 可恢复暂存和内容核验；暂存按知识库或个人“我的文档”确定归属，默认导入会写入项目群组授权，正式切换与真实用户验收另行完成。数据与权限映射、执行及恢复步骤统一见该说明。
 
 ## 构建和检查
 
