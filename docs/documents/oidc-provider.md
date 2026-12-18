@@ -8,7 +8,7 @@ MagicChat 作为 OpenID Provider，使用固定版本 `github.com/ory/fosite v0.
 
 进入管理后台 **设置 → OIDC 身份服务**（`/settings/oidc`）。无需命令或 OIDC 环境变量，配置持久化到数据库，保存后立即生效。
 
-1. 点击「添加客户端」，填写名称、稳定 Client ID。
+1. 点击「添加客户端」，填写名称、稳定 Client ID，并选择服务类型（通用、文档或会议）。服务类型决定用户委托的权限目录，不根据名称或 Client ID 推断；未设置类型的已有客户端默认通用服务。
 2. 登录回调、可选退出后回调及 Back-Channel Logout 地址支持 HTTP 和 HTTPS，必须填写精确地址，不接受凭据、片段或通配符。多个回调每行填写一个。
 3. 按需勾选用户和服务访问范围；`openid` 必选，`email` 需要单独批准。默认批准用户 `openid profile` 和服务 `identity.sessions.check`。用户委托与服务能力分别配置。
 4. 保存客户端后，服务端自动生成 Client Secret，仅在本次响应和页面中展示一次。将 Client ID 和 Client Secret 保存到接入方后端，认证方式选择 `client_secret_basic`。服务端仅保存 bcrypt 摘要，普通读取及编辑不会返回 Secret 或摘要；接入方无需生成认证密钥或上传 JWKS。
@@ -45,7 +45,7 @@ MagicChat 作为 OpenID Provider，使用固定版本 `github.com/ory/fosite v0.
 | /api/admin/oidc/clients/:id/reset-secret | POST | expected_version；一次性返回新 client_secret |
 | /api/admin/oidc/signing-keys/rotate | POST | expected_version |
 
-client 包含 name、client_id、disabled、redirect_uris、post_logout_redirect_uris、backchannel_logout_uri、scopes、service_scopes、；响应另含 secret_configured。创建和重置响应的顶层 client_id / client_secret 为一次性凭据。generation 由服务端管理，调用方传入值不生效。客户端认证摘要由服务端管理，拒绝注入非空 client_secret_hash；JSON 不接受 jwks、明文 client_secret、服务端签名密钥等额外字段。
+client 包含 name、client_id、service_type、disabled、redirect_uris、post_logout_redirect_uris、backchannel_logout_uri、scopes、service_scopes；service_type 支持 general、document、meeting；更新时省略此字段保留原类型。类型变更会移除该客户端的目标委托配置，需重新添加并选择权限。响应另含 secret_configured。创建和重置响应的顶层 client_id / client_secret 为一次性凭据。generation 由服务端管理，调用方传入值不生效。客户端认证摘要由服务端管理，拒绝注入非空 client_secret_hash；JSON 不接受 jwks、明文 client_secret、服务端签名密钥等额外字段。
 
 ## 协议和会话
 

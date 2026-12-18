@@ -23,6 +23,8 @@ import {
   rotateOIDCSigningKey,
   resetOIDCClientSecret,
   saveOIDCClient,
+  serviceTypeLabels,
+  type OIDCServiceType,
   serviceScopeOptions,
   setOIDCEnabled,
   userScopeOptions,
@@ -39,6 +41,7 @@ type Editor = {
 const emptyClient = (): OIDCClient => ({
   client_id: "",
   name: "",
+  service_type: "general",
   disabled: false,
   generation: 0,
   redirect_uris: [],
@@ -279,6 +282,10 @@ export default function OIDCPage() {
                         <p className="text-sm break-all text-muted-foreground">
                           Client ID：{client.client_id}
                         </p>
+                        <p className="text-xs text-muted-foreground">
+                          服务类型：
+                          {serviceTypeLabels[client.service_type ?? "general"]}
+                        </p>
                         <p className="text-xs break-all text-muted-foreground">
                           {client.redirect_uris.join(" · ")}
                         </p>
@@ -359,13 +366,6 @@ export default function OIDCPage() {
               )}
             </CardContent>
           </Card>
-          {settings.delegation && settings.delegation_version && (
-            <OIDCDelegationPanel
-              key={`${settings.version}:${settings.delegation_version}`}
-              settings={settings}
-              onSaved={setSettings}
-            />
-          )}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between gap-3">
               <CardTitle className="flex items-center gap-2">
@@ -411,6 +411,13 @@ export default function OIDCPage() {
               )}
             </CardContent>
           </Card>
+          {settings.delegation && settings.delegation_version && (
+            <OIDCDelegationPanel
+              key={`${settings.version}:${settings.delegation_version}`}
+              settings={settings}
+              onSaved={setSettings}
+            />
+          )}
         </>
       )}
       <Dialog
@@ -464,6 +471,43 @@ export default function OIDCPage() {
                 onChange={(v) => field("name", v)}
                 required
               />
+              <div className="grid gap-2">
+                <Label htmlFor="oidc-service-type">服务类型</Label>
+                <select
+                  id="oidc-service-type"
+                  value={editor.client.service_type ?? "general"}
+                  disabled={busy}
+                  className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                  onChange={(event) =>
+                    setEditor({
+                      ...editor,
+                      client: {
+                        ...editor.client,
+                        service_type: event.target.value as OIDCServiceType,
+                      },
+                    })
+                  }
+                >
+                  {Object.entries(serviceTypeLabels).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs leading-5 text-muted-foreground">
+                  决定用户委托中的业务权限目录。名称和 Client ID
+                  不影响服务类型；通用服务使用自定义权限。
+                </p>
+                {!editor.create &&
+                  (editor.client.service_type ?? "general") !==
+                    (settings?.clients.find(
+                      (c) => c.client_id === editor.client.client_id
+                    )?.service_type ?? "general") && (
+                    <p className="text-xs leading-5 text-destructive">
+                      修改类型会移除该客户端的目标委托配置，需要重新添加目标并选择权限。
+                    </p>
+                  )}
+              </div>
               <div className="grid gap-4">
                 <EditField
                   label="Client ID"

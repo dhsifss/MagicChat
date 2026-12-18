@@ -158,5 +158,5 @@ func (s *Service) Revoke(ctx context.Context, client config.OIDCClient, raw, aud
 type requestIDKey struct{}
 
 func audit(ctx context.Context, result string, o store.ServiceDelegationOrigin, t store.ServiceDelegationTarget, token store.ServiceDelegationToken) {
-	slog.InfoContext(ctx, "service delegation", "result", result, "request_id", ctx.Value(requestIDKey{}), "subject", o.Subject, "source_client_id", o.SourceClientID, "source_instance", o.SourceInstance, "target_client_id", t.TargetClientID, "target_instance", t.TargetInstance, "grant_id", o.GrantID, "target_id", t.ID, "jti", token.JTI, "policy_version", t.PolicyVersion, "scopes", token.Scopes)
+	slog.InfoContext(ctx, "service delegation", "result", result, "request_id", ctx.Value(requestIDKey{}), "subject", o.Subject, "source_client_id", o.SourceClientID, "source_instance", o.SourceInstance, "target_client_id", t.TargetClientID, "target_instance", t.TargetInstance, "grant_id", o.GrantID, "target_id", t.ID, "jti", token.JTI, "configuration_version", t.PolicyVersion, "scopes", token.Scopes)
 }

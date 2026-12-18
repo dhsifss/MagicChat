@@ -18,7 +18,7 @@ func TestDelegationDisableAfterLifecycleChange(t *testing.T) {
 			d := delegationSetup(t)
 			ctx := context.Background()
 			// Preserve a real source snapshot; shutting down must invalidate it without
-			// deleting the policy, allowlist, target snapshot or key ownership history.
+			// deleting the target snapshot or key ownership history.
 			d.exchange(t, d.code(t))
 			if change == "disabled_user" || change == "both" {
 				if err := d.db.Model(&store.User{}).Where("id = ?", d.user.ID).Update("status", store.UserStatusDisabled).Error; err != nil {
@@ -61,11 +61,11 @@ func TestDelegationDisableAfterLifecycleChange(t *testing.T) {
 			if afterRow.Version != beforeRow.Version+1 || after.Activation == before.Activation {
 				t.Fatal("shutdown did not advance activation and management versions")
 			}
-			if !reflect.DeepEqual(after.Config.Policies, before.Config.Policies) || !reflect.DeepEqual(after.Config.Resources, before.Config.Resources) || !reflect.DeepEqual(after.Instances, before.Instances) || !reflect.DeepEqual(after.ResourceGenerations, before.ResourceGenerations) || !reflect.DeepEqual(after.PolicyGenerations, before.PolicyGenerations) {
-				t.Fatal("shutdown changed retained policies, instance bindings or edge generations")
+			if !reflect.DeepEqual(after.Config.Resources, before.Config.Resources) || !reflect.DeepEqual(after.Instances, before.Instances) || !reflect.DeepEqual(after.ResourceGenerations, before.ResourceGenerations) || !reflect.DeepEqual(after.SenderGenerations, before.SenderGenerations) {
+				t.Fatal("shutdown changed retained resources, instance bindings or generations")
 			}
-			if !after.Config.Policies[0].Enabled || !after.Config.Resources[0].Enabled {
-				t.Fatal("shutdown must preserve per-edge settings")
+			if !after.Config.Resources[0].Enabled {
+				t.Fatal("shutdown must preserve per-resource settings")
 			}
 			var count int64
 			for _, model := range []any{&store.ServiceDelegationOrigin{}, &store.ServiceDelegationTarget{}, &store.ServiceDelegationSenderKey{}} {
@@ -99,17 +99,17 @@ func TestDelegationDisableAfterLifecycleChange(t *testing.T) {
 			input = result.Delegation.Config
 			input.Enabled = true
 			_, err = d.m.SaveDelegation(ctx, result.Version, result.DelegationVersion, input, nil)
-			var validation *ValidationError
-			if !errors.As(err, &validation) {
-				t.Fatalf("re-enable must revalidate users and active keys: %v", err)
+			if err != nil {
+				t.Fatalf("global re-enable must not depend on a per-direction user list: %v", err)
 			}
 			stored, err := d.m.Get(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stored.Delegation.Enabled || stored.DelegationVersion != result.DelegationVersion || stored.Delegation.ActivationGeneration != after.Activation {
-				t.Fatal("failed re-enable partially changed disabled configuration")
+			if !stored.Delegation.Enabled || stored.DelegationVersion != result.DelegationVersion+1 {
+				t.Fatal("re-enable did not persist")
 			}
+
 		})
 	}
 }
@@ -118,11 +118,11 @@ func TestDelegationDisabledSaveStillValidatesConfiguration(t *testing.T) {
 	d := delegationSetup(t)
 	input := d.state.Delegation.Config
 	input.Enabled = false
-	input.Policies[0].SubjectIDs = []string{"not-a-uuid"}
+	input.Resources[0].Scopes = []string{"not-a-scope"}
 	_, err := d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, input, nil)
 	var validation *ValidationError
 	if !errors.As(err, &validation) {
-		t.Fatalf("shutdown accepted malformed user IDs: %v", err)
+		t.Fatalf("shutdown accepted malformed target scopes: %v", err)
 	}
 	current, err := d.m.Get(context.Background())
 	if err != nil {
@@ -136,7 +136,7 @@ func TestDelegationDisabledSaveStillValidatesConfiguration(t *testing.T) {
 func TestDelegationDisableStopsUnaffectedEdge(t *testing.T) {
 	d := delegationSetup(t)
 	ctx := context.Background()
-	// An unrelated policy can outlive one of its approved users; the original
+	// An unrelated target can outlive an inactive user; the original
 	// source/user/target edge below remains otherwise fully authorized.
 	otherUser := d.user
 	otherUser.ID = uuid.NewString()
@@ -148,8 +148,7 @@ func TestDelegationDisableStopsUnaffectedEdge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.cfg.Resources = append(d.cfg.Resources, servicedelegation.Resource{ClientID: "other-target", Audience: "other-api", Enabled: true, Scopes: []string{"other.read"}})
-	d.cfg.Policies = append(d.cfg.Policies, servicedelegation.Policy{SourceClientID: "magicdoc", TargetClientID: "other-target", Enabled: true, ApprovalSource: "admin_policy", SubjectPolicy: "allowlist", SubjectIDs: []string{otherUser.ID}, Scopes: []string{"other.read"}})
+	d.cfg.Resources = append(d.cfg.Resources, servicedelegation.Resource{ClientID: "other-target", Enabled: true, Scopes: []string{"other.read"}})
 	state, err = d.m.SaveDelegation(ctx, state.Version, state.DelegationVersion, d.cfg, nil)
 	if err != nil {
 		t.Fatal(err)

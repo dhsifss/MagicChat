@@ -14,13 +14,13 @@ func TestMagicMeetScopeCatalogAndValidation(t *testing.T) {
 		t.Fatalf("meeting scope count = %d, want %d", len(catalog), len(expected))
 	}
 	for i, definition := range catalog {
-		if definition.Scope != expected[i] || definition.Description == "" || !validResourceScopes("magicmeet-api", []string{definition.Scope}) {
+		if definition.Scope != expected[i] || definition.Description == "" || !validResourceScopes("meeting", []string{definition.Scope}) {
 			t.Fatalf("invalid meeting scope: %+v", definition)
 		}
 	}
 	// Unsupported persistent/media operations cannot acquire credentials through
 	// a custom audience, nor by misspelling a known service's scope namespace.
-	for _, audience := range []string{"magicmeet-api", "custom-meeting-api"} {
+	for _, audience := range []string{"meeting", "general"} {
 		for _, scope := range []string{"magicmeet.meetings.join", "magicmeet.meetings.takeover", "magicmeet.events.read", "magicmeet.media.connect", "magicmeet.guests.create", "magicmeet.recordings.read", "magicmeet.meetings.delete", "magicmeet.meetings.*", "MagicMeet.meetings.read", "magicmeet.meetings.Read"} {
 			if validResourceScopes(audience, []string{scope}) {
 				t.Fatalf("unsupported meeting scope accepted for %s: %s", audience, scope)
@@ -28,19 +28,19 @@ func TestMagicMeetScopeCatalogAndValidation(t *testing.T) {
 		}
 	}
 	for _, scopes := range [][]string{nil, {}, {"magicmeet.meetings.read", "magicmeet.meetings.read"}, {"meetings.read"}, {"magicdoc.documents.read"}, {"magicmeet.meetings.read", "magicdoc.documents.read"}} {
-		if validResourceScopes("magicmeet-api", scopes) {
+		if validResourceScopes("meeting", scopes) {
 			t.Fatalf("invalid or foreign scopes accepted: %v", scopes)
 		}
 	}
-	if validResourceScopes("magicdoc-api", []string{"magicmeet.meetings.read"}) {
+	if validResourceScopes("document", []string{"magicmeet.meetings.read"}) {
 		t.Fatal("meeting permission entered document audience")
 	}
-	if !validResourceScopes("another-api", []string{"other.read"}) {
+	if !validResourceScopes("general", []string{"other.read"}) {
 		t.Fatal("unrelated service lost its own scope namespace")
 	}
 	// Returned metadata is a copy; a management consumer cannot alter validation.
 	catalog[0].Scope = "magicmeet.admin"
-	if !validResourceScopes("magicmeet-api", []string{"magicmeet.meetings.read"}) || validResourceScopes("magicmeet-api", []string{"magicmeet.admin"}) {
+	if !validResourceScopes("meeting", []string{"magicmeet.meetings.read"}) || validResourceScopes("meeting", []string{"magicmeet.admin"}) {
 		t.Fatal("caller mutated authoritative meeting scope catalog")
 	}
 	all := ScopeCatalog()

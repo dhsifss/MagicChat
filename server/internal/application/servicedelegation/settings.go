@@ -40,33 +40,55 @@ func ReadSettings(db *gorm.DB, strength string) (store.ServiceDelegationSettings
 	var cfg Settings
 	if err == nil {
 		err = json.Unmarshal([]byte(row.Payload), &cfg)
+		// A fresh user grant is not administrator consent to widen a legacy
+		// directional/allowlist policy into the registered-clients model.
+		if cfg.AccessModel != RegisteredClientsAccessModel {
+			cfg.Config.Enabled = false
+		}
+		for i := range cfg.Config.Resources {
+			cfg.Config.Resources[i].Audience = AudienceForClient(cfg.Config.Resources[i].ClientID)
+		}
 	}
 	return row, cfg, err
 }
+
+// Maintenance writes patch only their owned fields in the stored payload.
+// ReadSettings projects legacy configuration for current readers; serializing
+// that projection would discard unconfirmed policies, keys and audiences.
+// SaveSettings replaces the payload only after access-model confirmation.
+func writeSettingsFields(db *gorm.DB, row store.ServiceDelegationSettings, fields map[string]any) error {
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(row.Payload), &payload); err != nil {
+		return err
+	}
+	if payload == nil {
+		payload = map[string]json.RawMessage{}
+	}
+	for name, value := range fields {
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		payload[name] = data
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	return db.Model(&row).Updates(map[string]any{"payload": string(data), "version": row.Version + 1, "updated_at": time.Now().UTC()}).Error
+}
+
 func View(db *gorm.DB, clients []config.OIDCClient) (State, int64, error) {
 	row, cfg, err := ReadSettings(db, "")
 	if err != nil {
 		return State{}, 0, err
 	}
-	view := State{Config: cfg.Config, ActivationGeneration: cfg.Activation, Bindings: []Binding{}, ScopeCatalog: ScopeCatalog()}
+	view := State{Config: cfg.Config, ActivationGeneration: cfg.Activation, Bindings: []Binding{}, ScopeCatalog: ScopeCatalog(), ApprovalRequired: cfg.RequiresApproval()}
 	if view.Senders == nil {
 		view.Senders = []Sender{}
 	}
 	if view.Resources == nil {
 		view.Resources = []Resource{}
-	}
-	if view.Policies == nil {
-		view.Policies = []Policy{}
-	}
-	// Optional policy lists are arrays in the management contract, including
-	// configurations saved with omitted or null fields by API clients.
-	for i := range view.Policies {
-		if view.Policies[i].SubjectIDs == nil {
-			view.Policies[i].SubjectIDs = []string{}
-		}
-		if view.Policies[i].IdentityContext == nil {
-			view.Policies[i].IdentityContext = []string{}
-		}
 	}
 	ids := make([]string, 0, len(cfg.Instances))
 	for id := range cfg.Instances {
@@ -83,23 +105,25 @@ func View(db *gorm.DB, clients []config.OIDCClient) (State, int64, error) {
 		}
 		view.Bindings = append(view.Bindings, Binding{id, cfg.Instances[id], instance == "" || instance != cfg.Instances[id]})
 	}
-	// The registry is authoritative after Secret resets and disablement.
-	var keys []store.ServiceDelegationSenderKey
-	if len(view.Senders) > 0 {
-		if err = db.Where("active = ?", true).Find(&keys).Error; err != nil {
-			return State{}, 0, err
-		}
-	}
-	for i := range view.Senders {
-		view.Senders[i].DPoPJKTs = []string{}
-		c, ok := clientByID(clients, view.Senders[i].ClientID)
-		for _, k := range keys {
-			if ok && k.OwnerInstance == cfg.Instances[c.ID] && k.OwnerInstance == c.InstanceID && k.CredentialGeneration == c.CredentialGeneration {
-				view.Senders[i].DPoPJKTs = append(view.Senders[i].DPoPJKTs, k.JKT)
+	view.JWKSStatus = map[string]JWKSStatus{}
+	for _, sender := range view.Senders {
+		c, ok := clientByID(clients, sender.ClientID)
+		status := JWKSStatus{}
+		if ok {
+			status.URL, _ = SenderJWKSURL(c)
+			snapshot := cfg.JWKSSnapshots[c.ID]
+			if snapshot.matches(c) && cfg.Instances[c.ID] == c.InstanceID {
+				status.SyncedAt, status.ValidUntil = &snapshot.SyncedAt, &snapshot.ValidUntil
+				if _, valid := cfg.senderKeyDeadline(c, time.Now().UTC()); valid {
+					if err := db.Model(&store.ServiceDelegationSenderKey{}).Where("owner_instance = ? AND credential_generation = ? AND active = ?", c.InstanceID, c.CredentialGeneration, true).Count(&status.ActiveKeys).Error; err != nil {
+						return State{}, 0, err
+					}
+				}
 			}
 		}
-		slices.Sort(view.Senders[i].DPoPJKTs)
+		view.JWKSStatus[sender.ClientID] = status
 	}
+
 	return view, row.Version, nil
 }
 
@@ -131,13 +155,29 @@ func jktValid(v string) bool {
 func validScopes(v []string) bool {
 	return len(v) > 0 && len(v) <= 100 && set(v, func(s string) bool { return len(s) <= 120 && scopeName.MatchString(s) && !strings.Contains(s, "*") })
 }
-func approved(p Policy, subject string) bool {
-	return p.SubjectPolicy == "active_users" || slices.Contains(p.SubjectIDs, subject)
+
+// Retaining an inactive source must not prevent administrators from narrowing
+// existing access. New bindings and broader access still require valid sources.
+func accessDoesNotExpand(old, next Config) bool {
+	if next.Enabled && !old.Enabled {
+		return false
+	}
+	for _, sender := range next.Senders {
+		if !slices.ContainsFunc(old.Senders, func(s Sender) bool { return s.ClientID == sender.ClientID }) {
+			return false
+		}
+	}
+	for _, resource := range next.Resources {
+		if !slices.ContainsFunc(old.Resources, func(r Resource) bool {
+			return r.ClientID == resource.ClientID && (!resource.Enabled || r.Enabled) && subset(resource.Scopes, r.Scopes)
+		}) {
+			return false
+		}
+	}
+	return true
 }
-func policyShrunk(old, next Policy) bool {
-	return old.Enabled && !next.Enabled || !subset(old.Scopes, next.Scopes) || !subset(old.IdentityContext, next.IdentityContext) || old.SubjectPolicy == "active_users" && next.SubjectPolicy != "active_users" || old.SubjectPolicy == "allowlist" && next.SubjectPolicy == "allowlist" && !subset(old.SubjectIDs, next.SubjectIDs)
-}
-func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, input Config, reapprove []string) error {
+
+func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, input Config, reapprove []string, confirmAccessModel ...bool) error {
 	row, old, err := ReadSettings(db, "UPDATE")
 	if err != nil {
 		return err
@@ -145,21 +185,31 @@ func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, inpu
 	if row.Version != expected {
 		return ErrConflict
 	}
-	if len(input.Senders) > 100 || len(input.Resources) > 100 || len(input.Policies) > 1000 {
+	if old.RequiresApproval() && (len(confirmAccessModel) == 0 || !confirmAccessModel[0]) {
+		return invalid("升级后的委托访问范围需要管理员明确确认")
+	}
+	if len(input.Senders) > 100 || len(input.Resources) > 100 {
 		return invalid("委托配置过大")
+	}
+	// Keep caller-owned slices intact. Existing custom audience values are
+	// replaced by the deterministic mapping on reads and management saves.
+	input.Resources = slices.Clone(input.Resources)
+	for i := range input.Resources {
+		input.Resources[i].Audience = AudienceForClient(input.Resources[i].ClientID)
 	}
 	next := old
 	next.Config = input
+	next.AccessModel = RegisteredClientsAccessModel
 	if next.Instances == nil {
 		next.Instances = map[string]string{}
 	}
 	if next.ResourceGenerations == nil {
 		next.ResourceGenerations = map[string]string{}
 	}
-	if next.PolicyGenerations == nil {
-		next.PolicyGenerations = map[string]string{}
+	if next.SenderGenerations == nil {
+		next.SenderGenerations = map[string]string{}
 	}
-	if next.Activation == "" || old.Config.Enabled != input.Enabled {
+	if next.Activation == "" || old.AccessModel != RegisteredClientsAccessModel || old.Config.Enabled != input.Enabled {
 		next.Activation = uuid.NewString()
 	}
 	rebinding := map[string]bool{}
@@ -188,26 +238,56 @@ func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, inpu
 	}
 	senders := map[string]Sender{}
 	resources := map[string]Resource{}
-	policies := map[string]Policy{}
-	for _, p := range old.Config.Policies {
-		policies[edge(p.SourceClientID, p.TargetClientID)] = p
-	}
+	retainingAccess := len(reapprove) == 0 && accessDoesNotExpand(old.Config, input)
 	for _, sender := range input.Senders {
-		if _, exists := senders[sender.ClientID]; exists || len(sender.DPoPJKTs) > 16 || !set(sender.DPoPJKTs, jktValid) {
-			return invalid("来源或 DPoP 指纹无效或重复")
+		if _, exists := senders[sender.ClientID]; exists {
+			return invalid("来源客户端重复")
 		}
 		if err = bind(sender.ClientID); err != nil {
 			return err
 		}
+		if input.Enabled {
+			c, ok := clientByID(clients, sender.ClientID)
+			if !ok || next.Instances[sender.ClientID] != c.InstanceID {
+				if !retainingAccess || old.Instances[sender.ClientID] == "" {
+					return invalid("启用委托前必须登记并启用来源客户端")
+				}
+			} else if _, err := SenderJWKSURL(c); err != nil {
+				return invalid(err.Error())
+			}
+		}
+		if next.SenderGenerations[sender.ClientID] == "" || rebinding[sender.ClientID] {
+			next.SenderGenerations[sender.ClientID] = uuid.NewString()
+		}
 		senders[sender.ClientID] = sender
+	}
+	if err := ValidateSenderJWKSURLs(clients, input.Senders, next.Instances); err != nil {
+		return err
+	}
+	// An in-flight refresh from a prior configuration must not restore trust.
+	for id, snapshot := range next.JWKSSnapshots {
+		c, ok := clientByID(clients, id)
+		if !ok || next.Instances[id] != c.InstanceID || !snapshot.matches(c) || senders[id].ClientID == "" {
+			delete(next.JWKSSnapshots, id)
+		}
 	}
 	audiences := map[string]bool{"magicchat-integrations": true}
 	for _, c := range clients {
 		audiences[c.ID] = true
 	}
 	for i, r := range input.Resources {
-		if _, exists := resources[r.ClientID]; exists || r.Audience == "" || len(r.Audience) > 200 || strings.ContainsAny(r.Audience, " \t\r\n") || audiences[r.Audience] || !validResourceScopes(r.Audience, r.Scopes) {
-			return invalid("目标、audience 或 scopes 无效或重复")
+		var serviceType string
+		for _, client := range clients {
+			if client.ID == r.ClientID {
+				serviceType = client.EffectiveServiceType()
+				break
+			}
+		}
+		if _, exists := resources[r.ClientID]; exists || !validResourceScopes(serviceType, r.Scopes) {
+			return invalid("目标客户端或业务权限无效或重复")
+		}
+		if audiences[r.Audience] {
+			return invalid("目标 API 标识与现有客户端冲突，请调整客户端 ID")
 		}
 		if err = bind(r.ClientID); err != nil {
 			return err
@@ -229,89 +309,41 @@ func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, inpu
 		}
 		resources[r.ClientID] = r
 	}
-	seen := map[string]bool{}
-	for i, p := range input.Policies {
-		key := edge(p.SourceClientID, p.TargetClientID)
-		r, ok := resources[p.TargetClientID]
-		sender, senderOK := senders[p.SourceClientID]
-		if p.SubjectPolicy == "" {
-			p.SubjectPolicy = "allowlist"
+	// A source removed and readded must establish new user grants.
+	for _, sender := range old.Config.Senders {
+		if _, present := senders[sender.ClientID]; !present {
+			next.SenderGenerations[sender.ClientID] = uuid.NewString()
 		}
-		if seen[key] || !ok || !senderOK || p.SourceClientID == p.TargetClientID || p.ApprovalSource != "admin_policy" || !validScopes(p.Scopes) || !subset(p.Scopes, r.Scopes) || len(p.SubjectIDs) > 1000 || !set(p.SubjectIDs, validUUID) || !set(p.IdentityContext, func(v string) bool { return v == "groups.membership" }) || p.SubjectPolicy != "allowlist" && p.SubjectPolicy != "active_users" || p.SubjectPolicy == "active_users" && len(p.SubjectIDs) > 0 {
-			return invalid("委托策略、用户范围或身份上下文无效")
-		}
-		seen[key] = true
-		// Lifecycle prerequisites gate activation, not emergency shutdown or
-		// retention of a disabled configuration. Structural checks above and
-		// key ownership/retirement checks below remain mandatory for every save.
-		if input.Enabled && len(p.SubjectIDs) > 0 {
-			var count int64
-			if err = db.Model(&store.User{}).Where("id IN ? AND status = ?", p.SubjectIDs, store.UserStatusActive).Count(&count).Error; err != nil {
-				return err
-			}
-			if count != int64(len(p.SubjectIDs)) {
-				return invalid("用户范围包含未知或停用用户")
-			}
-		}
-		if rebinding[p.SourceClientID] || rebinding[p.TargetClientID] {
-			p.Enabled = false
-		}
-		if input.Enabled && p.Enabled && len(sender.DPoPJKTs) == 0 {
-			return invalid("启用委托策略前必须批准来源 DPoP 密钥")
-		}
-		prior, exists := policies[key]
-		if !exists || rebinding[p.SourceClientID] || rebinding[p.TargetClientID] || policyShrunk(prior, p) {
-			next.PolicyGenerations[key] = uuid.NewString()
-		}
-		next.Config.Policies[i] = p
 	}
-	// Preserve binding history, including removed references, so delete/readd cannot rebind.
+	// Preserve binding history so a recreated client never inherits old approval.
 	for _, id := range reapprove {
 		if !referenced[id] {
 			return invalid("重新批准必须完整提交关联配置")
 		}
-		for _, p := range old.Config.Policies {
-			if (p.SourceClientID == id || p.TargetClientID == id) && !seen[edge(p.SourceClientID, p.TargetClientID)] {
-				return invalid("重新批准必须完整提交关联策略")
-			}
-		}
 	}
-	// Retire removals before admitting new keys. A retired key can never be revived.
+	// Only removal retires a configured source here. Keys are otherwise
+	// maintained exclusively by authenticated JWKS synchronization.
 	var active []store.ServiceDelegationSenderKey
 	if err = db.Where("active = ?", true).Find(&active).Error; err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	desired := map[string]bool{}
-	for _, sender := range input.Senders {
-		c, ok := clientByID(clients, sender.ClientID)
-		instance := next.Instances[sender.ClientID]
-		for _, jkt := range sender.DPoPJKTs {
-			desired[jkt] = true
-			var k store.ServiceDelegationSenderKey
-			err = db.First(&k, "jkt = ?", jkt).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				if !ok || instance != c.InstanceID {
-					return invalid("失配来源不能批准新密钥")
-				}
-				k = store.ServiceDelegationSenderKey{JKT: jkt, OwnerInstance: instance, CredentialGeneration: c.CredentialGeneration, Active: true, CreatedAt: now}
-				if err = db.Create(&k).Error; err != nil {
-					return err
-				}
-			} else if err != nil {
-				return err
-			} else if !k.Active || k.OwnerInstance != instance || !ok || k.CredentialGeneration != c.CredentialGeneration {
-				return invalid("DPoP 指纹已退休或属于其他实例/凭据版本")
+	for _, k := range active {
+		keep := false
+		for id := range senders {
+			c, ok := clientByID(clients, id)
+			if ok && next.Instances[id] == c.InstanceID && k.OwnerInstance == c.InstanceID && k.CredentialGeneration == c.CredentialGeneration {
+				keep = true
+				break
 			}
 		}
-	}
-	for _, k := range active {
-		if !desired[k.JKT] {
+		if !keep {
 			if err = db.Model(&k).Updates(map[string]any{"active": false, "retired_at": now}).Error; err != nil {
 				return err
 			}
 		}
 	}
+
 	if input.Enabled && len(next.SigningKeys) == 0 {
 		key, e := rsa.GenerateKey(rand.Reader, 3072)
 		if e != nil {
@@ -333,8 +365,52 @@ func SaveSettings(db *gorm.DB, clients []config.OIDCClient, expected int64, inpu
 func RetireClientKeys(db *gorm.DB, instance string) error {
 	return db.Model(&store.ServiceDelegationSenderKey{}).Where("owner_instance = ? AND active = ?", instance, true).Updates(map[string]any{"active": false, "retired_at": time.Now().UTC()}).Error
 }
+
+// Changing a client's service type requires a fresh target configuration and
+// generation, so switching back cannot reactivate historical target grants.
+func RemoveClientResource(db *gorm.DB, id string) error {
+	row, cfg, err := ReadSettings(db, "UPDATE")
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(cfg.Config.Resources, func(r Resource) bool { return r.ClientID == id }) {
+		return nil
+	}
+	var payload struct {
+		Config map[string]json.RawMessage `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(row.Payload), &payload); err != nil {
+		return err
+	}
+	var resources []json.RawMessage
+	if err := json.Unmarshal(payload.Config["resources"], &resources); err != nil {
+		return err
+	}
+	retained := make([]json.RawMessage, 0, len(resources)-1)
+	for i, resource := range cfg.Config.Resources {
+		if resource.ClientID != id {
+			retained = append(retained, resources[i])
+		}
+	}
+	payload.Config["resources"], err = json.Marshal(retained)
+	if err != nil {
+		return err
+	}
+	if cfg.ResourceGenerations == nil {
+		cfg.ResourceGenerations = map[string]string{}
+	}
+	cfg.ResourceGenerations[id] = uuid.NewString()
+	return writeSettingsFields(db, row, map[string]any{"config": payload.Config, "resource_generations": cfg.ResourceGenerations})
+}
 func ActiveKey(db *gorm.DB, c config.OIDCClient, jkt string) (bool, error) {
+	_, cfg, err := ReadSettings(db, "")
+	if err != nil {
+		return false, err
+	}
+	if _, valid := cfg.senderKeyDeadline(c, time.Now().UTC()); !valid {
+		return false, nil
+	}
 	var n int64
-	err := db.Model(&store.ServiceDelegationSenderKey{}).Where("jkt = ? AND owner_instance = ? AND credential_generation = ? AND active = ?", jkt, c.InstanceID, c.CredentialGeneration, true).Count(&n).Error
+	err = db.Model(&store.ServiceDelegationSenderKey{}).Where("jkt = ? AND owner_instance = ? AND credential_generation = ? AND active = ?", jkt, c.InstanceID, c.CredentialGeneration, true).Count(&n).Error
 	return n == 1, err
 }

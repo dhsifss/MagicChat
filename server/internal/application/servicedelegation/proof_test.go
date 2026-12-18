@@ -120,20 +120,20 @@ func TestMagicDocScopeCatalogAndValidation(t *testing.T) {
 	}
 	seen := map[string]bool{}
 	for _, definition := range catalog {
-		if seen[definition.Scope] || definition.Description == "" || !validResourceScopes("magicdoc-api", []string{definition.Scope}) {
+		if seen[definition.Scope] || definition.Description == "" || !validResourceScopes("document", []string{definition.Scope}) {
 			t.Fatalf("invalid catalog entry: %+v", definition)
 		}
 		seen[definition.Scope] = true
 	}
 	for _, scopes := range [][]string{nil, {}, {"magicdoc.documents.*"}, {"magicdoc.documents.unknown"}, {"MagicDoc.documents.read"}, {"magicdoc.documents.Read"}, {"other.read"}, {"magicdoc.documents.read", "magicdoc.documents.read"}} {
-		if validResourceScopes("magicdoc-api", scopes) {
+		if validResourceScopes("document", scopes) {
 			t.Fatalf("invalid MagicDoc scopes accepted: %v", scopes)
 		}
 	}
-	if validResourceScopes("custom-docs-api", []string{"magicdoc.unknown"}) {
+	if validResourceScopes("general", []string{"magicdoc.unknown"}) {
 		t.Fatal("custom audience bypassed MagicDoc scope validation")
 	}
-	if !validResourceScopes("meeting-api", []string{"meetings.read"}) {
+	if !validResourceScopes("general", []string{"meetings.read"}) {
 		t.Fatal("other service scope namespace was restricted")
 	}
 }

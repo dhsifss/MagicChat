@@ -19,9 +19,8 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 	for _, definition := range servicedelegation.MagicMeetScopeCatalog() {
 		scopes = append(scopes, definition.Scope)
 	}
-	d.cfg.Resources[0].Audience = "magicmeet-api"
+	audience := servicedelegation.AudienceForClient(d.cfg.Resources[0].ClientID)
 	d.cfg.Resources[0].Scopes = scopes
-	d.cfg.Policies[0].Scopes = scopes
 	state, err := d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +52,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 	issue := func(access string, requested []string) (map[string]any, error) {
 		if postgres {
 			form := exchangeForm(access)
-			form.Set("audience", "magicmeet-api")
+			form.Set("audience", audience)
 			form.Set("scope", strings.Join(requested, " "))
 			rec := d.attempt(t, "/oidc/token", form)
 			if rec.Code != 200 {
@@ -65,7 +64,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 		err := d.m.WithProvider(ctx, func(s *Service, ctx context.Context) error {
 			client, _ := s.Storage.Registration("magicdoc")
 			var e error
-			response, e = s.delegation(ctx).Exchange(ctx, client, access, "magicmeet-api", requested, d.jkt)
+			response, e = s.delegation(ctx).Exchange(ctx, client, access, audience, requested, d.jkt)
 			return e
 		})
 		return response, err
@@ -99,7 +98,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 		}
 		claims := parsed.Claims.(jwt.MapClaims)
 		cnf, ok := claims["cnf"].(map[string]any)
-		if !ok || cnf["jkt"] != d.jkt || claims["aud"] != "magicmeet-api" || claims["sub"] != d.user.ID || claims["client_id"] != "magicdoc" || claims["scope"] != issued["scope"] {
+		if !ok || cnf["jkt"] != d.jkt || claims["aud"] != audience || claims["sub"] != d.user.ID || claims["client_id"] != "magicdoc" || claims["scope"] != issued["scope"] {
 			t.Fatal("meeting token lost authoritative identity/scope binding")
 		}
 		checks = append(checks, servicedelegation.Check{Subject: d.user.ID, SID: claims["sid"].(string), TokenID: claims["jti"].(string)})
@@ -117,7 +116,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 				t.Fatal("online check omitted meeting tokens")
 			}
 			for _, result := range results {
-				if !result.Active || !result.DelegationActive || result.Scope != expected[result.TokenID] || result.Audience != "magicmeet-api" || result.DPoPJKT != d.jkt || !result.ValidUntil.After(started) || result.ValidUntil.After(started.Add(5*time.Second)) {
+				if !result.Active || !result.DelegationActive || result.Scope != expected[result.TokenID] || result.Audience != audience || result.DPoPJKT != d.jkt || !result.ValidUntil.After(started) || result.ValidUntil.After(started.Add(5*time.Second)) {
 					t.Fatalf("meeting scope lease mismatch: %+v", result)
 				}
 			}
@@ -138,7 +137,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, scope := range []string{"magicmeet.meetings.unknown", "magicmeet.meetings.*", "MagicMeet.meetings.read", "magicmeet.meetings.Read", "magicmeet.meetings.join", "magicmeet.meetings.takeover", "magicdoc.documents.read", "meetings.read"} {
+	for _, scope := range []string{"magicmeet.meetings.unknown", "magicmeet.meetings.*", "MagicMeet.meetings.read", "magicmeet.meetings.Read", "magicmeet.meetings.join", "magicmeet.meetings.takeover", "magicdoc.documents.unknown", "meetings"} {
 		bad := d.cfg
 		bad.Resources = slices.Clone(d.cfg.Resources)
 		bad.Resources[0].Scopes = []string{scope}
@@ -159,7 +158,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 	}
 	// Permissions are exact: approving settings writes neither grants reads nor
 	// ending meetings, inviting users, controlling media, or crossing services.
-	d.cfg.Policies[0].Scopes = []string{"magicmeet.meetings.write"}
+	d.cfg.Resources[0].Scopes = []string{"magicmeet.meetings.write"}
 	state, err = d.m.SaveDelegation(ctx, state.Version, state.DelegationVersion, d.cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +167,7 @@ func TestDelegationMagicMeetScopeIssuance(t *testing.T) {
 	for _, denied := range []string{"magicmeet.meetings.read", "magicmeet.meetings.end", "magicmeet.invitations.create", "magicmeet.media.connect", "magicdoc.documents.read"} {
 		err = d.m.WithProvider(ctx, func(s *Service, ctx context.Context) error {
 			client, _ := s.Storage.Registration("magicdoc")
-			_, e := s.delegation(ctx).Exchange(ctx, client, access, "magicmeet-api", []string{denied}, d.jkt)
+			_, e := s.delegation(ctx).Exchange(ctx, client, access, audience, []string{denied}, d.jkt)
 			return e
 		})
 		var protocol *servicedelegation.ProtocolError

@@ -14,24 +14,31 @@ import (
 )
 
 func sortStrings(v []string) { slices.Sort(v) }
-func currentApproval(cfg Settings, clients []config.OIDCClient, o store.ServiceDelegationOrigin, t store.ServiceDelegationTarget, now time.Time) (Resource, Policy, bool) {
+
+// Grants in this model are distinct from legacy directional-policy bindings.
+func sourceActivation(cfg Settings, source string) string {
+	return "registered_clients:" + cfg.Activation + ":" + cfg.SenderGenerations[source]
+}
+func registeredSource(cfg Settings, id string) bool {
+	for _, sender := range cfg.Config.Senders {
+		if sender.ClientID == id {
+			return true
+		}
+	}
+	return false
+}
+func currentResource(cfg Settings, clients []config.OIDCClient, o store.ServiceDelegationOrigin, t store.ServiceDelegationTarget, now time.Time) (Resource, bool) {
 	source, sok := clientByID(clients, o.SourceClientID)
 	target, tok := clientByID(clients, t.TargetClientID)
-	if !cfg.Config.Enabled || !sok || !tok || o.ActivationGeneration != cfg.Activation || o.SourceInstance != source.InstanceID || o.SourceGeneration != source.Generation || o.CredentialGeneration != source.CredentialGeneration || cfg.Instances[source.ID] != source.InstanceID || t.TargetInstance != target.InstanceID || cfg.Instances[target.ID] != target.InstanceID || t.CredentialGeneration != target.CredentialGeneration || !o.ExpiresAt.After(now) || t.Revoked || t.ResourceGeneration != cfg.ResourceGenerations[target.ID] || t.PolicyGeneration != cfg.PolicyGenerations[edge(source.ID, target.ID)] {
-		return Resource{}, Policy{}, false
+	if !cfg.Config.Enabled || !sok || !tok || !registeredSource(cfg, source.ID) || source.ID == target.ID || o.ActivationGeneration != sourceActivation(cfg, source.ID) || o.SourceInstance != source.InstanceID || o.SourceGeneration != source.Generation || o.CredentialGeneration != source.CredentialGeneration || cfg.Instances[source.ID] != source.InstanceID || t.TargetInstance != target.InstanceID || cfg.Instances[target.ID] != target.InstanceID || t.CredentialGeneration != target.CredentialGeneration || !o.ExpiresAt.After(now) || t.Revoked || t.ResourceGeneration != cfg.ResourceGenerations[target.ID] {
+		return Resource{}, false
 	}
-	var resource Resource
-	for _, r := range cfg.Config.Resources {
-		if r.ClientID == target.ID && r.Enabled && r.Audience == t.Audience {
-			resource = r
+	for _, resource := range cfg.Config.Resources {
+		if resource.ClientID == target.ID && resource.Enabled && resource.Audience == t.Audience && validResourceScopes(target.EffectiveServiceType(), resource.Scopes) {
+			return resource, true
 		}
 	}
-	for _, p := range cfg.Config.Policies {
-		if p.SourceClientID == source.ID && p.TargetClientID == target.ID && p.Enabled && approved(p, o.Subject) && resource.ClientID != "" {
-			return resource, p, true
-		}
-	}
-	return Resource{}, Policy{}, false
+	return Resource{}, false
 }
 func (s *Service) Exchange(ctx context.Context, client config.OIDCClient, subject, audience string, scopes []string, jkt string) (map[string]any, error) {
 	g, err := s.Identity.AuthenticateSource(ctx, subject, client.ID)
@@ -62,11 +69,12 @@ func (s *Service) Exchange(ctx context.Context, client config.OIDCClient, subjec
 		return nil, err
 	}
 	now := time.Now().UTC()
-	r, p, ok := currentApproval(cfg, s.Identity.Clients(), o, t, now)
+	r, ok := currentResource(cfg, s.Identity.Clients(), o, t, now)
 	if !ok {
 		return nil, reject("unauthorized_client")
 	}
-	if !validResourceScopes(audience, scopes) || !subset(scopes, strings.Fields(t.Scopes)) || !subset(scopes, p.Scopes) || !subset(scopes, r.Scopes) {
+	target, _ := clientByID(s.Identity.Clients(), r.ClientID)
+	if !validResourceScopes(target.EffectiveServiceType(), scopes) || !subset(scopes, strings.Fields(t.Scopes)) || !subset(scopes, r.Scopes) {
 		return nil, reject("invalid_scope")
 	}
 	active, err := s.Identity.CheckSourceGrant(ctx, []Grant{originGrant(o)})
@@ -195,10 +203,13 @@ func (s *Service) Check(ctx context.Context, target config.OIDCClient, checks []
 		t, tok := byTarget[token.TargetID]
 		o, ook := byOrigin[t.OriginID]
 		k, kok := keyMap[token.JKT]
-		r, p, approved := currentApproval(cfg, s.Identity.Clients(), o, t, now)
+		r, approved := currentResource(cfg, s.Identity.Clients(), o, t, now)
 		grantUntil, alive := active[grantKey(originGrant(o))]
-		if ok && tok && ook && kok && !token.Revoked && c.Subject == o.Subject && c.SID == t.SID && t.TargetClientID == target.ID && target.CredentialGeneration == t.CredentialGeneration && approved && alive && k.OwnerInstance == o.SourceInstance && k.CredentialGeneration == o.CredentialGeneration && validResourceScopes(t.Audience, strings.Fields(token.Scopes)) && subset(strings.Fields(token.Scopes), strings.Fields(t.Scopes)) && subset(strings.Fields(token.Scopes), p.Scopes) && subset(strings.Fields(token.Scopes), r.Scopes) {
+		source, sourceOK := clientByID(s.Identity.Clients(), o.SourceClientID)
+		keyUntil, keyFresh := cfg.senderKeyDeadline(source, now)
+		if ok && tok && ook && kok && sourceOK && keyFresh && !token.Revoked && c.Subject == o.Subject && c.SID == t.SID && t.TargetClientID == target.ID && target.CredentialGeneration == t.CredentialGeneration && approved && alive && k.OwnerInstance == o.SourceInstance && k.CredentialGeneration == o.CredentialGeneration && validResourceScopes(target.EffectiveServiceType(), strings.Fields(token.Scopes)) && subset(strings.Fields(token.Scopes), strings.Fields(t.Scopes)) && subset(strings.Fields(token.Scopes), r.Scopes) {
 			until := earliest(started.Add(5*time.Second), token.ExpiresAt, o.ExpiresAt, grantUntil)
+			until = earliest(until, keyUntil)
 			if until.After(now) {
 				item.Active = true
 				item.DelegationActive = true
@@ -209,7 +220,7 @@ func (s *Service) Check(ctx context.Context, target config.OIDCClient, checks []
 				expiry := token.ExpiresAt.UTC()
 				item.TokenExpiresAt = &expiry
 				item.ValidUntil = until.UTC()
-				item.MembershipContext = slices.Contains(strings.Fields(t.IdentityContext), "groups.membership") && slices.Contains(p.IdentityContext, "groups.membership")
+				item.MembershipContext = slices.Contains(strings.Fields(t.IdentityContext), "groups.membership") && slices.Contains(target.ServiceScopes, "directory.memberships.check")
 			}
 		}
 		result = append(result, item)

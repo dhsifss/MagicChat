@@ -11,6 +11,7 @@ import (
 
 	"app/internal/application/adminauth"
 	"app/internal/application/oidcprovider"
+	"app/internal/application/servicedelegation"
 	"app/internal/config"
 	"app/internal/store"
 	"github.com/glebarez/sqlite"
@@ -193,6 +194,7 @@ func TestOIDCDelegationStrictModesAndIndependentVersion(t *testing.T) {
 		`{"enabled":false}`, `{"expected_version":1,"enabled":false,"enabled":true}`, `{"expected_version":1,"enabled":false,"Enabled":true}`, `{"expected_version":1,"expected_delegation_version":1,"enabled":false,"delegation":{}}`,
 		`{"expected_version":1,"delegation":{}}`, `{"expected_version":1,"expected_delegation_version":1,"delegation":null}`, `{"expected_version":1,"enabled":false,"reapprove_clients":[]}`,
 		`{"expected_version":1,"expected_delegation_version":1,"delegation":{"enabled":false,"unexpected":true}}`,
+		`{"expected_version":1,"expected_delegation_version":1,"delegation":{"enabled":false,"policies":[]}}`,
 	} {
 		if rec := call(body); rec.Code != 400 {
 			t.Fatalf("accepted %s: %d %s", body, rec.Code, rec.Body.String())
@@ -202,7 +204,7 @@ func TestOIDCDelegationStrictModesAndIndependentVersion(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	body := fmt.Sprintf(`{"expected_version":%d,"expected_delegation_version":%d,"delegation":{"enabled":false,"senders":[],"resources":[],"policies":[]}}`, before.Version, before.DelegationVersion)
+	body := fmt.Sprintf(`{"expected_version":%d,"expected_delegation_version":%d,"delegation":{"enabled":false,"senders":[],"resources":[]}}`, before.Version, before.DelegationVersion)
 	if rec := call(body); rec.Code != 200 {
 		t.Fatalf("save %d %s", rec.Code, rec.Body.String())
 	}
@@ -212,5 +214,97 @@ func TestOIDCDelegationStrictModesAndIndependentVersion(t *testing.T) {
 	}
 	if rec := call(body); rec.Code != 409 {
 		t.Fatalf("stale save %d", rec.Code)
+	}
+}
+
+func TestOIDCDelegationMigrationNeedsExplicitConsent(t *testing.T) {
+	const origin = "https://chat.example"
+	router, manager, db, cookie := oidcAdminRouter(t, origin)
+	ctx := context.Background()
+	initial, err := manager.Get(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := config.OIDCClient{ID: "source", RedirectURIs: []string{"https://source.example/callback"}, Scopes: []string{"openid"}}
+	state, err := manager.SaveClient(ctx, initial.Version, client, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := servicedelegation.Config{Enabled: true, Senders: []servicedelegation.Sender{{ClientID: "source"}}}
+	state, err = manager.SaveDelegation(ctx, state.Version, state.DelegationVersion, input, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, _, err := servicedelegation.ReadSettings(db, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy map[string]any
+	if err := json.Unmarshal([]byte(row.Payload), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	delete(legacy, "access_model")
+	legacy["config"].(map[string]any)["policies"] = []any{}
+	data, _ := json.Marshal(legacy)
+	if err := db.Model(&row).Update("payload", string(data)).Error; err != nil {
+		t.Fatal(err)
+	}
+	call := func(confirm bool) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"expected_version": state.Version, "expected_delegation_version": state.DelegationVersion, "delegation": input, "confirm_access_model": confirm})
+		req := httptest.NewRequest("PUT", origin+"/api/admin/oidc", strings.NewReader(string(body)))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(false); rec.Code != 400 {
+		t.Fatalf("implicit migration approval: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(true); rec.Code != 200 {
+		t.Fatalf("explicit migration confirmation failed: %d %s", rec.Code, rec.Body.String())
+	}
+	after, err := manager.Get(ctx)
+	if err != nil || !after.Delegation.Enabled || after.Delegation.ApprovalRequired {
+		t.Fatal("HTTP confirmation did not persist access model")
+	}
+}
+
+func TestOIDCDelegationRotationRequiresCurrentDelegationVersion(t *testing.T) {
+	const origin = "https://chat.example"
+	router, manager, _, cookie := oidcAdminRouter(t, origin)
+	state, err := manager.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = manager.SetEnabled(context.Background(), state.Version, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(body map[string]any) *httptest.ResponseRecorder {
+		data, _ := json.Marshal(body)
+		req := httptest.NewRequest("POST", origin+"/api/admin/oidc/signing-keys/rotate", strings.NewReader(string(data)))
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	body := map[string]any{"expected_version": state.Version, "purpose": "delegation"}
+	if rec := call(body); rec.Code != 400 {
+		t.Fatalf("unversioned rotation accepted: %d", rec.Code)
+	}
+	body["expected_delegation_version"] = state.DelegationVersion
+	if rec := call(body); rec.Code != 200 {
+		t.Fatalf("current rotation rejected: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(body); rec.Code != 409 {
+		t.Fatalf("stale rotation accepted: %d %s", rec.Code, rec.Body.String())
+	}
+	after, err := manager.Get(context.Background())
+	if err != nil || after.DelegationVersion != state.DelegationVersion+1 {
+		t.Fatal("stale HTTP rotation modified delegation authority")
 	}
 }

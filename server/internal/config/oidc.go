@@ -22,6 +22,7 @@ type OIDCClient struct {
 	InstanceID             string   `json:"client_instance_id"`
 	CredentialGeneration   string   `json:"credential_generation"`
 	Name                   string   `json:"name"`
+	ServiceType            string   `json:"service_type"`
 	Disabled               bool     `json:"disabled"`
 	Generation             int64    `json:"generation"`
 	ID                     string   `json:"client_id"`
@@ -32,6 +33,27 @@ type OIDCClient struct {
 	ServiceScopes          []string `json:"service_scopes"`
 	ClientSecretHash       string   `json:"client_secret_hash,omitempty"`
 	SecretConfigured       bool     `json:"secret_configured,omitempty"`
+}
+
+const (
+	OIDCServiceGeneral  = "general"
+	OIDCServiceDocument = "document"
+	OIDCServiceMeeting  = "meeting"
+)
+
+// Registrations without a type remain general; names and IDs never imply a type.
+func (c OIDCClient) EffectiveServiceType() string {
+	if c.ServiceType == "" {
+		return OIDCServiceGeneral
+	}
+	return c.ServiceType
+}
+func (c OIDCClient) ValidServiceType() bool {
+	switch c.EffectiveServiceType() {
+	case OIDCServiceGeneral, OIDCServiceDocument, OIDCServiceMeeting:
+		return true
+	}
+	return false
 }
 
 func (c *OIDCConfig) Validate() error {
@@ -66,6 +88,9 @@ func (c *OIDCConfig) Validate() error {
 	}
 	ids := map[string]bool{}
 	for _, cl := range c.Clients {
+		if !cl.ValidServiceType() {
+			return fmt.Errorf("不支持的客户端服务类型：%q", cl.ServiceType)
+		}
 		if cl.ID == "" || ids[cl.ID] || len(cl.RedirectURIs) == 0 {
 			return fmt.Errorf("客户端 ID 和回调地址不能为空，且客户端 ID 不可重复")
 		}

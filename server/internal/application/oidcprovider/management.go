@@ -172,6 +172,9 @@ func (m *Manager) decode(row store.OIDCSettings) (config.OIDCConfig, error) {
 		return cfg, fmt.Errorf("OIDC issuer 与当前公开地址不一致")
 	}
 	cfg.Issuer = m.issuer
+	for i := range cfg.Clients {
+		cfg.Clients[i].ServiceType = cfg.Clients[i].EffectiveServiceType()
+	}
 	return cfg, nil
 }
 func (m *Manager) state(row store.OIDCSettings) (ManagementState, error) {
@@ -308,6 +311,9 @@ func normalizeClient(c config.OIDCClient) config.OIDCClient {
 }
 func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OIDCClient, create bool) (ManagementState, error) {
 	input = normalizeClient(input)
+	if !input.ValidServiceType() {
+		return ManagementState{}, invalid("客户端服务类型无效")
+	}
 	if len(input.ID) > 120 || len(input.Name) > 120 || strings.ContainsAny(input.ID, "/\\?# \t\r\n") || len(input.RedirectURIs) > 20 || len(input.PostLogoutRedirectURIs) > 20 {
 		return ManagementState{}, invalid("客户端标识或回调地址数量无效")
 	}
@@ -329,6 +335,21 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		if !create && index < 0 {
 			return ErrClientNotFound
 		}
+		var previous config.OIDCClient
+		if index >= 0 {
+			previous = cfg.Clients[index]
+		}
+		if input.ServiceType == "" {
+			input.ServiceType = config.OIDCServiceGeneral
+			if index >= 0 {
+				input.ServiceType = cfg.Clients[index].EffectiveServiceType()
+			}
+		}
+		if index >= 0 && cfg.Clients[index].EffectiveServiceType() != input.ServiceType {
+			if err := servicedelegation.RemoveClientResource(tx, input.ID); err != nil {
+				return err
+			}
+		}
 		if index < 0 {
 			// The original settings lock is exclusive here. Delegation saves take it
 			// shared before their own lock, making the namespace check atomic in both directions.
@@ -338,7 +359,7 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 			}
 			for _, resource := range delegation.Config.Resources {
 				if resource.Audience == input.ID {
-					return invalid("客户端 ID 不能与已登记的委托 audience 相同")
+					return invalid("客户端 ID 与已有目标 API 标识冲突")
 				}
 			}
 		}
@@ -373,6 +394,16 @@ func (m *Manager) SaveClient(ctx context.Context, version int64, input config.OI
 		}
 		if err := cfg.Validate(); err != nil {
 			return invalid(err.Error())
+		}
+		_, delegation, err := servicedelegation.ReadSettings(tx, "SHARE")
+		if err != nil {
+			return err
+		}
+		if err := servicedelegation.ValidateSenderJWKSChange(cfg.Clients, delegation, previous, input); err != nil {
+			return invalid(err.Error())
+		}
+		if err := servicedelegation.InvalidateSenderJWKSOnCallbackChange(tx, previous, input); err != nil {
+			return err
 		}
 		return revokeClient(tx, input.ID)
 	})
@@ -520,6 +551,9 @@ func (m *Manager) withProvider(ctx context.Context, allowDisabled bool, operatio
 	})
 }
 func (m *Manager) RunWorker(ctx context.Context) {
+	jwksDone := make(chan struct{})
+	go func() { defer close(jwksDone); m.runDelegationJWKS(ctx) }()
+	defer func() { <-jwksDone }()
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {

@@ -52,7 +52,8 @@ func delegationSetup(t *testing.T) *delegationFixture {
 	pub := jose.JSONWebKey{Key: &key.PublicKey}
 	hash, _ := pub.Thumbprint(crypto.SHA256)
 	jkt := base64.RawURLEncoding.EncodeToString(hash)
-	cfg := servicedelegation.Config{Enabled: true, Senders: []servicedelegation.Sender{{ClientID: "magicdoc", DPoPJKTs: []string{jkt}}}, Resources: []servicedelegation.Resource{{ClientID: "target", Audience: "target-api", Enabled: true, Scopes: []string{"target.read", "target.write"}}}, Policies: []servicedelegation.Policy{{SourceClientID: "magicdoc", TargetClientID: "target", Enabled: true, ApprovalSource: "admin_policy", SubjectPolicy: "allowlist", SubjectIDs: []string{f.user.ID}, Scopes: []string{"target.read"}, IdentityContext: []string{"groups.membership"}}}}
+	cfg := servicedelegation.Config{Enabled: true, Senders: []servicedelegation.Sender{{ClientID: "magicdoc"}}, Resources: []servicedelegation.Resource{{ClientID: "target", Enabled: true, Scopes: []string{"target.read"}}}}
+
 	state, err = m.SaveDelegation(context.Background(), state.Version, state.DelegationVersion, cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,26 @@ func delegationSetup(t *testing.T) *delegationFixture {
 	if err = m.WithProvider(context.Background(), func(s *Service, _ context.Context) error { f.s = s; return nil }); err != nil {
 		t.Fatal(err)
 	}
+	seedSenderJWKS(t, m, "magicdoc", jkt)
 	return &delegationFixture{fixture: f, m: m, state: state, key: key, jkt: jkt, targetSecret: targetSecret, cfg: cfg}
+}
+func seedSenderJWKS(t *testing.T, m *Manager, clientID, jkt string) {
+	t.Helper()
+	m.syncDelegationJWKS(context.Background(), func(_ context.Context, raw string) ([]string, error) {
+		state, err := m.Get(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range state.Clients {
+			if c.ID == clientID {
+				want, _ := servicedelegation.SenderJWKSURL(c)
+				if raw == want {
+					return []string{jkt}, nil
+				}
+			}
+		}
+		return nil, fmt.Errorf("no JWKS fixture for %s", raw)
+	})
 }
 func (d *delegationFixture) proof(t *testing.T, path, nonce string) string {
 	t.Helper()
@@ -164,8 +184,8 @@ func TestDelegationManagementSnapshotIsolation(t *testing.T) {
 	if d.state.Version != originalVersion {
 		t.Fatal("delegation modified OIDC version")
 	}
-	oldGeneration := targets[0].PolicyGeneration
-	d.cfg.Policies[0].Scopes = append(d.cfg.Policies[0].Scopes, "target.write")
+	oldGeneration := targets[0].ResourceGeneration
+	d.cfg.Resources[0].Scopes = append(d.cfg.Resources[0].Scopes, "target.write")
 	var e error
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
@@ -175,17 +195,17 @@ func TestDelegationManagementSnapshotIsolation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if saved.PolicyGenerations["magicdoc\x00target"] != oldGeneration {
+	if saved.ResourceGenerations["target"] != oldGeneration {
 		t.Fatal("expansion revoked existing snapshot")
 	}
 	// Shrinking is irreversible for historical targets even if configuration returns.
-	d.cfg.Policies[0].Scopes = []string{"target.write"}
+	d.cfg.Resources[0].Scopes = []string{"target.write"}
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
 	_, saved, _ = servicedelegation.ReadSettings(d.db, "")
-	if saved.PolicyGenerations["magicdoc\x00target"] == oldGeneration {
+	if saved.ResourceGenerations["target"] == oldGeneration {
 		t.Fatal("shrink did not advance generation")
 	}
 	// Ordinary client metadata edits preserve credential identity; reset retires keys.
@@ -331,7 +351,7 @@ func TestDelegationInstanceReapprovalAndKeyOwnership(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if d.state.Delegation.Resources[0].Enabled || d.state.Delegation.Policies[0].Enabled {
+	if d.state.Delegation.Resources[0].Enabled {
 		t.Fatal("reapproval enabled affected config")
 	}
 	if _, e = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, []string{"target"}); e == nil {
@@ -347,8 +367,13 @@ func TestDelegationInstanceReapprovalAndKeyOwnership(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, []string{source.ID}); e == nil {
-		t.Fatal("retired DPoP key moved to new instance")
+	if _, e = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, []string{source.ID}); e != nil {
+		t.Fatal(e)
+	}
+	seedSenderJWKS(t, d.m, source.ID, d.jkt)
+	current, e := d.m.Get(ctx)
+	if e != nil || current.Delegation.JWKSStatus[source.ID].ActiveKeys != 0 {
+		t.Fatal("republished retired DPoP key moved to new instance")
 	}
 }
 func TestDelegationPostgresSavepointRecovery(t *testing.T) {
@@ -431,7 +456,7 @@ func TestDelegationPostgresSourceRevocationAndHistoricalCleanup(t *testing.T) {
 	raw := issued["access_token"].(string)
 	d.post(t, "/oidc/revoke", url.Values{"token": {source["refresh_token"].(string)}, "token_type_hint": {"refresh_token"}})
 	d.check(t, raw, false)
-	// Policy/global switches no longer authorize calls, but don't prevent cleanup.
+	// A global shutdown blocks new calls but does not prevent historical cleanup.
 	d.cfg.Enabled = false
 	var e error
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
@@ -528,7 +553,7 @@ func TestDelegationSigningPurposeIsolationAndRotation(t *testing.T) {
 	if len(delegated.Keys) != 1 || delegated.Keys[0].KeyID == original.Keys[0].KeyID {
 		t.Fatal("signing purpose not isolated")
 	}
-	state, e := d.m.RotateDelegationSigningKey(ctx, d.state.Version)
+	state, e := d.m.RotateDelegationSigningKey(ctx, d.state.Version, d.state.DelegationVersion)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -536,8 +561,11 @@ func TestDelegationSigningPurposeIsolationAndRotation(t *testing.T) {
 		t.Fatal("delegation rotation changed original version")
 	}
 	rotated := keySets("?purpose=delegation")
-	if len(rotated.Keys) != 2 || rotated.Keys[1].KeyID != delegated.Keys[0].KeyID {
-		t.Fatal("historical delegation key lost")
+	if len(rotated.Keys) != 1 || rotated.Keys[0].KeyID == delegated.Keys[0].KeyID {
+		t.Fatal("rotation retained an old delegation key")
+	}
+	if state.Delegation.ActivationGeneration == d.state.Delegation.ActivationGeneration {
+		t.Fatal("rotation did not invalidate historical delegation grants")
 	}
 	if keySets("").Keys[0].KeyID != original.Keys[0].KeyID {
 		t.Fatal("delegation rotation rotated OIDC key")
@@ -558,7 +586,7 @@ func TestDelegationSigningPurposeIsolationAndRotation(t *testing.T) {
 		t.Fatal("ID hint verifier accepted at+jwt")
 	}
 	before := state.Delegation.ActivationGeneration
-	state, e = d.m.EmergencyDelegationSigningKey(ctx, state.Version, rotated.Keys[0].KeyID)
+	state, e = d.m.EmergencyDelegationSigningKey(ctx, state.Version, state.DelegationVersion, rotated.Keys[0].KeyID)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -644,8 +672,7 @@ func TestDelegationPostgresIntegrationChecks(t *testing.T) {
 
 func TestDelegationEmptyBindingCannotGainLaterApproval(t *testing.T) {
 	d := delegationSetup(t)
-	policies := d.cfg.Policies
-	d.cfg.Policies = nil
+	d.cfg.Resources[0].Enabled = false
 	var e error
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
@@ -661,7 +688,7 @@ func TestDelegationEmptyBindingCannotGainLaterApproval(t *testing.T) {
 	if count != 0 {
 		t.Fatal("empty binding has target")
 	}
-	d.cfg.Policies = policies
+	d.cfg.Resources[0].Enabled = true
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
 		t.Fatal(e)
@@ -692,14 +719,14 @@ func TestDelegationPostgresBidirectionalExchangeAndManagement(t *testing.T) {
 	jwk := jose.JSONWebKey{Key: &secondKey.PublicKey}
 	hash, _ := jwk.Thumbprint(crypto.SHA256)
 	secondJKT := base64.RawURLEncoding.EncodeToString(hash)
-	d.cfg.Senders = append(d.cfg.Senders, servicedelegation.Sender{ClientID: "target", DPoPJKTs: []string{secondJKT}})
-	d.cfg.Resources = append(d.cfg.Resources, servicedelegation.Resource{ClientID: "magicdoc", Audience: "docs-api", Enabled: true, Scopes: []string{"docs.read"}})
-	d.cfg.Policies = append(d.cfg.Policies, servicedelegation.Policy{SourceClientID: "target", TargetClientID: "magicdoc", Enabled: true, ApprovalSource: "admin_policy", SubjectPolicy: "allowlist", SubjectIDs: []string{d.user.ID}, Scopes: []string{"docs.read"}})
+	d.cfg.Senders = append(d.cfg.Senders, servicedelegation.Sender{ClientID: "target"})
+	d.cfg.Resources = append(d.cfg.Resources, servicedelegation.Resource{ClientID: "magicdoc", Enabled: true, Scopes: []string{"magicdoc.documents.read"}})
 	var e error
 	d.state, e = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
+	seedSenderJWKS(t, d.m, "target", secondJKT)
 	a := d.exchange(t, d.code(t))
 	q := authorizeQuery()
 	q.Set("client_id", "target")
@@ -745,7 +772,7 @@ func TestDelegationPostgresBidirectionalExchangeAndManagement(t *testing.T) {
 		}
 	}()
 	go func() {
-		rec := call("target", d.targetSecret, secondKey, b["access_token"].(string), "docs-api", "docs.read")
+		rec := call("target", d.targetSecret, secondKey, b["access_token"].(string), "magicdoc-api", "magicdoc.documents.read")
 		if rec.Code != 200 {
 			done <- fmt.Errorf("B to A: %d %s", rec.Code, rec.Body.String())
 		} else {
@@ -802,12 +829,12 @@ func TestDelegationPostgresNewCredentialsCanRevokeExpiredHistory(t *testing.T) {
 	pub := jose.JSONWebKey{Key: &d.key.PublicKey}
 	hash, _ := pub.Thumbprint(crypto.SHA256)
 	d.jkt = base64.RawURLEncoding.EncodeToString(hash)
-	d.cfg.Senders[0].DPoPJKTs = []string{d.jkt}
 	d.cfg.Enabled = false
 	d.state, e = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
+	seedSenderJWKS(t, d.m, "magicdoc", d.jkt)
 	rec := d.attempt(t, "/oidc/revoke", url.Values{"token": {raw}, "delegation_audience": {"target-api"}})
 	if rec.Code != 200 {
 		t.Fatalf("new credential historical revocation %d %s", rec.Code, rec.Body.String())
@@ -831,7 +858,7 @@ func TestDelegationManagementReadPreservesApprovedKeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(state.Delegation.Senders) != 1 || len(state.Delegation.Senders[0].DPoPJKTs) != 1 || state.Delegation.Senders[0].DPoPJKTs[0] != d.jkt {
+		if len(state.Delegation.Senders) != 1 || state.Delegation.JWKSStatus["magicdoc"].ActiveKeys != 1 {
 			t.Fatalf("management read lost approved key: %+v", state.Delegation.Senders)
 		}
 		for _, client := range state.Clients {
@@ -839,7 +866,7 @@ func TestDelegationManagementReadPreservesApprovedKeys(t *testing.T) {
 				t.Fatal("management response must hide hashes and retain credential availability")
 			}
 		}
-		state.Delegation.Policies[0].Enabled = enabled
+		state.Delegation.Resources[0].Enabled = enabled
 		if _, err = reader.SaveDelegation(ctx, state.Version, state.DelegationVersion, state.Delegation.Config, nil); err != nil {
 			t.Fatalf("save configuration returned by GET: %v", err)
 		}
@@ -853,41 +880,16 @@ func TestDelegationManagementReadPreservesApprovedKeys(t *testing.T) {
 	}
 }
 
-func TestDelegationManagementNormalizesOptionalPolicyLists(t *testing.T) {
+func TestDelegationManagementOmitsDirectionalPolicies(t *testing.T) {
 	d := delegationSetup(t)
-	// These nil slices model omitted or JSON-null optional fields accepted by PUT.
-	d.cfg.Policies[0].SubjectIDs = nil
-	d.cfg.Policies[0].IdentityContext = nil
-	state, err := d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
-	if err != nil {
-		t.Fatal(err)
+	data, err := json.Marshal(d.state.Delegation.Config)
+	if err != nil || strings.Contains(string(data), "policies") {
+		t.Fatal("management still exposes directional policy configuration")
 	}
-	assertLists := func(state ManagementState) {
-		t.Helper()
-		policy := state.Delegation.Policies[0]
-		if policy.SubjectIDs == nil || policy.IdentityContext == nil {
-			t.Fatalf("optional policy lists must be arrays: %+v", policy)
-		}
-		raw, err := json.Marshal(policy)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var fields map[string]json.RawMessage
-		if err = json.Unmarshal(raw, &fields); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range []string{"subject_ids", "identity_context"} {
-			if string(fields[name]) != "[]" {
-				t.Fatalf("%s = %s, want []", name, fields[name])
-			}
-		}
+	var input servicedelegation.Config
+	if servicedelegation.StrictJSON([]byte(`{"enabled":true,"policies":[]}`), &input) == nil {
+		t.Fatal("removed policy field still accepted")
 	}
-	assertLists(state)
-	state, err = d.m.Get(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertLists(state)
 }
 
 func TestDelegationAudienceRejectsCollidingClientRegistration(t *testing.T) {
@@ -939,9 +941,8 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 	for _, definition := range servicedelegation.MagicDocScopeCatalog() {
 		all = append(all, definition.Scope)
 	}
-	d.cfg.Resources[0].Audience = "magicdoc-api"
+	audience := servicedelegation.AudienceForClient(d.cfg.Resources[0].ClientID)
 	d.cfg.Resources[0].Scopes = all
-	d.cfg.Policies[0].Scopes = all
 	var err error
 	d.state, err = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if err != nil {
@@ -986,14 +987,14 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 		var issued map[string]any
 		if postgres {
 			form := exchangeForm(access)
-			form.Set("audience", "magicdoc-api")
+			form.Set("audience", audience)
 			form.Set("scope", strings.Join(requested, " "))
 			issued = tokens(t, d.attempt(t, "/oidc/token", form))
 		} else {
 			err = d.m.WithProvider(ctx, func(s *Service, ctx context.Context) error {
 				client, _ := s.Storage.Registration("magicdoc")
 				var e error
-				issued, e = s.delegation(ctx).Exchange(ctx, client, access, "magicdoc-api", requested, d.jkt)
+				issued, e = s.delegation(ctx).Exchange(ctx, client, access, audience, requested, d.jkt)
 				return e
 			})
 			if err != nil {
@@ -1010,7 +1011,7 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 			t.Fatal(err)
 		}
 		claims := parsed.Claims.(jwt.MapClaims)
-		if claims["scope"] != issued["scope"] || claims["aud"] != "magicdoc-api" || claims["sub"] != d.user.ID || issued["token_type"] != "DPoP" {
+		if claims["scope"] != issued["scope"] || claims["aud"] != audience || claims["sub"] != d.user.ID || issued["token_type"] != "DPoP" {
 			t.Fatal("MagicDoc claims lost scope or identity binding")
 		}
 		checks = append(checks, servicedelegation.Check{Subject: d.user.ID, SID: claims["sid"].(string), TokenID: claims["jti"].(string)})
@@ -1025,7 +1026,7 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 				return err
 			}
 			for _, result := range results {
-				if !result.Active || !result.DelegationActive || result.Audience != "magicdoc-api" || result.Scope != expectedScopes[result.TokenID] || result.DPoPJKT != d.jkt || result.ValidUntil.After(started.Add(5*time.Second)) {
+				if !result.Active || !result.DelegationActive || result.Audience != audience || result.Scope != expectedScopes[result.TokenID] || result.DPoPJKT != d.jkt || result.ValidUntil.After(started.Add(5*time.Second)) {
 					t.Fatalf("MagicDoc online check lost authoritative binding: %+v", result)
 				}
 			}
@@ -1036,7 +1037,7 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 		}
 	}
 	// Unknown, case-mismatched, and unapproved names cannot enter a resource catalog.
-	for _, scope := range []string{"magicdoc.documents.unknown", "magicdoc.documents.*", "MagicDoc.documents.read", "magicdoc.documents.Read", "target.read"} {
+	for _, scope := range []string{"magicdoc.documents.unknown", "magicdoc.documents.*", "MagicDoc.documents.read", "magicdoc.documents.Read", "invalid-scope"} {
 		bad := d.cfg
 		bad.Resources = append([]servicedelegation.Resource{}, d.cfg.Resources...)
 		bad.Resources[0].Scopes = []string{scope}
@@ -1056,8 +1057,8 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 			t.Fatal("MagicDoc business scope accepted by ordinary OIDC client registration")
 		}
 	}
-	// Approval shrink must reject scopes missing from the current policy as well.
-	d.cfg.Policies[0].Scopes = []string{"magicdoc.documents.create"}
+	// Approval shrink must reject scopes missing from the current target resource.
+	d.cfg.Resources[0].Scopes = []string{"magicdoc.documents.create"}
 	d.state, err = d.m.SaveDelegation(ctx, d.state.Version, d.state.DelegationVersion, d.cfg, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1065,7 +1066,7 @@ func TestDelegationMagicDocScopeIssuance(t *testing.T) {
 	access = d.exchange(t, d.code(t))["access_token"].(string)
 	err = d.m.WithProvider(ctx, func(s *Service, ctx context.Context) error {
 		client, _ := s.Storage.Registration("magicdoc")
-		_, e := s.delegation(ctx).Exchange(ctx, client, access, "magicdoc-api", []string{"magicdoc.content.write"}, d.jkt)
+		_, e := s.delegation(ctx).Exchange(ctx, client, access, audience, []string{"magicdoc.content.write"}, d.jkt)
 		return e
 	})
 	var protocol *servicedelegation.ProtocolError
@@ -1083,7 +1084,14 @@ func TestDelegationPostgresAudienceNamespaceConcurrentCreation(t *testing.T) {
 	pool.SetMaxOpenConns(4)
 	cfg := d.cfg
 	cfg.Resources = append([]servicedelegation.Resource{}, cfg.Resources...)
-	cfg.Resources[0].Audience = "racing-api"
+	// Withdraw the resource, then race re-adding it against a client using
+	// its automatically derived API audience as its own OIDC ID.
+	d.cfg.Resources = nil
+	var err error
+	d.state, err = d.m.SaveDelegation(context.Background(), d.state.Version, d.state.DelegationVersion, d.cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	start := make(chan struct{})
 	results := make(chan error, 2)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1095,7 +1103,7 @@ func TestDelegationPostgresAudienceNamespaceConcurrentCreation(t *testing.T) {
 	}()
 	go func() {
 		<-start
-		_, err := NewManager(d.db, d.s.Config.Issuer).SaveClient(ctx, d.state.Version, config.OIDCClient{ID: "racing-api", Scopes: []string{"openid"}, RedirectURIs: []string{"https://other.example/callback"}}, true)
+		_, err := NewManager(d.db, d.s.Config.Issuer).SaveClient(ctx, d.state.Version, config.OIDCClient{ID: "target-api", Scopes: []string{"openid"}, RedirectURIs: []string{"https://other.example/callback"}}, true)
 		results <- err
 	}()
 	close(start)

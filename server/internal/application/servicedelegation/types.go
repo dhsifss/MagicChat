@@ -16,32 +16,26 @@ import (
 
 const ExchangeGrant = "urn:ietf:params:oauth:grant-type:token-exchange"
 const AccessTokenType = "urn:ietf:params:oauth:token-type:access_token"
+const AudienceSuffix = "-api"
+const RegisteredClientsAccessModel = "registered_clients"
+
+// Each registered client exposes one delegated API. The suffix separates its
+// API tokens from ordinary OIDC tokens addressed to the client's own ID.
+func AudienceForClient(clientID string) string { return clientID + AudienceSuffix }
 
 type Config struct {
 	Enabled   bool       `json:"enabled"`
 	Senders   []Sender   `json:"senders"`
 	Resources []Resource `json:"resources"`
-	Policies  []Policy   `json:"policies"`
 }
 type Sender struct {
-	ClientID string   `json:"client_id"`
-	DPoPJKTs []string `json:"dpop_jkts"`
+	ClientID string `json:"client_id"`
 }
 type Resource struct {
 	ClientID string   `json:"client_id"`
-	Audience string   `json:"audience"`
+	Audience string   `json:"audience"` // derived, never trusted as management input
 	Enabled  bool     `json:"enabled"`
 	Scopes   []string `json:"scopes"`
-}
-type Policy struct {
-	SourceClientID  string   `json:"source_client_id"`
-	TargetClientID  string   `json:"target_client_id"`
-	Enabled         bool     `json:"enabled"`
-	ApprovalSource  string   `json:"approval_source"`
-	SubjectPolicy   string   `json:"subject_policy"`
-	SubjectIDs      []string `json:"subject_ids"`
-	Scopes          []string `json:"scopes"`
-	IdentityContext []string `json:"identity_context"`
 }
 
 // Bindings are separate read-only metadata; client input cannot inject generations.
@@ -53,18 +47,27 @@ type Binding struct {
 type State struct {
 	ScopeCatalog []ScopeDefinition `json:"scope_catalog"`
 	Config
-	Bindings             []Binding `json:"bindings"`
-	ActivationGeneration string    `json:"activation_generation"`
+	Bindings             []Binding             `json:"bindings"`
+	ActivationGeneration string                `json:"activation_generation"`
+	JWKSStatus           map[string]JWKSStatus `json:"jwks_status,omitempty"`
+	ApprovalRequired     bool                  `json:"approval_required"`
 }
 type Settings struct {
-	Config              Config            `json:"config"`
-	Instances           map[string]string `json:"instances"`
-	Activation          string            `json:"activation"`
-	ResourceGenerations map[string]string `json:"resource_generations"`
-	PolicyGenerations   map[string]string `json:"policy_generations"`
-	SigningKeys         []jose.JSONWebKey `json:"signing_keys"`
-	NonceKey            string            `json:"nonce_key"`
+	AccessModel         string                  `json:"access_model"`
+	Config              Config                  `json:"config"`
+	Instances           map[string]string       `json:"instances"`
+	Activation          string                  `json:"activation"`
+	ResourceGenerations map[string]string       `json:"resource_generations"`
+	SenderGenerations   map[string]string       `json:"sender_generations"`
+	SigningKeys         []jose.JSONWebKey       `json:"signing_keys"`
+	NonceKey            string                  `json:"nonce_key"`
+	JWKSSnapshots       map[string]jwksSnapshot `json:"jwks_snapshots,omitempty"`
 }
+
+func (cfg Settings) RequiresApproval() bool {
+	return cfg.AccessModel != RegisteredClientsAccessModel && (len(cfg.Config.Senders) > 0 || len(cfg.Config.Resources) > 0)
+}
+
 type Grant struct {
 	ClientID, Instance, CredentialGeneration, GrantID, Subject, ParentID string
 	Generation                                                           int64
@@ -98,7 +101,6 @@ type ValidationError struct{ Message string }
 
 func (e *ValidationError) Error() string { return e.Message }
 func invalid(message string) error       { return &ValidationError{message} }
-func edge(source, target string) string  { return source + "\x00" + target }
 func clientByID(clients []config.OIDCClient, id string) (config.OIDCClient, bool) {
 	for _, c := range clients {
 		if c.ID == id {

@@ -172,7 +172,7 @@ func (m *Manager) DispatchDelegation(w http.ResponseWriter, r *http.Request) boo
 		})
 	}, &m.delegationReplay)
 }
-func (m *Manager) SaveDelegation(ctx context.Context, version, delegationVersion int64, input servicedelegation.Config, reapprove []string) (ManagementState, error) {
+func (m *Manager) SaveDelegation(ctx context.Context, version, delegationVersion int64, input servicedelegation.Config, reapprove []string, confirmAccessModel ...bool) (ManagementState, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var result ManagementState
@@ -191,7 +191,7 @@ func (m *Manager) SaveDelegation(ctx context.Context, version, delegationVersion
 		if err != nil {
 			return err
 		}
-		err = servicedelegation.SaveSettings(tx, cfg.Clients, delegationVersion, input, reapprove)
+		err = servicedelegation.SaveSettings(tx, cfg.Clients, delegationVersion, input, reapprove, confirmAccessModel...)
 		if errors.Is(err, servicedelegation.ErrConflict) {
 			return ErrConflict
 		}
@@ -248,17 +248,17 @@ func (m *Manager) WithCheckProvider(ctx context.Context, operation func(*Service
 
 func delegationDiscovery(issuer string) map[string]any {
 	return map[string]any{
-		"version": 1, "approval_mode": "admin_policy", "dpop_key_registration_required": true, "token_endpoint_nonce_required": true, "revocation_endpoint_nonce_required": true, "jwks_uri": issuer + "/oidc/jwks?purpose=delegation", "sessions_check_token_id_supported": true, "memberships_check_token_id_supported": true, "max_check_batch_size": 100, "max_lease_seconds": 5, "revocation_guarantee": "new_operation_admission", "resource_request_profile": "bounded_http", "long_lived_connections_supported": false, "target_revocation_parameter": "delegation_audience", "target_revocation_response_field": "revocation_scope",
+		"version": 1, "approval_mode": "registered_clients", "target_audience_suffix": servicedelegation.AudienceSuffix, "dpop_key_registration_required": false, "dpop_key_source": "callback_origin_jwks", "sender_jwks_path": servicedelegation.SenderJWKSPath, "sender_jwks_refresh_seconds": 30, "sender_jwks_max_age_seconds": 120, "token_endpoint_nonce_required": true, "revocation_endpoint_nonce_required": true, "jwks_uri": issuer + "/oidc/jwks?purpose=delegation", "sessions_check_token_id_supported": true, "memberships_check_token_id_supported": true, "max_check_batch_size": 100, "max_lease_seconds": 5, "revocation_guarantee": "new_operation_admission", "resource_request_profile": "bounded_http", "long_lived_connections_supported": false, "target_revocation_parameter": "delegation_audience", "target_revocation_response_field": "revocation_scope",
 	}
 }
 
-func (m *Manager) RotateDelegationSigningKey(ctx context.Context, version int64) (ManagementState, error) {
-	return m.rotateDelegationSigningKey(ctx, version, "")
+func (m *Manager) RotateDelegationSigningKey(ctx context.Context, version, delegationVersion int64) (ManagementState, error) {
+	return m.rotateDelegationSigningKey(ctx, version, delegationVersion, "")
 }
-func (m *Manager) EmergencyDelegationSigningKey(ctx context.Context, version int64, kid string) (ManagementState, error) {
-	return m.rotateDelegationSigningKey(ctx, version, kid)
+func (m *Manager) EmergencyDelegationSigningKey(ctx context.Context, version, delegationVersion int64, kid string) (ManagementState, error) {
+	return m.rotateDelegationSigningKey(ctx, version, delegationVersion, kid)
 }
-func (m *Manager) rotateDelegationSigningKey(ctx context.Context, version int64, compromised string) (ManagementState, error) {
+func (m *Manager) rotateDelegationSigningKey(ctx context.Context, version, delegationVersion int64, compromised string) (ManagementState, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 3072)
 	if err != nil {
 		return ManagementState{}, err
@@ -276,7 +276,10 @@ func (m *Manager) rotateDelegationSigningKey(ctx context.Context, version int64,
 		if err != nil {
 			return err
 		}
-		if err = servicedelegation.RotateSigningKey(tx, key, compromised); err != nil {
+		if err = servicedelegation.RotateSigningKey(tx, key, delegationVersion, compromised); err != nil {
+			if errors.Is(err, servicedelegation.ErrConflict) {
+				return ErrConflict
+			}
 			var v *servicedelegation.ValidationError
 			if errors.As(err, &v) {
 				return invalid(v.Message)

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,33 +51,32 @@ func (s *Service) Bind(g Grant) error {
 	}
 	if cfg.Config.Enabled {
 		c, ok := clientByID(s.Identity.Clients(), g.ClientID)
-		if ok && c.InstanceID == g.Instance {
-			origin := store.ServiceDelegationOrigin{ID: uuid.NewString(), SourceInstance: g.Instance, GrantID: g.GrantID, SourceClientID: g.ClientID, Subject: g.Subject, ParentID: g.ParentID, SourceGeneration: g.Generation, CredentialGeneration: g.CredentialGeneration, ActivationGeneration: cfg.Activation, ExpiresAt: earliest(g.ExpiresAt, time.Now().Add(24*time.Hour))}
+		if ok && c.InstanceID == g.Instance && cfg.Instances[c.ID] == c.InstanceID && registeredSource(cfg, c.ID) {
+			origin := store.ServiceDelegationOrigin{ID: uuid.NewString(), SourceInstance: g.Instance, GrantID: g.GrantID, SourceClientID: g.ClientID, Subject: g.Subject, ParentID: g.ParentID, SourceGeneration: g.Generation, CredentialGeneration: g.CredentialGeneration, ActivationGeneration: sourceActivation(cfg, c.ID), ExpiresAt: earliest(g.ExpiresAt, time.Now().Add(24*time.Hour))}
 			result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(&origin)
 			if result.Error != nil {
 				return restore(result.Error)
 			}
 			if result.RowsAffected == 1 {
-				for _, p := range cfg.Config.Policies {
-					if !p.Enabled || p.SourceClientID != g.ClientID || cfg.Instances[g.ClientID] != g.Instance || !approved(p, g.Subject) {
+				for _, r := range cfg.Config.Resources {
+					if !r.Enabled || r.ClientID == c.ID {
 						continue
 					}
-					target, ok := clientByID(s.Identity.Clients(), p.TargetClientID)
-					if !ok || cfg.Instances[target.ID] != target.InstanceID {
+					target, ok := clientByID(s.Identity.Clients(), r.ClientID)
+					if !ok || cfg.Instances[target.ID] != target.InstanceID || !validResourceScopes(target.EffectiveServiceType(), r.Scopes) {
 						continue
 					}
-					for _, r := range cfg.Config.Resources {
-						if !r.Enabled || r.ClientID != target.ID {
-							continue
-						}
-						b := make([]byte, 32)
-						if _, err = rand.Read(b); err != nil {
-							return restore(err)
-						}
-						t := store.ServiceDelegationTarget{ID: uuid.NewString(), OriginID: origin.ID, TargetClientID: target.ID, TargetInstance: target.InstanceID, Audience: r.Audience, SID: hex.EncodeToString(b), Scopes: normalized(p.Scopes), IdentityContext: normalized(p.IdentityContext), ApprovalSource: p.ApprovalSource, PolicyVersion: row.Version, ResourceGeneration: cfg.ResourceGenerations[target.ID], PolicyGeneration: cfg.PolicyGenerations[edge(g.ClientID, target.ID)], CredentialGeneration: target.CredentialGeneration}
-						if err = db.Create(&t).Error; err != nil {
-							return restore(err)
-						}
+					b := make([]byte, 32)
+					if _, err = rand.Read(b); err != nil {
+						return restore(err)
+					}
+					identityContext := ""
+					if slices.Contains(target.ServiceScopes, "directory.memberships.check") {
+						identityContext = "groups.membership"
+					}
+					t := store.ServiceDelegationTarget{ID: uuid.NewString(), OriginID: origin.ID, TargetClientID: target.ID, TargetInstance: target.InstanceID, Audience: r.Audience, SID: hex.EncodeToString(b), Scopes: normalized(r.Scopes), IdentityContext: identityContext, ApprovalSource: "registered_clients", PolicyVersion: row.Version, ResourceGeneration: cfg.ResourceGenerations[target.ID], CredentialGeneration: target.CredentialGeneration}
+					if err = db.Create(&t).Error; err != nil {
+						return restore(err)
 					}
 				}
 			}

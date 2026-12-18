@@ -4,6 +4,8 @@ import {
   getOIDCSettings,
   OIDCRequestError,
   saveOIDCClient,
+  saveOIDCDelegation,
+  rotateDelegationSigningKey,
   setOIDCEnabled,
   type OIDCClient,
 } from "./admin-oidc"
@@ -28,6 +30,28 @@ function fetcher(data = state, status = 200) {
   })
 }
 describe("OIDC administration", () => {
+  it("sends both confirmed versions when rotating delegation signing keys", async () => {
+    const send = fetcher()
+    await rotateDelegationSigningKey(3, 7, send)
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({
+      expected_version: 3,
+      expected_delegation_version: 7,
+      purpose: "delegation",
+    })
+  })
+  it("sends migration consent only when explicitly confirmed", async () => {
+    const send = fetcher()
+    const delegation = { enabled: false, senders: [], resources: [] }
+    await saveOIDCDelegation(3, 2, delegation, [], false, send)
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).not.toHaveProperty(
+      "confirm_access_model"
+    )
+    await saveOIDCDelegation(3, 2, delegation, [], true, send)
+    expect(JSON.parse(String(send.mock.calls[1][1]?.body))).toHaveProperty(
+      "confirm_access_model",
+      true
+    )
+  })
   it("loads settings through the authenticated admin API", async () => {
     const send = fetcher()
     expect(await getOIDCSettings(send)).toEqual(state)

@@ -55,13 +55,50 @@ beforeEach(() => {
   vi.resetAllMocks()
 })
 
-it("edits notification scopes without an application binding",async()=>{
- api.getOIDCSettings.mockResolvedValue(state(1));api.saveOIDCClient.mockResolvedValue(state(2))
- render(<OIDCPage/>);fireEvent.click(await screen.findByRole("button",{name:"编辑"}))
- expect(screen.queryByLabelText("通知应用 ID（可选）")).toBeNull()
- fireEvent.click(screen.getByRole("button",{name:"保存"}))
- await waitFor(()=>expect(api.saveOIDCClient).toHaveBeenCalledWith(1,expect.objectContaining({client_id:"docs"}),false))
- expect(api.saveOIDCClient.mock.calls[0][1]).not.toHaveProperty("notification_app_id")
+it("saves the chosen service type independently of the client name and ID", async () => {
+  api.getOIDCSettings.mockResolvedValue(state(1))
+  api.saveOIDCClient.mockResolvedValue(state(2))
+  render(<OIDCPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+  fireEvent.change(screen.getByLabelText("服务类型"), {
+    target: { value: "meeting" },
+  })
+  expect(
+    screen.getByText(
+      "修改类型会移除该客户端的目标委托配置，需要重新添加目标并选择权限。"
+    )
+  ).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await waitFor(() =>
+    expect(api.saveOIDCClient).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        client_id: "docs",
+        name: "MagicDoc",
+        service_type: "meeting",
+      }),
+      false
+    )
+  )
+})
+
+it("edits notification scopes without an application binding", async () => {
+  api.getOIDCSettings.mockResolvedValue(state(1))
+  api.saveOIDCClient.mockResolvedValue(state(2))
+  render(<OIDCPage />)
+  fireEvent.click(await screen.findByRole("button", { name: "编辑" }))
+  expect(screen.queryByLabelText("通知应用 ID（可选）")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "保存" }))
+  await waitFor(() =>
+    expect(api.saveOIDCClient).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ client_id: "docs" }),
+      false
+    )
+  )
+  expect(api.saveOIDCClient.mock.calls[0][1]).not.toHaveProperty(
+    "notification_app_id"
+  )
 })
 
 const scenarios = [

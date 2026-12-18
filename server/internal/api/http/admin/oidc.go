@@ -70,11 +70,12 @@ func (a *OIDCAPI) decode(c echo.Context, value any) error {
 }
 func (a *OIDCAPI) setEnabled(c echo.Context) error {
 	var input struct {
-		Version           *int64          `json:"expected_version"`
-		Enabled           json.RawMessage `json:"enabled"`
-		Delegation        json.RawMessage `json:"delegation"`
-		DelegationVersion *int64          `json:"expected_delegation_version"`
-		Reapprove         json.RawMessage `json:"reapprove_clients"`
+		Version            *int64          `json:"expected_version"`
+		Enabled            json.RawMessage `json:"enabled"`
+		Delegation         json.RawMessage `json:"delegation"`
+		DelegationVersion  *int64          `json:"expected_delegation_version"`
+		Reapprove          json.RawMessage `json:"reapprove_clients"`
+		ConfirmAccessModel bool            `json:"confirm_access_model"`
 	}
 	if err := a.decode(c, &input); err != nil {
 		return err
@@ -93,10 +94,10 @@ func (a *OIDCAPI) setEnabled(c echo.Context) error {
 		if len(input.Reapprove) > 0 && (string(input.Reapprove) == "null" || json.Unmarshal(input.Reapprove, &reapprove) != nil) {
 			return writeFailure(c, 400, "invalid_request", "重新批准名单格式错误")
 		}
-		state, err = a.manager.SaveDelegation(c.Request().Context(), *input.Version, *input.DelegationVersion, cfg, reapprove)
+		state, err = a.manager.SaveDelegation(c.Request().Context(), *input.Version, *input.DelegationVersion, cfg, reapprove, input.ConfirmAccessModel)
 	} else {
 		var enabled bool
-		if len(input.Enabled) == 0 || string(input.Enabled) == "null" || input.DelegationVersion != nil || len(input.Reapprove) > 0 || json.Unmarshal(input.Enabled, &enabled) != nil {
+		if len(input.Enabled) == 0 || string(input.Enabled) == "null" || input.DelegationVersion != nil || len(input.Reapprove) > 0 || input.ConfirmAccessModel || json.Unmarshal(input.Enabled, &enabled) != nil {
 			return writeFailure(c, 400, "invalid_request", "请选择是否启用 OIDC")
 		}
 		state, err = a.manager.SetEnabled(c.Request().Context(), *input.Version, enabled)
@@ -162,9 +163,10 @@ func (a *OIDCAPI) resetSecret(c echo.Context) error {
 }
 func (a *OIDCAPI) rotate(c echo.Context) error {
 	var input struct {
-		Version        int64  `json:"expected_version"`
-		Purpose        string `json:"purpose"`
-		CompromisedKID string `json:"compromised_kid"`
+		Version           int64  `json:"expected_version"`
+		Purpose           string `json:"purpose"`
+		CompromisedKID    string `json:"compromised_kid"`
+		DelegationVersion *int64 `json:"expected_delegation_version"`
 	}
 	if err := a.decode(c, &input); err != nil {
 		return err
@@ -172,9 +174,11 @@ func (a *OIDCAPI) rotate(c echo.Context) error {
 	if input.Purpose != "" && input.Purpose != "oidc" && input.Purpose != "delegation" {
 		return writeFailure(c, 400, "invalid_request", "未知密钥用途")
 	}
-	rotate := a.manager.RotateSigningKey
-	if input.Purpose == "delegation" {
-		rotate = a.manager.RotateDelegationSigningKey
+	if input.Purpose == "delegation" && (input.DelegationVersion == nil || *input.DelegationVersion < 1) {
+		return writeFailure(c, 400, "invalid_request", "缺少委托配置版本")
+	}
+	if input.Purpose != "delegation" && input.DelegationVersion != nil {
+		return writeFailure(c, 400, "invalid_request", "普通签名密钥轮换不接受委托版本")
 	}
 	var state oidcprovider.ManagementState
 	var err error
@@ -182,9 +186,11 @@ func (a *OIDCAPI) rotate(c echo.Context) error {
 		if input.Purpose != "delegation" {
 			return writeFailure(c, 400, "invalid_request", "紧急失效仅用于委托签名密钥")
 		}
-		state, err = a.manager.EmergencyDelegationSigningKey(c.Request().Context(), input.Version, input.CompromisedKID)
+		state, err = a.manager.EmergencyDelegationSigningKey(c.Request().Context(), input.Version, *input.DelegationVersion, input.CompromisedKID)
+	} else if input.Purpose == "delegation" {
+		state, err = a.manager.RotateDelegationSigningKey(c.Request().Context(), input.Version, *input.DelegationVersion)
 	} else {
-		state, err = rotate(c.Request().Context(), input.Version)
+		state, err = a.manager.RotateSigningKey(c.Request().Context(), input.Version)
 	}
 	if err != nil {
 		return writeOIDCError(c, err)

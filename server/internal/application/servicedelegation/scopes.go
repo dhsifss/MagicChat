@@ -1,8 +1,12 @@
 package servicedelegation
 
-import "strings"
+import (
+	"strings"
 
-// ScopeDefinition is display metadata, never an implicit resource/policy approval.
+	"app/internal/config"
+)
+
+// ScopeDefinition is display metadata, never an implicit resource approval.
 type ScopeDefinition struct {
 	Scope       string `json:"scope"`
 	Description string `json:"description"`
@@ -13,20 +17,19 @@ func ScopeCatalog() []ScopeDefinition {
 	return append(MagicDocScopeCatalog(), MagicMeetScopeCatalog()...)
 }
 
-func validResourceScopes(audience string, scopes []string) bool {
+func validResourceScopes(serviceType string, scopes []string) bool {
 	if !validScopes(scopes) {
 		return false
 	}
 	for _, scope := range scopes {
-		// Canonical audiences accept only their own service's exact names. Custom
-		// audiences still cannot bypass validation of a registered scope namespace.
+		// The registered service type controls the catalog, independently of ID/audience.
 		namespace := strings.ToLower(scope)
-		if (audience == "magicdoc-api" || strings.HasPrefix(namespace, "magicdoc.")) && !knownMagicDocScope(scope) {
+		if (serviceType == config.OIDCServiceDocument || strings.HasPrefix(namespace, "magicdoc.")) && !knownMagicDocScope(scope) {
 			return false
 		}
-		if (audience == "magicmeet-api" || strings.HasPrefix(namespace, "magicmeet.")) && !knownMagicMeetScope(scope) {
+		if (serviceType == config.OIDCServiceMeeting || strings.HasPrefix(namespace, "magicmeet.")) && !knownMagicMeetScope(scope) {
 			return false
 		}
 	}
-	return true
+	return serviceType == "" || serviceType == config.OIDCServiceGeneral || serviceType == config.OIDCServiceDocument || serviceType == config.OIDCServiceMeeting
 }

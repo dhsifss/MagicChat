@@ -1,10 +1,18 @@
 import { adminFetch } from "@/lib/auth"
 
+export type OIDCServiceType = "general" | "document" | "meeting"
+export const serviceTypeLabels: Record<OIDCServiceType, string> = {
+  general: "通用服务",
+  document: "文档服务",
+  meeting: "会议服务",
+}
+
 export type OIDCClient = {
   client_instance_id?: string
   credential_generation?: string
   client_id: string
   name: string
+  service_type?: OIDCServiceType
   disabled: boolean
   generation: number
   redirect_uris: string[]
@@ -16,25 +24,16 @@ export type OIDCClient = {
 }
 export type DelegationConfig = {
   enabled: boolean
-  senders: { client_id: string; dpop_jkts: string[] }[]
+  senders: { client_id: string }[]
   resources: {
     client_id: string
-    audience: string
     enabled: boolean
     scopes: string[]
-  }[]
-  policies: {
-    source_client_id: string
-    target_client_id: string
-    enabled: boolean
-    approval_source: "admin_policy"
-    subject_policy: "allowlist" | "active_users"
-    subject_ids: string[]
-    scopes: string[]
-    identity_context: string[]
   }[]
 }
-export type DelegationState = DelegationConfig & {
+export type DelegationState = Omit<DelegationConfig, "resources"> & {
+  approval_required?: boolean
+  resources: (DelegationConfig["resources"][number] & { audience: string })[]
   scope_catalog?: { scope: string; description: string }[]
   bindings: {
     client_id: string
@@ -42,6 +41,15 @@ export type DelegationState = DelegationConfig & {
     mismatch: boolean
   }[]
   activation_generation: string
+  jwks_status?: Record<
+    string,
+    {
+      url?: string
+      synced_at?: string
+      valid_until?: string
+      active_keys: number
+    }
+  >
 }
 export type OIDCSettings = {
   delegation?: DelegationState
@@ -161,6 +169,7 @@ export const saveOIDCDelegation = (
   delegationVersion: number,
   delegation: DelegationConfig,
   reapproveClients: string[] = [],
+  confirmAccessModel = false,
   fetcher?: OIDCFetch
 ) =>
   request(
@@ -170,6 +179,7 @@ export const saveOIDCDelegation = (
       expected_version: version,
       expected_delegation_version: delegationVersion,
       delegation,
+      ...(confirmAccessModel ? { confirm_access_model: true } : {}),
       ...(reapproveClients.length
         ? { reapprove_clients: reapproveClients }
         : {}),
@@ -178,11 +188,16 @@ export const saveOIDCDelegation = (
   )
 export const rotateDelegationSigningKey = (
   version: number,
+  delegationVersion: number,
   fetcher?: OIDCFetch
 ) =>
   request(
     "/signing-keys/rotate",
     "POST",
-    { expected_version: version, purpose: "delegation" },
+    {
+      expected_version: version,
+      expected_delegation_version: delegationVersion,
+      purpose: "delegation",
+    },
     fetcher
   )
