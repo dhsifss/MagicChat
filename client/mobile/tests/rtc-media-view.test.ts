@@ -4,6 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { rtcPresentationLayout } from "../src/domain/rtc/video-layout.ts";
+import { applyRTCSubscriptions } from "../src/domain/rtc/rtc-subscriptions.ts";
 
 const code = ts.transpileModule(
   readFileSync(
@@ -22,20 +23,25 @@ function participant(identity: string, sharing = false) {
   const publication = (source: string, isMuted: boolean) => ({
     source,
     isMuted,
+    isDesired: false,
+    setSubscribed(subscribed: boolean) {
+      this.isDesired = subscribed;
+    },
     trackSid: `${identity}-${source}`,
     track: {},
   });
   return {
     identity,
     name: identity,
+    audioTrackPublications: new Map(),
     videoTrackPublications: new Map([
       ["camera", publication("camera", false)],
       ["screen", publication("screen_share", !sharing)],
     ]),
   };
 }
-function harness() {
-  const peers = Array.from({ length: 15 }, (_, i) =>
+function harness(count = 15) {
+  const peers = Array.from({ length: count }, (_, i) =>
     participant(`p${i}`, i === 14),
   );
   const subscriptions: any[][] = [],
@@ -142,7 +148,9 @@ function harness() {
     const action = nodes(tree).find(
       (n) =>
         (n.props?.accessibilityLabel === label ||
-          n.props?.children === label) &&
+          n.props?.children === label ||
+          (Array.isArray(n.props?.children) &&
+            n.props.children.join("") === label)) &&
         n.props.onPress,
     );
     assert.ok(action, `Missing action: ${label}`);
@@ -216,4 +224,180 @@ test("native UI renders both tracks, preserves the presenter across pages, and r
   assert.ok(h.subscriptions.at(-1)!.every((t: any) => t.source === "camera"));
   h.unmount();
   assert.equal(h.subscriptions.at(-1)!.length, 0);
+});
+
+test("keeps the cameras visible while subscribing to an incoming screen share", () => {
+  const h = harness();
+  const screen = h.peers[14].videoTrackPublications.get("screen")!;
+  screen.isMuted = true;
+  const track = screen.track;
+  h.render();
+  const grid = h
+    .nodes()
+    .find((node) => node.type === "View" && node.props.onLayout);
+  assert.ok(grid);
+  assert.equal(h.sharing.at(-1), false);
+
+  screen.isMuted = false;
+  Object.assign(screen, { track: undefined });
+  h.render();
+  assert.equal(h.sharing.at(-1), false);
+  assert.ok(
+    h.nodes().some((node) => node.props.children === "正在加载共享画面…"),
+  );
+  assert.equal(h.subscriptions.at(-1)?.[0].source, "screen_share");
+  assert.ok(
+    h
+      .nodes()
+      .some(
+        (node) =>
+          node.type === "VideoTrack" && node.props.trackRef.source === "camera",
+      ),
+  );
+
+  screen.track = track;
+  h.render();
+  assert.equal(h.sharing.at(-1), true);
+  assert.ok(
+    h
+      .nodes()
+      .some(
+        (node) =>
+          node.type === "VideoTrack" &&
+          node.props.trackRef.source === "screen_share",
+      ),
+  );
+});
+
+test("keeps share selection available while the selected track is missing", () => {
+  const h = harness();
+  const unavailable = h.peers[14].videoTrackPublications.get("screen")!;
+  unavailable.isMuted = true;
+  h.render();
+  unavailable.isMuted = false;
+  Object.assign(unavailable, { track: undefined });
+  h.render();
+  assert.equal(h.sharing.at(-1), false);
+
+  const ready = h.peers[0].videoTrackPublications.get("screen")!;
+  ready.isMuted = false;
+  h.render();
+  assert.ok(h.nodes().some((n) => n.props?.accessibilityLabel === "共享内容"));
+  assert.equal(h.subscriptions.at(-1)?.[0].identity, "p14");
+  h.press("p0的屏幕");
+  assert.equal(h.sharing.at(-1), true);
+  assert.equal(h.subscriptions.at(-1)?.[0].identity, "p0");
+  assert.ok(
+    h
+      .nodes()
+      .some(
+        (n) =>
+          n.type === "VideoTrack" &&
+          n.props.trackRef.source === "screen_share" &&
+          n.props.trackRef.participant.identity === "p0",
+      ),
+  );
+});
+
+function assertVisibleCamerasSubscribed(h: ReturnType<typeof harness>) {
+  applyRTCSubscriptions(h.peers.slice(1), h.subscriptions.at(-1)!, 9);
+  const cameras = h
+    .nodes()
+    .filter(
+      (n) => n.type === "VideoTrack" && n.props.trackRef.source === "camera",
+    );
+  for (const camera of cameras) {
+    const { participant, publication } = camera.props.trackRef;
+    if (participant !== h.peers[0])
+      assert.equal(
+        publication.isDesired,
+        true,
+        `visible camera ${participant.identity} must remain subscribed`,
+      );
+  }
+  const active = h.peers
+    .slice(1)
+    .flatMap((p) => [...p.videoTrackPublications.values()])
+    .filter((p) => p.isDesired);
+  assert.ok(active.length <= 9);
+  return cameras.map((n) => n.props.trackRef.participant.identity);
+}
+
+test("reserves a pending share slot on a full remote gallery page without changing page boundaries", () => {
+  const h = harness(20);
+  const screen = h.peers[14].videoTrackPublications.get("screen")!;
+  const track = screen.track;
+  screen.isMuted = true;
+  h.render();
+  h.press("下一页");
+  assert.equal(assertVisibleCamerasSubscribed(h).length, 9);
+
+  screen.isMuted = false;
+  Object.assign(screen, { track: undefined });
+  h.render();
+  assert.deepEqual(
+    assertVisibleCamerasSubscribed(h),
+    Array.from({ length: 8 }, (_, i) => `p${i + 9}`),
+  );
+  assert.equal(screen.isDesired, true);
+  assert.equal(h.sharing.at(-1), false);
+
+  // The temporary reservation must not shift people onto another page.
+  h.press("下一页");
+  assert.deepEqual(assertVisibleCamerasSubscribed(h), ["p18", "p19"]);
+  h.press("上一页");
+  assertVisibleCamerasSubscribed(h);
+  screen.track = track;
+  h.render();
+  assert.equal(h.sharing.at(-1), true);
+  assertVisibleCamerasSubscribed(h);
+
+  screen.isMuted = true;
+  h.render();
+  assert.deepEqual(
+    assertVisibleCamerasSubscribed(h),
+    Array.from({ length: 9 }, (_, i) => `p${i + 9}`),
+  );
+  h.unmount();
+});
+
+test("keeps all nine gallery tiles when a local preview or muted camera already leaves room for the pending share", () => {
+  for (const includeLocal of [true, false]) {
+    const h = harness(20);
+    const screen = h.peers[14].videoTrackPublications.get("screen")!;
+    screen.isMuted = true;
+    h.render();
+    if (!includeLocal) {
+      h.press("下一页");
+      h.peers[17].videoTrackPublications.get("camera")!.isMuted = true;
+    }
+    screen.isMuted = false;
+    Object.assign(screen, { track: undefined });
+    h.render();
+    assertVisibleCamerasSubscribed(h);
+    assert.equal(
+      h.subscriptions.at(-1)!.filter((t) => t.source === "camera").length,
+      9,
+    );
+    assert.equal(screen.isDesired, true);
+    h.unmount();
+  }
+});
+
+test("a pending local share does not consume a remote gallery subscription slot", () => {
+  const h = harness(20);
+  h.peers[14].videoTrackPublications.get("screen")!.isMuted = true;
+  h.render();
+  h.press("下一页");
+  const screen = h.peers[0].videoTrackPublications.get("screen")!;
+  screen.isMuted = false;
+  Object.assign(screen, { track: undefined });
+  h.render();
+  assert.deepEqual(
+    assertVisibleCamerasSubscribed(h),
+    Array.from({ length: 9 }, (_, i) => `p${i + 9}`),
+  );
+  assert.equal(h.subscriptions.at(-1)!.length, 10);
+  assert.equal(screen.isDesired, false);
+  h.unmount();
 });

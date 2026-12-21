@@ -89,6 +89,9 @@ export function rtcPresentationLayout<P extends PresentationParticipant>(
     selectedShare?: string
     pinnedCamera?: { shareKey: string; identity: string }
     peopleHidden?: boolean
+    galleryOnly?: boolean
+    /** Remote subscriptions reserved outside the gallery while a share loads. */
+    reservedRemoteVideos?: number
     speakerView?: boolean
     activeSpeaker?: string
   } = {},
@@ -102,7 +105,9 @@ export function rtcPresentationLayout<P extends PresentationParticipant>(
       ),
     )
     .map((p) => tile(p, "screen_share"))
-  const share = shares.find((s) => s.key === options.selectedShare) ?? shares[0]
+  const share = options.galleryOnly
+    ? undefined
+    : shares.find((s) => s.key === options.selectedShare) ?? shares[0]
   let focus: RTCVideoTile<P> | undefined
   let thumbnails: RTCVideoTile<P>[] = []
   let grid: RTCVideoTile<P>[] = []
@@ -146,6 +151,20 @@ export function rtcPresentationLayout<P extends PresentationParticipant>(
       : Math.max(1, Math.ceil(ordered.length / perPage))
     page = Math.max(0, Math.min(options.page ?? 0, pages - 1))
     grid = ordered.slice(page * perPage, (page + 1) * perPage)
+    if (options.reservedRemoteVideos) {
+      const remoteLimit = Math.max(0, 9 - options.reservedRemoteVideos)
+      let remoteCameras = 0
+      // Keep the original page boundaries. Local previews and placeholders do
+      // not spend a remote subscription, so they need no reserved tile.
+      grid = grid.filter((camera) => {
+        const remoteCamera =
+          camera.participant.identity !== options.localIdentity &&
+          [...camera.participant.videoTrackPublications.values()].some(
+            (p) => p.source === "camera" && !p.isMuted,
+          )
+        return !remoteCamera || remoteCameras++ < remoteLimit
+      })
+    }
   }
   const visible = focus ? [focus, ...thumbnails] : grid
   const main =

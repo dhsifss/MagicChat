@@ -199,6 +199,7 @@ export class MeetingWindow {
       height: 580,
       minWidth: 360,
       minHeight: 320,
+      resizable: true,
       title: "会议",
       show: false,
       webPreferences: {
@@ -225,6 +226,13 @@ export class MeetingWindow {
       !contents.isDestroyed() &&
       new URL(contents.getURL() || origin).origin === origin
     let presentation: "audio" | "video" | undefined
+    let userResized = false
+    let automaticSize = { width: 560, height: 580 }
+    window.on("resize", () => {
+      const { width, height } = window.getBounds()
+      if (width !== automaticSize.width || height !== automaticSize.height)
+        userResized = true
+    })
     let checkingLayout = false
     const layoutTimer = setInterval(() => {
       if (checkingLayout || !trusted()) return
@@ -242,9 +250,10 @@ export class MeetingWindow {
           )
             return
           presentation = value.mode as "audio" | "video"
-          if (window.isMaximized() || window.isFullScreen()) return
+          if (userResized || window.isMaximized() || window.isFullScreen()) return
           const area = screen.getDisplayMatching(window.getBounds()).workAreaSize
-          window.setSize(Math.min(960, area.width - 32), Math.min(640, area.height - 32))
+          automaticSize = { width: Math.min(960, area.width - 32), height: Math.min(640, area.height - 32) }
+          window.setSize(automaticSize.width, automaticSize.height)
           window.center()
         })
         .catch(() => undefined)

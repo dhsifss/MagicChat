@@ -1090,3 +1090,24 @@ test("Windows offers both hover-window selection and preview cards", async () =>
     h.manager.closeAll()
   }
 })
+
+
+test("manual sizing of the invitation window is preserved when entering a meeting", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials, "/", { media_mode: "video" })
+    const window = h.windows[0]
+    assert.equal(window.options.resizable, true)
+    window.getBounds = () => ({ x: 50, y: 50, width: 720, height: 600 })
+    window.emit("resize")
+    window.active = true
+    window.mode = "video"
+    await h.layout()
+    assert.equal(window.sizes.length, 0)
+    window.mode = "audio"
+    await h.layout()
+    assert.equal(window.sizes.length, 0)
+  } finally {
+    h.manager.closeAll()
+  }
+})

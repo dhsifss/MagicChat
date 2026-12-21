@@ -28,6 +28,20 @@ const initialView = {
   pinnedCamera: undefined as { shareKey: string; identity: string } | undefined,
 };
 
+function tilePublication(tile: RTCVideoTile<Participant>) {
+  for (const publication of tile.participant.videoTrackPublications.values())
+    if (
+      publication.source === tile.source &&
+      !publication.isMuted &&
+      (!tile.trackSid || publication.trackSid === tile.trackSid)
+    )
+      return publication;
+}
+
+const gap = 8;
+const wideThumbnail = 176;
+const aspect = 16 / 9;
+
 function NativeVideoTile({
   tile,
   name,
@@ -39,14 +53,7 @@ function NativeVideoTile({
   style?: StyleProp<ViewStyle>;
   onFocus?: () => void;
 }) {
-  const publication = [
-    ...tile.participant.videoTrackPublications.values(),
-  ].find(
-    (p) =>
-      p.source === tile.source &&
-      !p.isMuted &&
-      (!tile.trackSid || p.trackSid === tile.trackSid),
-  );
+  const publication = tilePublication(tile);
   const label = tile.source === "screen_share" ? `${name}的屏幕` : name;
   return (
     <Pressable
@@ -109,7 +116,9 @@ export function RTCMediaView({
 }) {
   useSyncExternalStore(media.subscribe, media.getSnapshot);
   const { width } = useWindowDimensions();
-  const wide = width >= 760;
+  const [measuredWidth, setMeasuredWidth] = useState<number>();
+  const contentWidth = measuredWidth ?? Math.max(1, width - gap * 2);
+  const wide = contentWidth >= 760 - gap * 2;
   const participants = media.room
     ? [media.room.localParticipant, ...media.room.remoteParticipants.values()]
     : [];
@@ -121,13 +130,36 @@ export function RTCMediaView({
       ...changes,
       sessionID: session?.id ?? "",
     }));
-  const layout = rtcPresentationLayout(participants, {
+  const options = {
     ...current,
     localIdentity: media.room?.localParticipant.identity,
     activeSpeaker: media.room?.activeSpeakers[0]?.identity,
     peopleLimit: wide ? 4 : 3,
-  });
-  const shareKey = layout.share?.key;
+  };
+  const intended = rtcPresentationLayout(participants, options);
+  const shareKey = intended.share?.key;
+  const shareReady = !!(
+    intended.share && tilePublication(intended.share)?.track
+  );
+  const [presentingRoom, setPresentingRoom] = useState<string>();
+  useEffect(() => {
+    if (!shareKey || shareReady)
+      setPresentingRoom(shareKey ? session?.id : undefined);
+  }, [session?.id, shareKey, shareReady]);
+  const waitingForShare =
+    !!shareKey && !shareReady && presentingRoom !== session?.id;
+  const pendingShares = waitingForShare
+    ? intended.targets.filter((target) => target.source === "screen_share")
+    : [];
+  const layout = waitingForShare
+    ? rtcPresentationLayout(participants, {
+        ...options,
+        galleryOnly: true,
+        reservedRemoteVideos: pendingShares.filter(
+          (target) => target.identity !== options.localIdentity,
+        ).length,
+      })
+    : intended;
   useEffect(() => {
     updateView({
       selectedShare: shareKey,
@@ -135,9 +167,11 @@ export function RTCMediaView({
         ? { pinnedCamera: undefined, peoplePage: 0, peopleHidden: false }
         : {}),
     });
-    onSharingChange?.(!!shareKey);
-  }, [session?.id, shareKey, onSharingChange]);
-  const targets = JSON.stringify(layout.targets);
+  }, [session?.id, shareKey]);
+  useEffect(() => {
+    onSharingChange?.(!!layout.share);
+  }, [layout.share?.key, onSharingChange]);
+  const targets = JSON.stringify([...pendingShares, ...layout.targets]);
   const mainCamera = layout.targets.find(
     (target) => target.quality === 2,
   )?.identity;
@@ -145,14 +179,17 @@ export function RTCMediaView({
     media.setVisibleVideos(JSON.parse(targets));
   }, [targets, media]);
   useEffect(() => () => media.setVisibleVideos([]), [media]);
+  const memberNames = new Map(
+    session?.members.map((m) => [participantID(m), m.name]),
+  );
+  const namesByIdentity = new Map(
+    session?.connections.map((c) => [
+      c.identity,
+      memberNames.get(participantID(c)),
+    ]),
+  );
   const nameFor = (tile: RTCVideoTile<Participant>) =>
-    session?.members.find((m) =>
-      session.connections.some(
-        (c) =>
-          c.identity === tile.participant.identity &&
-          participantID(c) === participantID(m),
-      ),
-    )?.name ||
+    namesByIdentity.get(tile.participant.identity) ||
     tile.participant.name ||
     "参会成员";
   const renderTile = (
@@ -170,121 +207,136 @@ export function RTCMediaView({
   );
   return (
     <View style={{ gap: 8, padding: 8 }}>
-      {layout.share ? (
-        <>
-          {layout.shares.length > 1 && (
-            <ScrollView
-              horizontal
-              contentContainerStyle={{ gap: 8 }}
-              accessibilityLabel="共享内容"
+      {intended.shares.length > 1 && (
+        <ScrollView
+          horizontal
+          contentContainerStyle={{ gap: 8 }}
+          accessibilityLabel="共享内容"
+        >
+          {intended.shares.map((share) => (
+            <XGUIButton
+              key={share.key}
+              size="mini"
+              variant={share.key === shareKey ? "primary" : "secondary"}
+              onPress={() =>
+                updateView({
+                  selectedShare: share.key,
+                  pinnedCamera: undefined,
+                  peoplePage: 0,
+                })
+              }
             >
-              {layout.shares.map((share) => (
-                <XGUIButton
-                  key={share.key}
-                  size="mini"
-                  variant={
-                    share.key === layout.share?.key ? "primary" : "secondary"
-                  }
-                  onPress={() =>
-                    updateView({
-                      selectedShare: share.key,
-                      pinnedCamera: undefined,
-                      peoplePage: 0,
-                    })
-                  }
-                >
-                  {nameFor(share)}的屏幕
-                </XGUIButton>
-              ))}
-            </ScrollView>
-          )}
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            {layout.focus?.source === "camera" && (
-              <XGUIButton
-                size="mini"
-                variant="secondary"
-                onPress={() => updateView({ pinnedCamera: undefined })}
-              >
-                返回共享
-              </XGUIButton>
-            )}
+              {nameFor(share)}的屏幕
+            </XGUIButton>
+          ))}
+        </ScrollView>
+      )}
+      {layout.share ? (
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          {layout.focus?.source === "camera" && (
             <XGUIButton
               size="mini"
               variant="secondary"
-              onPress={() =>
-                updateView({ peopleHidden: !current.peopleHidden })
-              }
+              onPress={() => updateView({ pinnedCamera: undefined })}
             >
-              {current.peopleHidden ? "显示人物栏" : "隐藏人物栏"}
+              返回共享
             </XGUIButton>
-          </View>
-          <View style={{ flexDirection: wide ? "row" : "column", gap: 8 }}>
-            {layout.focus &&
-              renderTile(layout.focus, {
-                flex: wide ? 1 : undefined,
-                width: wide ? undefined : "100%",
-                aspectRatio: 16 / 9,
-              })}
-            {!current.peopleHidden && (
-              <View
-                accessibilityLabel="人物栏"
-                style={{
-                  flexDirection: wide ? "column" : "row",
-                  width: wide ? 176 : undefined,
-                  gap: 8,
-                }}
-              >
-                {layout.thumbnails.map((tile) =>
-                  renderTile(
-                    tile,
-                    { flex: wide ? undefined : 1, aspectRatio: 16 / 9 },
-                    () =>
-                      updateView({
-                        pinnedCamera:
-                          tile.source === "screen_share"
-                            ? undefined
-                            : {
-                                shareKey: layout.share!.key,
-                                identity: tile.participant.identity,
-                              },
-                      }),
-                  ),
-                )}
-              </View>
-            )}
-          </View>
-        </>
-      ) : (
-        <>
+          )}
           <XGUIButton
             size="mini"
             variant="secondary"
-            onPress={() =>
-              updateView({ speakerView: !current.speakerView, page: 0 })
-            }
+            onPress={() => updateView({ peopleHidden: !current.peopleHidden })}
           >
-            {current.speakerView ? "宫格视图" : "发言人视图"}
+            {current.peopleHidden ? "显示人物栏" : "隐藏人物栏"}
           </XGUIButton>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {[...layout.grid]
-              .sort(
-                (a, b) =>
-                  Number(b.participant.identity === mainCamera) -
-                  Number(a.participant.identity === mainCamera),
-              )
-              .map((tile) =>
-                renderTile(tile, {
-                  width:
-                    current.speakerView ||
-                    tile.participant.identity === mainCamera
-                      ? "100%"
-                      : "31%",
-                  aspectRatio: current.speakerView ? 16 / 9 : 1,
-                }),
-              )}
-          </View>
-        </>
+        </View>
+      ) : (
+        <XGUIButton
+          size="mini"
+          variant="secondary"
+          onPress={() =>
+            updateView({ speakerView: !current.speakerView, page: 0 })
+          }
+        >
+          {current.speakerView ? "宫格视图" : "发言人视图"}
+        </XGUIButton>
       )}
+      {waitingForShare && (
+        <Text accessibilityLiveRegion="polite">正在加载共享画面…</Text>
+      )}
+      <View
+        onLayout={(event) =>
+          setMeasuredWidth(event.nativeEvent.layout.width || undefined)
+        }
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap,
+          ...(wide && layout.thumbnails.length > 0
+            ? {
+                minHeight:
+                  layout.thumbnails.length * (wideThumbnail / aspect + gap) -
+                  gap,
+              }
+            : {}),
+        }}
+      >
+        {/* A visible track keeps the same native surface as its size and position change. */}
+        {(layout.focus
+          ? [layout.focus, ...layout.thumbnails]
+          : [...layout.grid].sort(
+              (a, b) =>
+                Number(b.participant.identity === mainCamera) -
+                Number(a.participant.identity === mainCamera),
+            )
+        ).map((tile, index) => {
+          if (!layout.share)
+            return renderTile(tile, {
+              width:
+                current.speakerView || tile.participant.identity === mainCamera
+                  ? "100%"
+                  : "31%",
+              aspectRatio: current.speakerView ? aspect : 1,
+            });
+          if (tile === layout.focus)
+            return renderTile(tile, {
+              width:
+                wide && layout.thumbnails.length
+                  ? contentWidth - wideThumbnail - gap
+                  : "100%",
+              aspectRatio: aspect,
+            });
+          const people = layout.thumbnails.length;
+          return renderTile(
+            tile,
+            wide
+              ? {
+                  position: "absolute",
+                  top: (index - 1) * (wideThumbnail / aspect + gap),
+                  right: 0,
+                  width: wideThumbnail,
+                  aspectRatio: aspect,
+                }
+              : {
+                  width: Math.max(
+                    1,
+                    Math.floor((contentWidth - (people - 1) * gap) / people),
+                  ),
+                  aspectRatio: aspect,
+                },
+            () =>
+              updateView({
+                pinnedCamera:
+                  tile.source === "screen_share"
+                    ? undefined
+                    : {
+                        shareKey: layout.share!.key,
+                        identity: tile.participant.identity,
+                      },
+              }),
+          );
+        })}
+      </View>
       {layout.pages > 1 && !(layout.share && current.peopleHidden) && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <XGUIButton
