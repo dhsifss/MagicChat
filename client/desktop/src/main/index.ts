@@ -3,7 +3,7 @@ import { MeetingWindow } from "./meeting-window"
 import { MeetingSettingsView } from "./meeting-settings-view"
 import { integrationErrorMessage } from "../../../shared/integration-error"
 import { documentWorkspacePath } from "../../../shared/document-workspace"
-import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
+import { createRTCDisplayMediaHandler, orderDisplaySources } from "./rtc-display-capture"
 import { DesktopRTCSystem } from "./rtc-system"
 import { bindRTCSystemLifecycle } from "./rtc-system-lifecycle"
 import { createRTCIncomingWindow } from "./rtc-incoming-window"
@@ -1070,10 +1070,9 @@ void app.whenReady().then(async () => {
       isMainFrame: (frame) => frame === mainWindow?.webContents.mainFrame,
       selectSource: async () => {
         const { desktopCapturer, dialog } = await import("electron")
-        const sources = (await desktopCapturer.getSources({ types: ["screen", "window"] })).slice(
-          0,
-          8,
-        )
+        const sources = orderDisplaySources(
+          await desktopCapturer.getSources({ types: ["screen", "window"] }),
+        ).slice(0, 8)
         if (sources.length === 0) return undefined
         const { response } = await dialog.showMessageBox(mainWindow!, {
           type: "question",

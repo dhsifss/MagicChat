@@ -2,6 +2,8 @@ appId: chat.jiying.desktop.next
 productName: 即应
 artifactName: "Jiying-Desktop-Preview-${version}-win-${arch}.${ext}"
 asar: true
+asarUnpack:
+  - out/native/**/*
 electronDownload:
   mirrorOptions:
     mirror: https://npmmirror.com/mirrors/electron/

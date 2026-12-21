@@ -56,7 +56,9 @@ export function meetingMediaExecutor(post: (frame: Frame) => void) {
         break
       case 'screen':
         await port.screen(args?.enabled === true, args?.audio === true)
-        break
+        // A dismissed platform chooser is a successful no-op. Return the
+        // actual track state so Core does not mark an absent share enabled.
+        return typeof port.isScreenSharing === 'function' ? port.isScreenSharing() : null
       case 'screenAudioAllowed':
         await port.screenAudioAllowed?.(args?.enabled === true)
         break

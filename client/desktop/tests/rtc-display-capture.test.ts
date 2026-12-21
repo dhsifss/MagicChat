@@ -1,9 +1,38 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import type { DesktopCapturerSource } from "electron"
-import { createRTCDisplayMediaHandler } from "../src/main/rtc-display-capture.ts"
+import {
+  createRTCDisplayMediaHandler,
+  orderDisplaySources,
+} from "../src/main/rtc-display-capture.ts"
 
 const source = { id: "screen:1", name: "Screen" } as DesktopCapturerSource
+
+test("an expired capture callback is invoked once without an unhandled rejection", async () => {
+  const handler = createRTCDisplayMediaHandler({
+    platform: "darwin",
+    isMainFrame: () => true,
+    selectSource: async () => undefined,
+  })
+  let calls = 0
+  await handler({} as Parameters<typeof handler>[0], () => {
+    calls++
+    throw new Error("One-time callback was called more than once")
+  })
+  assert.equal(calls, 1)
+})
+
+test("display chooser lists screens before application windows", () => {
+  const sources = [
+    { id: "window:1", name: "Chat" },
+    { id: "screen:2", name: "Screen 2" },
+    { id: "screen:1", name: "Screen 1" },
+  ] as DesktopCapturerSource[]
+  assert.deepEqual(
+    orderDisplaySources(sources).map((item) => item.id),
+    ["screen:2", "screen:1", "window:1"],
+  )
+})
 for (const platform of ["win32", "darwin", "linux"]) {
   for (const audioRequested of [true, false])
     test(`display capture honors requested audio on ${platform} (audio=${audioRequested})`, async () => {

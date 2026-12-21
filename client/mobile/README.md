@@ -95,3 +95,11 @@ JPUSH_CHANNEL=development pnpm android
 华为、小米、OPPO、vivo 使用与 JPush SDK 相同的 `6.2.0` 官方厂商插件，仍由 JPush 统一发送。插件按构建环境条件打包，变量名见 `.env.example`：小米和 vivo 各需要 App ID/App Key，OPPO 需要 App ID/App Key/App Secret，华为需要下载的 `agconnect-services.json` 路径。任一通道只配置部分参数时构建会直接失败；没有配置的通道不会进入 APK。厂商服务端凭据仍只配置在极光控制台，不进入移动端或仓库。
 
 华为、小米、OPPO、vivo 通道都必须使用对应签名和真实设备执行杀进程 POC；小米、OPPO、vivo 的正式推送通常还要求应用已在对应应用市场上架。
+
+## 会议屏幕共享
+
+Android 支持通过系统 MediaProjection 授权发起屏幕共享；系统版本允许时可选择单个应用窗口。屏幕共享使用独立的前台服务，构建时必须启用 LiveKit 的 `enableScreenShareService` 并声明 `FOREGROUND_SERVICE_MEDIA_PROJECTION` 权限，因此此能力需要重新安装原生构建，不能仅通过更新网页启用。共享不采集设备播放音频，会议麦克风仍独立控制。
+
+系统停止共享时会同步更新会议按钮；取消授权保持未共享状态，可再次重试。离会期间返回的授权结果会立即停止采集。授权对话框由 Android 管理，应用不能保证主动关闭系统对话框。
+
+iOS 当前构建未配置 ReplayKit Broadcast Upload Extension 和 App Group，支持观看参会者的共享画面，暂不显示发起共享入口。移动浏览器按 `getDisplayMedia` 的实际可用性显示入口，不提供无效按钮。

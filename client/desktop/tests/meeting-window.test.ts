@@ -16,9 +16,17 @@ const browserCode = ts.transpileModule(
   await readFile(new URL("../src/main/meeting-browser-session.ts", import.meta.url), "utf8"),
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
 ).outputText
-function harness(interruptInitial = false) {
+
+function harness(interruptInitial = false, platform = "linux", env: Record<string, string> = {}) {
   const windows: any[] = []
   const network: any[] = []
+  const dialogs: any[] = []
+  const captureSources: any[] = []
+  let nativePlan: (executable: string, signal: AbortSignal) => Promise<any> = async () => undefined
+  const captureIPC = new Map<string, (event: any, mode: unknown) => void>()
+  const closeTimers = new Map<number, () => void>()
+  let nextTimer = 0
+  let closeChoice = 1
   let handlers: any = {}
   const isolated: any = {
     webRequest: {
@@ -32,18 +40,28 @@ function harness(interruptInitial = false) {
     setPermissionCheckHandler: (value: any) => {
       handlers.check = value
     },
-    setDisplayMediaRequestHandler: (value: any) => {
+    setDisplayMediaRequestHandler: (value: any, options: any) => {
       handlers.display = value
+      handlers.displayOptions = options
     },
     clearStorageData: async () => {},
   }
   class FakeWindow extends EventEmitter {
     destroyed = false
+    crashed = false
+    visible = false
+    files: string[] = []
+    pickerIPC = new Map<string, (event: any, index?: unknown) => any>()
+    hangActivity = false
     options: any
     urls: any[] = []
     contents = new EventEmitter()
     active: boolean | undefined = false
     mode: string | undefined
+    invitationHeight: number | undefined
+    cleanup?: () => Promise<void> = async () => {}
+    cleanupCalls = 0
+    legacyCloseCalls = 0
     sizes: number[][] = []
     account: string | null = "meeting-alice"
     webContents: any
@@ -54,20 +72,44 @@ function harness(interruptInitial = false) {
       this.webContents = Object.assign(this.contents, {
         id: 1,
         isDestroyed: () => this.destroyed,
+        isCrashed: () => this.crashed,
         mainFrame: {},
         getURL: () => this.urls.at(-1)?.url ?? "",
-        executeJavaScript: async (code: string) =>
-          code.includes("__magicMeetMediaMode")
-            ? { active: this.active, mode: this.mode }
-            : this.active,
+        executeJavaScript: async (code: string) => {
+          if (code.includes("__magicMeetClose")) {
+            if (!this.cleanup) return false
+            this.cleanupCalls++
+            await this.cleanup()
+            return true
+          }
+          if (this.hangActivity) return new Promise(() => {})
+          return code.includes("__magicMeetMediaMode")
+            ? { active: this.active, mode: this.mode, invitationHeight: this.invitationHeight }
+            : this.active
+        },
         executeJavaScriptInIsolatedWorld: async (_world: number, scripts: { code: string }[]) =>
           scripts[0].code.includes("/api/v1/me")
             ? { account: this.account, active: this.active !== false }
             : null,
+        ipc: {
+          handle: (channel: string, handler: any) => this.pickerIPC.set(channel, handler),
+        },
         setWindowOpenHandler: (value: any) => {
           handlers.popup = value
         },
+        close: ({ waitForBeforeUnload }: { waitForBeforeUnload: boolean }) => {
+          this.legacyCloseCalls++
+          if (waitForBeforeUnload && this.active) {
+            let allowed = false
+            this.contents.emit("will-prevent-unload", { preventDefault: () => (allowed = true) })
+            if (!allowed) return
+          }
+          this.destroy()
+        },
       })
+    }
+    async loadFile(path: string) {
+      this.files.push(path)
     }
     async loadURL(url: string, options: any = {}) {
       this.urls.push({ url, options })
@@ -110,7 +152,9 @@ function harness(interruptInitial = false) {
     getBounds() {
       return { x: 0, y: 0, width: 440, height: 360 }
     }
-    show() {}
+    show() {
+      this.visible = true
+    }
     focus() {}
     isDestroyed() {
       return this.destroyed
@@ -138,24 +182,60 @@ function harness(interruptInitial = false) {
   let layoutTick: (() => void) | undefined
   runInNewContext(code, {
     exports,
+    __dirname: "/app/main",
     URL,
     URLSearchParams,
+    Error,
     Buffer,
     AbortSignal,
+    AbortController,
+    setTimeout(fn: () => void) {
+      const id = ++nextTimer
+      closeTimers.set(id, fn)
+      return id
+    },
+    clearTimeout(id: number) {
+      closeTimers.delete(id)
+    },
     setInterval(fn: () => void, delay: number) {
       if (delay === 750) layoutTick = fn
       return setInterval(fn, delay)
     },
     clearInterval,
-    process: { platform: "linux" },
+    process: { platform, env },
     require(name: string) {
+      if (name === "node:path") return { join: (...paths: string[]) => paths.join("/") }
+      if (name === "node:os") return { release: () => "25.0.0" }
+      if (name === "./rtc-native-screen-picker")
+        return {
+          selectNativeScreenSource: (executable: string, signal: AbortSignal) =>
+            nativePlan(executable, signal),
+        }
+      if (name === "./rtc-windows-screen-picker")
+        return { selectWindowsScreenSource: (signal: AbortSignal) => nativePlan("windows", signal) }
       if (name.endsWith("/integration-error")) return { integrationErrorMessage }
       if (name === "node:crypto") return { randomUUID: () => "random-window" }
       if (name.endsWith("/meeting-page")) return { meetingPageURL }
-      if (name === "./rtc-display-capture") return { createRTCDisplayMediaHandler }
+      if (name === "./rtc-display-capture")
+        return {
+          createRTCDisplayMediaHandler,
+          orderDisplaySources: (sources: any[]) =>
+            [...sources].sort(
+              (a, b) => Number(b.id.startsWith("screen:")) - Number(a.id.startsWith("screen:")),
+            ),
+        }
+      if (name === "./rtc-linux-screen-picker")
+        return {
+          supportsX11ScreenPicker: () => env.XDG_SESSION_TYPE === "x11" && !env.WAYLAND_DISPLAY,
+          selectX11ScreenSource: (signal: AbortSignal) => nativePlan("x11", signal),
+        }
       if (name === "electron")
         return {
           BrowserWindow: FakeWindow,
+          ipcMain: {
+            handle: (channel: string, handler: any) => captureIPC.set(channel, handler),
+            removeHandler: (channel: string) => captureIPC.delete(channel),
+          },
           screen: { getDisplayMatching: () => ({ workAreaSize: { width: 1280, height: 800 } }) },
           session: { fromPartition: () => isolated },
           net: {
@@ -164,8 +244,14 @@ function harness(interruptInitial = false) {
               return { ok: true, json: async () => ({ code: "one-use-bootstrap" }) }
             },
           },
-          desktopCapturer: { getSources: async () => [] },
-          dialog: { showMessageBox: async () => ({ response: 0 }), showMessageBoxSync: () => 0 },
+          desktopCapturer: { getSources: async () => captureSources },
+          dialog: {
+            showMessageBox: async (_window: any, options: any) => {
+              dialogs.push(options)
+              return { response: closeChoice }
+            },
+            showMessageBoxSync: () => 0,
+          },
         }
       return requireModule(name)
     },
@@ -195,7 +281,17 @@ function harness(interruptInitial = false) {
     manager: new exports.MeetingWindow(),
     windows,
     network,
+    dialogs,
+    captureSources,
+    setNativePlan: (plan: typeof nativePlan) => {
+      nativePlan = plan
+    },
+    captureIPC,
+    closeTimers,
     credentials,
+    setCloseChoice: (choice: number) => {
+      closeChoice = choice
+    },
     layout: async () => {
       layoutTick?.()
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -205,6 +301,458 @@ function harness(interruptInitial = false) {
     },
   }
 }
+test("meeting capture supports switching between native desktop selection and previews", async () => {
+  const h = harness(false, "darwin")
+  try {
+    await h.manager.open(h.credentials)
+    const contents = h.windows[0].webContents
+    const configure = [...h.captureIPC.values()][0]
+    const sender = { sender: contents, senderFrame: contents.mainFrame }
+    assert.ok(
+      h.windows[0].options.webPreferences.additionalArguments.includes(
+        "--magicmeet-native-picker=true",
+      ),
+    )
+    assert.equal(h.handlers.displayOptions.useSystemPicker, false)
+    configure(sender, "preview")
+    assert.equal(h.handlers.displayOptions.useSystemPicker, false)
+    configure(sender, "native")
+    assert.equal(h.handlers.displayOptions.useSystemPicker, false)
+    assert.throws(() => configure({ ...sender, senderFrame: {} }, "preview"), /无效/)
+    assert.throws(() => configure({ ...sender, sender: {} }, "preview"), /无效/)
+    assert.throws(() => configure(sender, "bad-mode"), /无效/)
+  } finally {
+    h.manager.closeAll()
+    assert.equal(h.captureIPC.size, 0)
+  }
+})
+
+test("unsupported platforms offer preview capture without advertising native selection", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    assert.equal(h.handlers.displayOptions.useSystemPicker, false)
+    assert.ok(
+      window.options.webPreferences.additionalArguments.includes("--magicmeet-native-picker=false"),
+    )
+    assert.throws(
+      () =>
+        [...h.captureIPC.values()][0](
+          { sender: window.webContents, senderFrame: window.webContents.mainFrame },
+          "native",
+        ),
+      /不支持/,
+    )
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+function requestCapture(h: ReturnType<typeof harness>) {
+  const results: any[] = []
+  const { webContents } = h.windows[0]
+  const pending = h.handlers.display({ frame: webContents.mainFrame }, (value: any) =>
+    results.push(value),
+  )
+  return { pending, results }
+}
+
+function chooseSource(picker: any, id: string) {
+  assert.ok(picker?.visible, "preview should request explicit source selection")
+  picker.contents.emit(
+    "will-navigate",
+    { preventDefault() {} },
+    `magicmeet-picker://select?id=${encodeURIComponent(id)}`,
+  )
+}
+
+for (const platform of ["linux", "win32"]) {
+  test(`an older meeting page can share a full display on ${platform}`, async () => {
+    const h = harness(false, platform, { XDG_SESSION_TYPE: "x11" })
+    try {
+      await h.manager.open(h.credentials)
+      const window = h.windows[0]
+      assert.ok(
+        window.options.webPreferences.additionalArguments.includes(
+          "--magicmeet-native-picker=true",
+        ),
+      )
+      const source = { id: "screen:1:0", name: "Main screen" }
+      h.captureSources.push(source)
+      const { pending, results } = requestCapture(h)
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.deepEqual(results, [])
+      chooseSource(h.windows[1], source.id)
+      await pending
+      assert.deepEqual(results, [{ video: source }])
+    } finally {
+      h.manager.closeAll()
+    }
+  })
+}
+
+test("Linux only skips confirmation when Chromium marks the source as portal selected", async () => {
+  for (const [env, id, delegated] of [
+    [{ XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "wayland-0" }, "screen:1:0", false],
+    [{ XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }, "window:45:0", false],
+    [{ XDG_SESSION_TYPE: "wayland", WAYLAND_DISPLAY: "wayland-0" }, "window:45:0:s", true],
+  ] as const) {
+    const h = harness(false, "linux", env)
+    try {
+      await h.manager.open(h.credentials)
+      const source = { id, name: "Shared source" }
+      h.captureSources.push(source)
+      const { pending, results } = requestCapture(h)
+      await new Promise((resolve) => setImmediate(resolve))
+      if (delegated) assert.equal(h.windows.length, 1)
+      else {
+        assert.deepEqual(results, [])
+        chooseSource(h.windows[1], id)
+      }
+      await pending
+      assert.deepEqual(results, [{ video: source }])
+    } finally {
+      h.manager.closeAll()
+    }
+  }
+})
+
+for (const scenario of ["cancel", "failure", "failure-without-previews", "missing-target"]) {
+  test(`native picker ${scenario} takes the appropriate capture path`, async () => {
+    const h = harness(false, "win32")
+    try {
+      await h.manager.open(h.credentials)
+      const { webContents } = h.windows[0]
+      const configure = [...h.captureIPC.values()][0]
+      configure({ sender: webContents, senderFrame: webContents.mainFrame }, "native")
+      const source = { id: "screen:1:0", name: "Main screen" }
+      if (scenario !== "failure-without-previews") h.captureSources.push(source)
+      h.setNativePlan(async () => {
+        if (scenario === "cancel") return undefined
+        if (scenario === "missing-target") return { kind: "window", id: 55 }
+        throw new Error("无法打开窗口选择器，请使用预览卡片选择")
+      })
+      const { pending, results } = requestCapture(h)
+      await new Promise((resolve) => setImmediate(resolve))
+      if (scenario === "failure" || scenario === "missing-target") {
+        assert.deepEqual(results, [])
+        chooseSource(h.windows[1], source.id)
+        await pending
+        assert.deepEqual(results, [{ video: source }])
+        assert.deepEqual(h.dialogs, [])
+      } else {
+        await pending
+        assert.deepEqual(results, [{}])
+        assert.equal(h.windows.length, 1)
+        if (scenario === "cancel") assert.deepEqual(h.dialogs, [])
+        else assert.match(h.dialogs[0].message, /无法打开窗口选择器/)
+      }
+    } finally {
+      h.manager.closeAll()
+    }
+  })
+}
+
+test("meeting chooser opens a local page without encoding previews and limits access to its own frame", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const thumbnail = Buffer.alloc(160_000)
+    const encoded: string[] = []
+    const windowTitle = 'Chat <img src="unexpected">'
+    h.captureSources.push(
+      ...Array.from({ length: 18 }, (_, i) => {
+        const id = i === 17 ? "screen:1" : `window:${i + 1}`
+        return {
+          id,
+          name: i === 0 ? windowTitle : id,
+          thumbnail: {
+            toPNG: () => {
+              encoded.push(id)
+              return thumbnail
+            },
+          },
+        }
+      }),
+    )
+    const result: unknown[] = []
+    const pending = h.handlers.display(
+      { frame: h.windows[0].webContents.mainFrame, audioRequested: false },
+      (value: unknown) => result.push(value),
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    const picker = h.windows[1]
+    assert.equal(picker.urls.length, 0)
+    assert.match(picker.files[0], /meeting-preview[/]index\.html$/)
+    assert.equal(picker.visible, true)
+    const load = picker.pickerIPC.get("meeting-preview:load")!
+    assert.equal(load({ senderFrame: h.windows[0].webContents.mainFrame }), undefined)
+    const sender = { senderFrame: picker.webContents.mainFrame }
+    const cards = load(sender)
+    assert.equal(cards.length, 18)
+    assert.equal(cards[0].id, "screen:1")
+    assert.equal(cards[1].name, windowTitle)
+    assert.equal(cards[1].thumbnail, undefined)
+    assert.equal(encoded.length, 0)
+    assert.equal(load(sender, 50), undefined)
+    assert.equal(load(sender, 1), thumbnail)
+    assert.deepEqual(encoded, ["window:1"])
+    picker.contents.emit(
+      "will-navigate",
+      { preventDefault() {} },
+      "magicmeet-picker://select?id=window%3A1",
+    )
+    await pending
+    assert.deepEqual(result, [{ video: h.captureSources[0] }])
+    assert.equal(picker.destroyed, true)
+    assert.equal(load(sender, 2), undefined)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+for (const cancelBy of ["leave", "window-close", "renderer-crash"]) {
+  test(`preview picker is dismissed on ${cancelBy} and late clicks cannot start sharing`, async () => {
+    const h = harness()
+    try {
+      await h.manager.open(h.credentials)
+      const window = h.windows[0]
+      h.captureSources.push({
+        id: "window:1",
+        name: "Chat",
+        thumbnail: { toDataURL: () => "data:image/png;base64,test" },
+      })
+      const results: any[] = []
+      const pending = h.handlers.display({ frame: window.webContents.mainFrame }, (value: any) =>
+        results.push(value),
+      )
+      await new Promise((resolve) => setImmediate(resolve))
+      const picker = h.windows[1]
+      if (cancelBy === "window-close") window.destroy()
+      else if (cancelBy === "renderer-crash") window.contents.emit("render-process-gone")
+      else
+        [...h.captureIPC.values()][0](
+          { sender: window.webContents, senderFrame: window.webContents.mainFrame },
+          "cancel",
+        )
+      await pending
+      assert.equal(picker.destroyed, true)
+      assert.deepEqual(results, [{}])
+      picker.contents.emit(
+        "will-navigate",
+        { preventDefault() {} },
+        "magicmeet-picker://select?id=window%3A1",
+      )
+      assert.deepEqual(results, [{}])
+    } finally {
+      h.manager.closeAll()
+    }
+  })
+}
+
+test("leaving aborts native selection and ignores a late native source result", async () => {
+  const h = harness(false, "darwin")
+  try {
+    await h.manager.open(h.credentials)
+    let finish!: (value: any) => void
+    let signal!: AbortSignal
+    h.setNativePlan(async (_path, currentSignal) => {
+      signal = currentSignal
+      return new Promise((resolve) => {
+        finish = resolve
+      })
+    })
+    const window = h.windows[0]
+    const cancel = [...h.captureIPC.values()][0]
+    cancel({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, "native")
+    const results: any[] = []
+    const pending = h.handlers.display({ frame: window.webContents.mainFrame }, (value: any) =>
+      results.push(value),
+    )
+    await new Promise((resolve) => setImmediate(resolve))
+    cancel({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, "cancel")
+    assert.equal(signal.aborted, true)
+    finish({ kind: "window", id: 1 })
+    await pending
+    assert.deepEqual(results, [{}])
+    assert.equal(h.windows.length, 1)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+for (const timing of ["before-close", "during-close"]) {
+  test(`a renderer crash ${timing} offers a working force-close path`, async () => {
+    const h = harness()
+    try {
+      await h.manager.open(h.credentials)
+      const window = h.windows[0]
+      window.crashed = timing === "before-close"
+      window.hangActivity = true
+      window.emit("close", { preventDefault() {} })
+      if (timing === "during-close") {
+        window.crashed = true
+        window.contents.emit("render-process-gone")
+      }
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(h.dialogs.length, 1)
+      assert.match(h.dialogs[0].message, /无响应/)
+      assert.equal(window.destroyed, true)
+      assert.equal(window.cleanupCalls, 0)
+      assert.equal(h.closeTimers.size, 0)
+      assert.equal(window.contents.listenerCount("render-process-gone"), 0)
+    } finally {
+      h.manager.closeAll()
+    }
+  })
+}
+
+for (const phase of ["activity-check", "leave"]) {
+  test(`a hung ${phase} can cancel force-close and retry without getting stuck`, async () => {
+    const h = harness()
+    try {
+      await h.manager.open(h.credentials)
+      const window = h.windows[0]
+      window.active = true
+      window.hangActivity = phase === "activity-check"
+      if (phase === "leave") window.cleanup = () => new Promise(() => {})
+      window.emit("close", { preventDefault() {} })
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(window.destroyed, false)
+      assert.equal(h.closeTimers.size, 1)
+      h.setCloseChoice(0)
+      for (const timeout of h.closeTimers.values()) timeout()
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.match(h.dialogs.at(-1).message, /无响应/)
+      assert.equal(window.destroyed, false)
+      assert.equal(h.closeTimers.size, 0)
+      h.setCloseChoice(1)
+      window.emit("close", { preventDefault() {} })
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(h.closeTimers.size, 1)
+      for (const timeout of h.closeTimers.values()) timeout()
+      await new Promise((resolve) => setImmediate(resolve))
+      assert.equal(window.destroyed, true)
+      assert.equal(h.closeTimers.size, 0)
+    } finally {
+      h.manager.closeAll()
+    }
+  })
+}
+
+test("closing a meeting window waits for leave and coalesces repeated close clicks", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    window.active = true
+    let release!: () => void
+    window.cleanup = () =>
+      new Promise<void>((resolve) => {
+        release = resolve
+      })
+    let prevented = 0
+    const close = () =>
+      window.emit("close", {
+        preventDefault() {
+          prevented++
+        },
+      })
+    close()
+    close()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(prevented, 2)
+    assert.equal(window.cleanupCalls, 1)
+    assert.equal(window.destroyed, false)
+    release()
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(window.destroyed, true)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("an active meeting on a legacy page closes through beforeunload after one confirmation", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    window.active = true
+    window.cleanup = undefined
+    window.emit("close", { preventDefault() {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(h.dialogs.length, 1)
+    assert.equal(h.dialogs[0].type, "question")
+    assert.equal(window.cleanupCalls, 0)
+    assert.equal(window.legacyCloseCalls, 1)
+    assert.equal(window.destroyed, true)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("failed leave keeps the meeting window alive and permits a close retry", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    window.active = true
+    window.cleanup = async () => {
+      throw new Error("leave unavailable")
+    }
+    window.emit("close", { preventDefault() {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(window.destroyed, false)
+    window.cleanup = async () => {}
+    window.emit("close", { preventDefault() {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(window.destroyed, true)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+test("cancelling native close keeps the ongoing meeting and allows a later confirmation", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    window.active = true
+    h.setCloseChoice(0)
+    window.emit("close", { preventDefault() {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(window.destroyed, false)
+    assert.equal(window.cleanupCalls, 0)
+    h.setCloseChoice(1)
+    window.emit("close", { preventDefault() {} })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(window.destroyed, true)
+    assert.equal(window.cleanupCalls, 1)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+test("invitation content never resizes the window, while entering a meeting grows it once", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials, "/", { media_mode: "video" })
+    const window = h.windows[0]
+    for (const height of [650, 400, 1000, 350]) {
+      window.invitationHeight = height
+      await h.layout()
+    }
+    assert.equal(window.sizes.length, 0)
+    window.active = true
+    window.mode = "video"
+    await h.layout()
+    assert.deepEqual(window.sizes, [[960, 640]])
+    await h.layout()
+    assert.equal(window.sizes.length, 1)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
 test("new meeting windows authorize automatically and preserve the original launch parameters", async () => {
   const h = harness()
   await h.manager.open(h.credentials, "/", {
@@ -217,8 +765,8 @@ test("new meeting windows authorize automatically and preserve the original laun
   const destination = new URL(url.searchParams.get("return_to")!, url.origin)
   assert.equal(destination.searchParams.get("media_mode"), "audio")
   assert.equal(destination.searchParams.get("compact"), "1")
-  assert.equal(h.windows[0].options.width, 440)
-  assert.equal(h.windows[0].options.height, 360)
+  assert.equal(h.windows[0].options.width, 560)
+  assert.equal(h.windows[0].options.height, 580)
   assert.equal(
     destination.searchParams.get("conversation_id"),
     "11111111-1111-4111-8111-111111111111",
@@ -291,7 +839,7 @@ test("meeting window is isolated, keeps one live meeting and fences media permis
   await h.manager.open(h.credentials)
   const window = h.windows[0]
   assert.equal(window.options.webPreferences.nodeIntegration, false)
-  assert.equal(window.options.webPreferences.preload, undefined)
+  assert.match(window.options.webPreferences.preload, /meetingCapture\.cjs$/)
   assert.equal(window.options.webPreferences.backgroundThrottling, false)
   window.active = true
   await h.manager.open(h.credentials, "/meetings/11111111-1111-4111-8111-111111111111")
@@ -508,6 +1056,36 @@ test("audio and video calls grow after entering the room and respect subsequent 
     window.mode = "audio"
     await h.layout()
     assert.deepEqual(window.sizes.at(-1), [960, 640])
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("Windows offers both hover-window selection and preview cards", async () => {
+  const h = harness(false, "win32")
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    assert.ok(
+      window.options.webPreferences.additionalArguments.includes("--magicmeet-native-picker=true"),
+    )
+    let executable: string | undefined
+    h.setNativePlan(async (path) => {
+      executable = path
+      return { kind: "window", id: 55 }
+    })
+    h.captureSources.push({ id: "window:55:0", name: "Test window" })
+    const configure = [...h.captureIPC.values()][0]
+    configure({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, "native")
+    const results: any[] = []
+    await h.handlers.display(
+      { frame: window.webContents.mainFrame, audioRequested: true },
+      (value: any) => results.push(value),
+    )
+    assert.equal(executable, "windows")
+    assert.deepEqual(results, [{ video: h.captureSources[0], audio: "loopback" }])
+    configure({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, "preview")
+    assert.equal(h.handlers.displayOptions.useSystemPicker, false)
   } finally {
     h.manager.closeAll()
   }

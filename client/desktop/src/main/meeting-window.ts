@@ -1,14 +1,124 @@
 import { integrationErrorMessage } from "../../../shared/integration-error"
 import { randomUUID } from "node:crypto"
-import { BrowserWindow, desktopCapturer, dialog, screen } from "electron"
+import { join } from "node:path"
+import { release } from "node:os"
+import { BrowserWindow, desktopCapturer, dialog, ipcMain, screen, type WebContents } from "electron"
 import { acquireMeetingBrowser } from "./meeting-browser-session"
 import { type MeetingLaunch } from "../../../shared/meeting-page"
-import { createRTCDisplayMediaHandler } from "./rtc-display-capture"
+import { createRTCDisplayMediaHandler, orderDisplaySources } from "./rtc-display-capture"
+import { selectNativeScreenSource, type NativeScreenSelection } from "./rtc-native-screen-picker"
+import { selectWindowsScreenSource } from "./rtc-windows-screen-picker"
+import { selectX11ScreenSource, supportsX11ScreenPicker } from "./rtc-linux-screen-picker"
+
+class MeetingRendererUnavailable extends Error {}
+
+/** A crashed WebContents can stay alive and leave executeJavaScript pending. */
+async function executeBeforeClose(contents: WebContents, script: string) {
+  if (contents.isCrashed()) throw new MeetingRendererUnavailable()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let onGone: () => void = () => {}
+  try {
+    return await new Promise<unknown>((resolve, reject) => {
+      onGone = () => reject(new MeetingRendererUnavailable())
+      contents.once("render-process-gone", onGone)
+      timer = setTimeout(onGone, 10000)
+      contents.executeJavaScript(script).then(resolve, reject)
+    })
+  } finally {
+    clearTimeout(timer)
+    contents.removeListener("render-process-gone", onGone)
+  }
+}
+
+function selectDisplaySource(
+  parent: BrowserWindow,
+  sources: Electron.DesktopCapturerSource[],
+  signal: AbortSignal,
+): Promise<Electron.DesktopCapturerSource | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const picker = new BrowserWindow({
+      parent,
+      modal: true,
+      width: 820,
+      height: 620,
+      minWidth: 620,
+      minHeight: 420,
+      resizable: true,
+      show: false,
+      title: "共享屏幕",
+      backgroundColor: "#242424",
+      webPreferences: {
+        preload: join(__dirname, "../preload/meetingPreview.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    const finish = (source?: Electron.DesktopCapturerSource, error?: Error) => {
+      if (settled) return
+      settled = true
+      parent.removeListener("closed", cancel)
+      signal.removeEventListener("abort", cancel)
+      if (error) reject(error)
+      else resolve(source)
+      if (!picker.isDestroyed()) picker.destroy()
+    }
+    const cancel = () => finish()
+    const unavailable = () => finish(undefined, new Error("无法打开共享预览，请重试"))
+    parent.once("closed", cancel)
+    signal.addEventListener("abort", cancel, { once: true })
+    const navigate = (event: Electron.Event, url: string) => {
+      event.preventDefault()
+      if (!url.startsWith("magicmeet-picker://")) return
+      const target = new URL(url)
+      const action =
+        target.hostname === "cancel"
+          ? "cancel"
+          : target.hostname === "select"
+            ? target.searchParams.get("id")
+            : undefined
+      finish(action === "cancel" ? undefined : sources.find((source) => source.id === action))
+    }
+    picker.webContents.on("will-navigate", navigate)
+    picker.webContents.on("before-input-event", (event, input) => {
+      if (input.key === "Escape") {
+        event.preventDefault()
+        finish()
+      }
+    })
+    picker.webContents.setWindowOpenHandler(({ url }) => {
+      navigate({ preventDefault() {} } as Electron.Event, url)
+      return { action: "deny" }
+    })
+    picker.on("closed", () => finish())
+    picker.webContents.once("render-process-gone", unavailable)
+    picker.webContents.ipc.handle("meeting-preview:load", (event, index: unknown) => {
+      if (settled || event.senderFrame !== picker.webContents.mainFrame) return undefined
+      if (index === undefined) return sources.map(({ id, name }) => ({ id, name }))
+      if (typeof index === "number" && Number.isSafeInteger(index))
+        return sources[index]?.thumbnail.toPNG()
+      return undefined
+    })
+    void picker
+      .loadFile(join(__dirname, "../meeting-preview/index.html"))
+      .then(() => {
+        if (!settled) picker.show()
+      })
+      .catch(unavailable)
+  })
+}
 
 export class MeetingWindow {
   private entry: { targetId: string; origin: string; window: BrowserWindow } | undefined
   constructor(
     private readonly getTheme: () => Promise<"light" | "dark" | "system"> = async () => "system",
+    private readonly capturePreload = join(__dirname, "../preload/meetingCapture.cjs"),
+    private readonly captureHelper = join(
+      __dirname,
+      "../native/MagicChatScreenPicker.app/Contents/MacOS/MagicChatScreenPicker",
+    ).replace("app.asar/", "app.asar.unpacked/"),
   ) {}
 
   async syncTheme(theme: "light" | "dark" | "system") {
@@ -77,14 +187,26 @@ export class MeetingWindow {
     }
     const browser = acquireMeetingBrowser(credentials.targetId, origin)
     const isolated = browser.session
+    const captureChannel = `magicmeet:capture-mode:${randomUUID()}`
+    const osVersion = release().split(".").map(Number)
+    const nativePicker =
+      process.platform === "win32" ||
+      supportsX11ScreenPicker() ||
+      (process.platform === "darwin" &&
+        (osVersion[0] > 24 || (osVersion[0] === 24 && osVersion[1] >= 2)))
     const window = new BrowserWindow({
-      width: params?.media_mode === "audio" ? 440 : 560,
-      height: params?.media_mode === "audio" ? 360 : 440,
+      width: 560,
+      height: 580,
       minWidth: 360,
       minHeight: 320,
       title: "会议",
       show: false,
       webPreferences: {
+        preload: this.capturePreload,
+        additionalArguments: [
+          `--magicmeet-capture-channel=${captureChannel}`,
+          `--magicmeet-native-picker=${nativePicker}`,
+        ],
         session: isolated,
         contextIsolation: true,
         nodeIntegration: false,
@@ -150,27 +272,107 @@ export class MeetingWindow {
           permission,
         ),
     )
-    isolated.setDisplayMediaRequestHandler(
-      createRTCDisplayMediaHandler({
-        platform: process.platform,
-        isMainFrame: (frame) => trusted() && frame === contents.mainFrame,
-        selectSource: async () => {
-          const sources = (await desktopCapturer.getSources({ types: ["screen", "window"] })).slice(
-            0,
-            8,
-          )
-          if (!sources.length || !trusted()) return undefined
-          const choice = await dialog.showMessageBox(window, {
-            type: "question",
-            message: "选择要共享的屏幕或窗口",
-            buttons: [...sources.map((source) => source.name), "取消"],
-            cancelId: sources.length,
-            defaultId: sources.length,
+    let captureMode: "native" | "preview" = "preview"
+    let captureTask: AbortController | undefined
+    const cancelCapture = () => {
+      captureTask?.abort()
+      captureTask = undefined
+    }
+    contents.on("render-process-gone", cancelCapture)
+    contents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (!isMainFrame) return
+      cancelCapture()
+      if (!isSameDocument) captureMode = "preview"
+    })
+    const captureHandler = createRTCDisplayMediaHandler({
+      platform: process.platform,
+      isMainFrame: (frame) => trusted() && frame === contents.mainFrame,
+      onSelectionError: (error) => {
+        void dialog
+          .showMessageBox(window, {
+            type: "error",
+            message: integrationErrorMessage(error, "无法选择共享来源，请重试"),
           })
-          return trusted() ? sources[choice.response] : undefined
-        },
-      }),
-    )
+          .catch(() => undefined)
+      },
+      selectSource: async () => {
+        cancelCapture()
+        const task = new AbortController()
+        captureTask = task
+        try {
+          let selected: NativeScreenSelection | undefined
+          let nativeFailure: Error | undefined
+          if (captureMode === "native") {
+            try {
+              selected =
+                process.platform === "win32"
+                  ? await selectWindowsScreenSource(task.signal)
+                  : process.platform === "linux"
+                    ? await selectX11ScreenSource(task.signal)
+                    : await selectNativeScreenSource(this.captureHelper, task.signal)
+              if (!selected) return undefined
+            } catch (error) {
+              nativeFailure = new Error(integrationErrorMessage(error, "窗口选择失败，请重试"))
+            }
+          }
+          if (task.signal.aborted || !trusted()) return undefined
+          let sources: Electron.DesktopCapturerSource[]
+          try {
+            sources = orderDisplaySources(
+              await desktopCapturer.getSources({
+                types: ["screen", "window"],
+                thumbnailSize: { width: 320, height: 180 },
+                fetchWindowIcons: true,
+              }),
+            )
+          } catch {
+            // Electron also rejects getSources when the Wayland portal is dismissed.
+            if (nativeFailure && !task.signal.aborted && trusted()) throw nativeFailure
+            return undefined
+          }
+          if (task.signal.aborted || !trusted()) return undefined
+          if (!sources.length) {
+            if (nativeFailure) throw nativeFailure
+            return undefined
+          }
+          if (selected) {
+            const { kind, id } = selected
+            const source = sources.find((source) =>
+              kind === "screen"
+                ? source.display_id === String(id)
+                : source.id.startsWith(`window:${id}:`) && !source.id.endsWith(":s"),
+            )
+            if (source) return source
+          } else if (
+            process.platform === "linux" &&
+            sources.length === 1 &&
+            /^(screen|window):-?\d+:-?\d+:s$/.test(sources[0].id)
+          ) {
+            // Chromium marks sources picked via a delegated capture session with :s.
+            return sources[0]
+          }
+          const source = await selectDisplaySource(window, sources, task.signal)
+          return !task.signal.aborted && trusted() ? source : undefined
+        } finally {
+          if (captureTask === task) captureTask = undefined
+        }
+      },
+    })
+    isolated.setDisplayMediaRequestHandler(captureHandler, {
+      // The helper owns native UI so aborting a meeting can dismiss it.
+      useSystemPicker: false,
+    })
+    ipcMain.handle(captureChannel, (event, mode: unknown) => {
+      if (!trusted() || event.sender !== contents || event.senderFrame !== contents.mainFrame)
+        throw new Error("无效的共享窗口")
+      if (mode === "cancel") {
+        cancelCapture()
+        return
+      }
+      if (mode !== "native" && mode !== "preview") throw new Error("无效的共享方式")
+      if (mode === "native" && !nativePicker) throw new Error("当前系统不支持移动到窗口选择")
+      captureMode = mode
+    })
     let bootstrapping = false
     let initialNavigationReplaced = false
     let consumed = true
@@ -335,7 +537,75 @@ export class MeetingWindow {
     window.webContents.on("will-navigate", navigate)
     window.webContents.on("will-redirect", (event, url) => navigate(event, url, true))
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }))
+    let closingWindow = false
+    let confirmedLegacyClose = false
+    window.on("close", (event) => {
+      if (!trusted()) return
+      event.preventDefault()
+      if (closingWindow) return
+      closingWindow = true
+      void (async () => {
+        const active = await executeBeforeClose(contents, "window.__magicMeetActive")
+        if (window.isDestroyed()) return
+        if (active === true) {
+          const choice = await dialog.showMessageBox(window, {
+            type: "question",
+            message: "确定离开会议并关闭窗口？",
+            buttons: ["继续会议", "离开会议"],
+            cancelId: 0,
+            defaultId: 0,
+          })
+          if (choice.response !== 1 || window.isDestroyed()) return
+        }
+        // Keep the renderer alive until in-flight joins, media teardown and
+        // the authenticated leave have settled. Destroying on beforeunload
+        // aborts that request and leaves the account reserved on the server.
+        const cleanedUp = await executeBeforeClose(
+          contents,
+          `(async () => {
+          if (typeof window.__magicMeetClose !== 'function') return false;
+          await window.__magicMeetClose();
+          return true;
+        })()`,
+        )
+        if (window.isDestroyed()) return
+        if (cleanedUp === true) {
+          window.destroy()
+        } else {
+          // Older pages use Chromium's unload lifecycle instead of a cleanup hook.
+          confirmedLegacyClose = active === true
+          contents.close({ waitForBeforeUnload: true })
+        }
+      })()
+        .catch(async (error) => {
+          if (window.isDestroyed()) return
+          if (error instanceof MeetingRendererUnavailable || contents.isCrashed()) {
+            const choice = await dialog.showMessageBox(window, {
+              type: "warning",
+              message: "会议页面无响应，是否强制关闭窗口？",
+              detail: "强制关闭后，会议状态可能需要片刻才能释放。",
+              buttons: ["暂不关闭", "强制关闭"],
+              cancelId: 0,
+              defaultId: 0,
+            })
+            if (choice.response === 1 && !window.isDestroyed()) window.destroy()
+          } else {
+            await dialog.showMessageBox(window, {
+              type: "error",
+              message: integrationErrorMessage(error, "离开会议失败，请重试关闭窗口"),
+            })
+          }
+        })
+        .finally(() => {
+          closingWindow = false
+        })
+    })
     window.webContents.on("will-prevent-unload", (event) => {
+      if (confirmedLegacyClose) {
+        confirmedLegacyClose = false
+        event.preventDefault()
+        return
+      }
       if (
         dialog.showMessageBoxSync(window, {
           type: "question",
@@ -348,6 +618,9 @@ export class MeetingWindow {
         event.preventDefault()
     })
     window.on("closed", () => {
+      cancelCapture()
+      contents.removeListener("render-process-gone", cancelCapture)
+      ipcMain.removeHandler(captureChannel)
       clearInterval(layoutTimer)
       clearInterval(recoveryTimer)
       recoveryStopped = true

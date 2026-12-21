@@ -113,3 +113,9 @@ Windows 预览安装包输出到被 Git 忽略的 `dist/Jiying-Desktop-Preview-*
 Windows、macOS 和 Linux 共用官网 `/releases/version.json`，按 `windows`、`macos`、`linux-amd`、`linux-arm` 字段的 `build` 检查更新。保留 `build`、`version`、`url`（Windows EXE / macOS DMG / Linux AppImage）；Windows/macOS 可增加 `updateFeed`，指向官网 HTTPS `/releases/` 下以 `/` 结尾的发布目录，其中分别包含 `latest.yml` + EXE + EXE.blockmap，或 `latest-mac.yml` + ZIP + ZIP.blockmap。路径由清单动态决定，客户端仍会限制来源与元数据文件名并核对清单版本。发布目录需支持对大文件的 HTTP Range 请求，否则差分下载可能回退全量。没有 `updateFeed` 的旧清单仍按完整安装包流程工作。Windows 当前预览包未签名：可先发布这些更新制品，但**不要在官网 Windows 清单加入 `updateFeed`**；配置正式签名、在 `electron-builder.yml` 启用签名校验并验收真机更新后才启用差分下载。
 
 启动时自动检查一次；“关于”页可手动检查。有新版时用户确认下载并查看进度。带 `updateFeed` 的正式 Windows 包用 electron-updater 尝试差分下载，失败则下载完整安装包；点击“安装更新包”打开可见 NSIS 安装向导，客户端不主动退出。macOS 从 ZIP 准备自动更新，用户正常退出时安装，也可自行选择“现在重启更新”；无 `updateFeed` 时仍打开 DMG 手动替换。Linux 仍打开 AppImage 所在目录供手动替换。开发模式下不应测试真实安装操作。`pnpm pack:mac` 需要在 macOS 上执行；`pnpm pack:linux` 在 Linux 上执行。上述本地预览包不等同于经过平台签名、公证及真机验收的正式安装包。
+
+## 屏幕共享选择
+
+会议中的共享按钮沿用当前窗口上次选择的方式，旁边的箭头可切换方式。macOS 15.2 及以上支持系统窗口高亮选择和预览卡片；Windows 支持移动到真实窗口后点击选择和预览卡片，按 Esc 或右键取消。Linux X11 安装 `xwininfo` 后提供点击窗口选择，也可使用预览卡片；Wayland 由桌面环境的授权选择器决定可共享的屏幕或窗口。
+
+退出会议、导航离开会议页面、关闭会议窗口或渲染进程退出都会取消当前选择任务。取消后保持未共享状态，稍后返回的选择结果不能重新开启共享。系统权限拒绝和正常取消保持静默；设备故障仍显示错误。平台提供的选择方式不同，无法保证不同系统拥有完全一致的界面。

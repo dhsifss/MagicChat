@@ -5,7 +5,7 @@ import { allowedMeetingPageRequest } from "../src/infrastructure/rtc/page-reques
 
 const meeting = "11111111-1111-4111-8111-111111111111"
 const incoming = "22222222-2222-4222-8222-222222222222"
-function harness() {
+function harness(screenShare = false) {
   const state: any = {
     selected: { id: meeting, participants: [], allowed_actions: [] },
     sessions: [],
@@ -33,6 +33,7 @@ function harness() {
     refresh: async () => calls.push(["refresh"]),
     leave: async (value: boolean) => calls.push(["leave", value]),
     toggleMicrophone: async () => calls.push(["toggle"]),
+    toggleScreen: async () => calls.push(["screen"]),
   }
   const bridge = createMeetingPageBridge({
     channel: "channel-that-belongs-to-this-view",
@@ -42,6 +43,7 @@ function harness() {
       calls.push(["request", ...args])
       return { ok: true } as any
     },
+    supportsScreenShare: () => screenShare,
     resumeAudio: async () => {
       calls.push(["resumeAudio"])
     },
@@ -182,3 +184,22 @@ test("malformed page messages are ignored without rejecting the receiver", async
     await h.bridge.receive(raw, "https://meet.test/embed/native")
   assert.equal(h.calls.length, 0)
 })
+
+test("native sharing is advertised and dispatched only by capable hosts", async () => {
+  for (const enabled of [false, true]) {
+    const h = harness(enabled);
+    await h.receive("ready");
+    assert.equal(
+      h.messages.find((m) => m.kind === "state").capabilities.screenShare,
+      enabled,
+    );
+    await h.receive("toggleScreen");
+    assert.equal(
+      h.calls.some((call) => call[0] === "screen"),
+      enabled,
+    );
+    const result = h.messages.filter((m) => m.kind === "result").at(-1);
+    assert.equal(!!result.error, !enabled);
+    h.bridge.close();
+  }
+});

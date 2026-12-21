@@ -338,7 +338,7 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
     version: 1,
     status: 'ringing',
     kind: 'call',
-    media_mode: 'audio',
+    media_mode: 'video',
     connection: null,
     connections: [],
     participants: [
@@ -359,6 +359,8 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
   const media = []
   const disconnected = deferred()
   let lateDisconnect
+  let sharing = false
+  let cancelSharing = true
   const { client, calls } = await fixture(t, (op) => {
     if (op.url?.endsWith('/capabilities')) return { enabled: true, available: true }
     if (op.url?.includes('/meetings/active')) return { sessions: [snapshot], next_offset: 0 }
@@ -411,7 +413,8 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
     },
     microphone: async () => {},
     camera: async () => {},
-    screen: async () => {},
+    screen: async (enabled) => { sharing = cancelSharing ? false : enabled },
+    isScreenSharing: () => sharing,
   })
   t.after(release)
   await client.meetings.configureNative({ deviceId: 'runtime', ringDeviceId: 'installation' })
@@ -420,6 +423,13 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
   assert.equal(await client.meetings.control.accept(sessionId), 'accepted')
   assert.deepEqual(media, ['permission', 'connect'])
   assert.equal((await client.meetings.control.get()).mediaActive, true)
+  await client.meetings.control.toggleScreen()
+  assert.equal((await client.meetings.control.get()).screen, false, 'cancelled capture must stay off')
+  cancelSharing = false
+  await client.meetings.control.toggleScreen()
+  assert.equal((await client.meetings.control.get()).screen, true, 'retry should start capture')
+  await client.meetings.control.toggleScreen()
+  assert.equal((await client.meetings.control.get()).screen, false)
   snapshot = { ...snapshot, version: 4, status: 'ended', allowed_actions: [] }
   const refreshed = new Promise((resolve) => {
     const stop = client.subscribe((event) => {

@@ -21,7 +21,7 @@ const deferred = () => {
   })
   return { promise, resolve }
 }
-async function harness(platform: "native", nativeSystem: any = null) {
+async function harness(platform: "native", nativeSystem: any = null, os = "android") {
   const source = await readFile(
     new URL(`../src/features/rtc/rtc-media.${platform}.ts`, import.meta.url),
     "utf8",
@@ -37,6 +37,7 @@ async function harness(platform: "native", nativeSystem: any = null) {
   const events: string[] = []
   const plans: (() => Promise<void>)[] = []
   const cameraPlans: (() => Promise<void>)[] = []
+  const screenPlans: (() => Promise<void>)[] = []
   const audioPlans: (() => Promise<void>)[] = []
   const audioElements: any[] = []
   const cameraCalls: { room: Room; enabled: boolean }[] = []
@@ -55,6 +56,13 @@ async function harness(platform: "native", nativeSystem: any = null) {
       this.emit("AudioPlaybackStatusChanged")
     }
     localParticipant = {
+      isScreenShareEnabled: false,
+      getTrackPublication: () => undefined,
+      setScreenShareEnabled: async (enabled: boolean) => {
+        await screenPlans.shift()?.()
+        this.localParticipant.isScreenShareEnabled = enabled
+        this.emit(enabled ? "LocalTrackPublished" : "LocalTrackUnpublished")
+      },
       setMicrophoneEnabled: async (enabled: boolean, capture: unknown, publish: unknown) => {
         events.push(JSON.stringify({microphone: enabled, capture, publish}))
       },
@@ -103,7 +111,7 @@ async function harness(platform: "native", nativeSystem: any = null) {
         return { rtcMediaFailure, rtcSDKConnectOptions, rtcSDKReconnectPolicy }
       if (name === "expo-modules-core")
         return { requireOptionalNativeModule: () => nativeSystem }
-      if (name === "react-native") return { Platform: { OS: "android" } }
+      if (name === "react-native") return { Platform: { OS: os } }
       if (name === "expo-crypto") return {}
       if (name === "@livekit/react-native-webrtc")
         return {
@@ -126,7 +134,7 @@ async function harness(platform: "native", nativeSystem: any = null) {
             selectAudioOutput: async (id: string) => { events.push("route:" + id) },
           },
         }
-      if (name === "livekit-client") return { Room, RoomEvent: eventNames }
+      if (name === "livekit-client") return { Room, RoomEvent: eventNames, Track: { Source: { ScreenShareAudio: "screen_share_audio" } } }
       throw new Error(name)
     },
   })
@@ -143,6 +151,7 @@ async function harness(platform: "native", nativeSystem: any = null) {
     rooms,
     plans,
     cameraPlans,
+    screenPlans,
     cameraCalls,
     audioPlans,
     audioElements,
@@ -420,3 +429,57 @@ for (const platform of ["native"] as const) {
     assert.deepEqual(peers.map(p => p.audioTrackPublications.get("mic")!.isDesired), after)
   })
 }
+
+test("Android screen sharing tracks the OS state and stops after leaving during capture", async () => {
+  const h = await harness("native");
+  const changes: boolean[] = [];
+  await h.media.connect(
+    h.result,
+    () => {},
+    undefined,
+    (enabled: boolean) => changes.push(enabled),
+  );
+  assert.equal(h.media.supportsScreenShare(), true);
+  await h.media.screen(true);
+  assert.equal(h.media.isScreenSharing(), true);
+  h.rooms[0].localParticipant.isScreenShareEnabled = false;
+  h.rooms[0].emit("LocalTrackUnpublished");
+  assert.equal(changes.at(-1), false);
+  const gate = deferred();
+  h.screenPlans.push(() => gate.promise);
+  const pending = h.media.screen(true);
+  await flush();
+  await h.media.disconnect();
+  gate.resolve();
+  await pending;
+  assert.equal(h.rooms[0].localParticipant.isScreenShareEnabled, false);
+  assert.equal(h.media.isScreenSharing(), false);
+});
+
+test("Android screen share cancellation is a no-op and capture failures still reject", async () => {
+  const h = await harness("native");
+  await h.media.connect(h.result, () => {});
+  h.screenPlans.push(async () => {
+    // MediaStreamError copies the React Native Error's name and message only.
+    throw { name: "Error", message: "NotAllowedError" };
+  });
+  await h.media.screen(true);
+  assert.equal(h.media.isScreenSharing(), false);
+  h.screenPlans.push(async () => {
+    throw new Error("MediaProjection service failed");
+  });
+  await assert.rejects(h.media.screen(true), /MediaProjection/);
+  await h.media.screen(true);
+  assert.equal(h.media.isScreenSharing(), true);
+  h.screenPlans.push(async () => {
+    throw { name: "Error", message: "NotAllowedError" };
+  });
+  await assert.rejects(h.media.screen(false), { message: "NotAllowedError" });
+  await h.media.disconnect();
+});
+
+test("iOS does not advertise capture without a configured broadcast extension", async () => {
+  const h = await harness("native", null, "ios");
+  assert.equal(h.media.supportsScreenShare(), false);
+  await assert.rejects(h.media.screen(true), /不支持/);
+});

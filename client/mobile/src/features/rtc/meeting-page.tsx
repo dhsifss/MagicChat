@@ -57,6 +57,7 @@ function NativeMeetingPage({
       },
       speaker: (value) => media.speaker(value),
       resumeAudio: () => media.resumeAudio(),
+      supportsScreenShare: () => media.supportsScreenShare(),
       onReady: () => {
         setReady(true)
         setError("")

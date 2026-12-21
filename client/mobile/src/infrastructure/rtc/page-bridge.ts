@@ -16,6 +16,7 @@ export function createMeetingPageBridge(options: {
   copy: (text: string) => Promise<void>
   speaker: (enabled: boolean) => Promise<void>
   resumeAudio: () => Promise<void>
+  supportsScreenShare?: () => boolean
   onReady?: () => void
 }) {
   const { controller } = options
@@ -44,6 +45,7 @@ export function createMeetingPageBridge(options: {
       state: { ...state, selected },
       userId: controller.userId,
       microphoneRequest: controller.microphoneRequest(),
+      capabilities: { screenShare: options.supportsScreenShare?.() === true },
     })
   }
   const subscription = controller.subscribe(publish)
@@ -130,6 +132,10 @@ export function createMeetingPageBridge(options: {
           break
         case "toggleCamera":
           result = await controller.toggleCamera()
+          break
+        case "toggleScreen":
+          if (!options.supportsScreenShare?.()) throw new Error("当前客户端暂不支持发起屏幕共享")
+          result = await controller.toggleScreen()
           break
         case "resumeAudio":
           result = await options.resumeAudio()

@@ -1304,7 +1304,7 @@ impl Client {
             )
             .await?;
         }
-        self.call_media(op,json!({"enabled":next,"audio":p.is_object()&&p["removed"]!=true&&p["audio_blocked"]!=true})).await?;
+        let applied = self.call_media(op,json!({"enabled":next,"audio":p.is_object()&&p["removed"]!=true&&p["audio_blocked"]!=true})).await?;
         if !self.call_current(epoch) {
             return Ok(());
         }
@@ -1331,7 +1331,7 @@ impl Client {
             self.call_media("screenAudioAllowed",json!({"enabled":me.is_object()&&me["removed"]!=true&&me["audio_blocked"]!=true&&current["media_mode"]=="video"})).await?;
         }
         if self.call_current(epoch) {
-            self.call_publish(json!({op:next}));
+            self.call_publish(json!({op:if op == "screen" { applied.as_bool().unwrap_or(next) } else { next }}));
         }
         Ok(())
     }

@@ -21,7 +21,7 @@ import {
 } from "@livekit/react-native";
 import { mediaDevices } from "@livekit/react-native-webrtc";
 import * as Crypto from "expo-crypto";
-import { Room, RoomEvent } from "livekit-client";
+import { Room, RoomEvent, Track } from "livekit-client";
 import { Platform } from "react-native";
 import type { RTCJoinResult, RTCMediaPort } from "@/domain/rtc/rtc";
 
@@ -37,6 +37,8 @@ if (!globalThis.crypto?.getRandomValues)
 registerGlobals();
 
 export class MobileRTCMedia implements RTCMediaPort {
+  supportsScreenShare = () => Platform.OS === "android";
+  private onScreenShareChange?: (enabled: boolean) => void;
   private focus: AudioFocusLease | undefined;
   private disconnecting: Promise<void> | undefined;
   private cameraQueue = Promise.resolve();
@@ -46,7 +48,9 @@ export class MobileRTCMedia implements RTCMediaPort {
   private mainVideo: string | undefined;
   private subscriptionsReady = false;
   private audioParticipants: RemoteParticipant[] = [];
-  private audioPolicy = new RTCAudioSubscriptions(() => this.updateAudioSubscriptions());
+  private audioPolicy = new RTCAudioSubscriptions(() =>
+    this.updateAudioSubscriptions(),
+  );
   room: Room | null = null;
   private listeners = new Set<() => void>();
   private revision = 0;
@@ -82,6 +86,7 @@ export class MobileRTCMedia implements RTCMediaPort {
     result: RTCJoinResult,
     onDisconnect: () => void,
     onStateChange?: (event: RTCMediaEvent) => void,
+    onScreenShareChange?: (enabled: boolean) => void,
   ) {
     const closing = this.disconnect();
     const generation = this.connectionGeneration;
@@ -119,8 +124,20 @@ export class MobileRTCMedia implements RTCMediaPort {
         },
       });
       this.subscriptionsReady = false;
-      this.audioPolicy = new RTCAudioSubscriptions(() => this.updateAudioSubscriptions());
+      this.audioPolicy = new RTCAudioSubscriptions(() =>
+        this.updateAudioSubscriptions(),
+      );
       this.room = room;
+      this.onScreenShareChange = onScreenShareChange;
+      for (const event of [
+        RoomEvent.LocalTrackPublished,
+        RoomEvent.LocalTrackUnpublished,
+      ]) {
+        room.on(event, () => {
+          if (this.room === room)
+            this.onScreenShareChange?.(this.isScreenSharing());
+        });
+      }
 
       let notifiedSpeakers: string[] = [];
       room.on(RoomEvent.ActiveSpeakersChanged, () => {
@@ -202,6 +219,7 @@ export class MobileRTCMedia implements RTCMediaPort {
     this.focus = undefined;
     const room = this.room;
     this.room = null;
+    this.onScreenShareChange = undefined;
     const localTracks = [
       ...(room?.localParticipant.trackPublications?.values() ?? []),
     ].flatMap((publication) => (publication.track ? [publication.track] : []));
@@ -248,8 +266,53 @@ export class MobileRTCMedia implements RTCMediaPort {
       });
     await this.cameraQueue;
   }
-  async screen(_enabled: boolean) {
-    throw new Error("当前设备暂不支持屏幕共享");
+  isScreenSharing() {
+    return this.room?.localParticipant.isScreenShareEnabled ?? false;
+  }
+  async screenAudioAllowed(allowed: boolean) {
+    if (allowed) return;
+    const local = this.room?.localParticipant;
+    const track = local?.getTrackPublication(
+      Track.Source.ScreenShareAudio,
+    )?.track;
+    track?.stop();
+    if (track) await local!.unpublishTrack(track, true);
+  }
+  async screen(enabled: boolean) {
+    if (!this.supportsScreenShare())
+      throw new Error("当前客户端暂不支持发起屏幕共享");
+    const room = this.room;
+    const generation = this.connectionGeneration;
+    if (!room) return;
+    try {
+      // Android offers app-window selection on supported system versions.
+      // Keep shared audio separate from the meeting microphone.
+      await room.localParticipant.setScreenShareEnabled(enabled, {
+        audio: false,
+      });
+    } catch (error) {
+      if (
+        enabled &&
+        error &&
+        typeof error === "object" &&
+        "name" in error &&
+        (error.name === "NotAllowedError" ||
+          ((error.name === "Error" || error.name === "DOMException") &&
+            "message" in error &&
+            error.message === "NotAllowedError"))
+      ) {
+        // LiveKit's Android WebRTC wrapper keeps the message but drops the native code.
+        if (this.room === room) this.onScreenShareChange?.(false);
+        return;
+      }
+      throw error;
+    }
+    if (generation !== this.connectionGeneration || this.room !== room) {
+      if (enabled) await room.localParticipant.setScreenShareEnabled(false);
+      return;
+    }
+    this.onScreenShareChange?.(this.isScreenSharing());
+    this.changed();
   }
   setVisibleVideos(identities: string[], mainVideo?: string) {
     this.mainVideo = mainVideo;
@@ -258,14 +321,20 @@ export class MobileRTCMedia implements RTCMediaPort {
   }
   private updateAudioSubscriptions() {
     const room = this.room;
-    if (!this.subscriptionsReady || !room ||
-        room.localParticipant?.permissions?.canSubscribe === false) {
+    if (
+      !this.subscriptionsReady ||
+      !room ||
+      room.localParticipant?.permissions?.canSubscribe === false
+    ) {
       this.audioPolicy.clear();
       return;
     }
     applyRTCAudioSubscriptions(
       this.audioParticipants,
-      this.audioPolicy.select(this.audioParticipants, room.activeSpeakers ?? []),
+      this.audioPolicy.select(
+        this.audioParticipants,
+        room.activeSpeakers ?? [],
+      ),
     );
   }
   private updateSubscriptions() {
