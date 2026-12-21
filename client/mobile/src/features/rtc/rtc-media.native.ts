@@ -1,6 +1,7 @@
 import type { RemoteParticipant } from "livekit-client";
 import {
   applyRTCSubscriptions,
+  type RTCVideoTarget,
   applyRTCAudioSubscriptions,
   rtcCameraPublishOptions,
   rtcMicrophonePublishOptions,
@@ -44,7 +45,7 @@ export class MobileRTCMedia implements RTCMediaPort {
   private cameraQueue = Promise.resolve();
   private connectionGeneration = 0;
   private routeGeneration = 0;
-  private visibleVideos: string[] = [];
+  private visibleVideos: (string | RTCVideoTarget)[] = [];
   private mainVideo: string | undefined;
   private subscriptionsReady = false;
   private audioParticipants: RemoteParticipant[] = [];
@@ -314,9 +315,14 @@ export class MobileRTCMedia implements RTCMediaPort {
     this.onScreenShareChange?.(this.isScreenSharing());
     this.changed();
   }
-  setVisibleVideos(identities: string[], mainVideo?: string) {
+  setVisibleVideos(
+    identities: (string | RTCVideoTarget)[],
+    mainVideo?: string,
+  ) {
     this.mainVideo = mainVideo;
-    this.visibleVideos = [...new Set(identities.filter(Boolean))].slice(0, 9);
+    this.visibleVideos = identities.map((target) =>
+      typeof target === "string" ? target : { ...target },
+    );
     this.updateSubscriptions();
   }
   private updateAudioSubscriptions() {

@@ -46,6 +46,7 @@ export function rtcCameraPublishOptions(
 }
 
 type VideoPublication = {
+  trackSid?: string
   source: string
   isMuted: boolean
   isDesired: boolean
@@ -323,45 +324,63 @@ export function rtcMainVideo(
   )?.identity
 }
 
+export type RTCVideoTarget = {
+  identity: string
+  source: "camera" | "screen_share"
+  trackSid?: string
+  quality: 0 | 2
+}
+
 export function applyRTCSubscriptions(
   participants: Iterable<RemoteParticipant>,
-  visible: readonly string[],
+  visible: readonly (string | RTCVideoTarget)[],
   limit: number,
   microphones?: ReadonlySet<string>,
   mainVideo?: string,
 ) {
   const roster = [...participants]
   applyRTCAudioSubscriptions(roster, microphones)
-  const identities = new Set(visible.slice(0, limit))
-  const videos: {
-    publication: VideoPublication
-    subscribe: boolean
-    quality: 0 | 2
-  }[] = []
-  for (const participant of roster) {
-    const source = identities.has(participant.identity)
-      ? rtcVideoSource(participant.videoTrackPublications.values())
-      : null
-    let selected = false
-    for (const publication of participant.videoTrackPublications.values()) {
-      const subscribe =
-        !selected &&
-        source !== null &&
-        publication.source === source &&
-        !publication.isMuted
-      if (subscribe) selected = true
-      videos.push({
-        publication,
-        subscribe,
-        quality:
-          source === "screen_share" ||
-          identities.size === 1 ||
+  const byIdentity = new Map(roster.map((p) => [p.identity, p]))
+  const requested = new Map<VideoPublication, 0 | 2>()
+  const legacyIdentities = new Set(visible.filter((v) => typeof v === "string"))
+  for (const target of visible) {
+    if (requested.size >= limit) break
+    const participant = byIdentity.get(
+      typeof target === "string" ? target : target.identity,
+    )
+    // Local previews and avatar placeholders do not consume remote track slots.
+    if (!participant) continue
+    const source =
+      typeof target === "string"
+        ? rtcVideoSource(participant.videoTrackPublications.values())
+        : target.source
+    const publication = [...participant.videoTrackPublications.values()].find(
+      (p) =>
+        p.source === source &&
+        !p.isMuted &&
+        (typeof target === "string" ||
+          !target.trackSid ||
+          p.trackSid === target.trackSid),
+    )
+    if (!publication || requested.has(publication)) continue
+    requested.set(
+      publication,
+      typeof target === "string"
+        ? source === "screen_share" ||
+          legacyIdentities.size === 1 ||
           participant.identity === mainVideo
-            ? 2
-            : 0,
-      })
-    }
+          ? 2
+          : 0
+        : target.quality,
+    )
   }
+  const videos = roster.flatMap((participant) =>
+    [...participant.videoTrackPublications.values()].map((publication) => ({
+      publication,
+      subscribe: requested.has(publication),
+      quality: requested.get(publication) ?? 0,
+    })),
+  )
   // Update intent before SDK calls: subscription events can arrive synchronously.
   for (const { publication, subscribe, quality } of videos)
     rememberVideoSubscription(publication, subscribe, quality)

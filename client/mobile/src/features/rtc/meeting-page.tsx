@@ -41,6 +41,7 @@ function NativeMeetingPage({
   const [channel] = useState(() => Crypto.randomUUID())
   const [error, setError] = useState("")
   const [ready, setReady] = useState(false)
+  const [presenting, setPresenting] = useState(false)
   const bridge = useRef<ReturnType<typeof createMeetingPageBridge> | null>(null)
   useLayoutEffect(() => {
     const connected = createMeetingPageBridge({
@@ -85,8 +86,14 @@ function NativeMeetingPage({
   return (
     <View style={{ flex: 1 }}>
       {owns && session?.media_mode === "video" && (
-        <ScrollView style={{ flexGrow: 0, maxHeight: "40%" }}>
-          <RTCMediaView media={media} session={session} />
+        <ScrollView
+          style={{ flexGrow: 0, maxHeight: presenting ? "65%" : "40%" }}
+        >
+          <RTCMediaView
+            media={media}
+            session={session}
+            onSharingChange={setPresenting}
+          />
         </ScrollView>
       )}
       {error && (
