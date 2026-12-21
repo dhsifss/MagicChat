@@ -306,6 +306,15 @@ async function adminFixture(
       for await (const chunk of req) body += chunk;
       const permissions = JSON.parse(body);
       const target = resources.get(route.split("/")[1]!);
+      if (
+        route.startsWith("folders/") &&
+        permissions.grants.some(
+          (g: any) => g.principal_type === "group" && g.role === "admin",
+        )
+      ) {
+        respond(400, {});
+        return;
+      }
       target.permissions = permissions;
       if (fail(true)) return;
       respond(200, permissions);
@@ -426,7 +435,7 @@ test("admin URL rejects remote HTTP and embedded credentials", () => {
   assert.throws(() => new AdminClient("https://docs.invalid/path"), /origin/);
 });
 
-test("rich snapshots import as online documents and project groups receive editor grants", async (t) => {
+test("rich snapshots import as online documents and project groups receive document admin grants", async (t) => {
   const root = await fixture(t),
     input = source();
   const d = input.documents[1]!;
@@ -456,9 +465,10 @@ test("rich snapshots import as online documents and project groups receive edito
     new MarkdownIt().render(imported.value),
     "<p>前<s><strong>在线正文</strong></s>后</p>\n",
   );
-  assert.equal(methods.filter((m) => m === "PUT").length, 1);
+  assert.equal(methods.filter((m) => m === "PUT").length, 2);
+  assertPublished(input, resources);
   await stagePackage(root, client, true);
-  assert.equal(methods.filter((m) => m === "PUT").length, 1);
+  assert.equal(methods.filter((m) => m === "PUT").length, 2);
 });
 
 test("table block code is preserved in the source package and blocks all remote writes", async (t) => {
@@ -851,6 +861,20 @@ function assertPublished(input: Source, resources: Map<string, any>) {
       role: "editor",
     })),
   });
+  for (const d of input.documents.filter((d) => d.kind === "document")) {
+    const resource = [...resources.values()].find((r) => r.title === d.title);
+    const project = input.projects.find((p) => p.id === d.project_id)!;
+    if (project.personal) assert.equal(resource.permissions, undefined);
+    else
+      assert.deepEqual(resource.permissions, {
+        permission_mode: "inherit",
+        grants: project.groups.map((principal_id) => ({
+          principal_type: "group",
+          principal_id,
+          role: "admin",
+        })),
+      });
+  }
 }
 
 test("export killed mid-write or out of disk preserves failed package and recovers to a fresh path", async (t) => {
@@ -1095,4 +1119,68 @@ test("permission publication resumes after some knowledge bases are already gran
     );
   }
   await verifyStaged(root, client);
+});
+
+test("old imported packages require and receive document admin grants without recreating resources", async (t) => {
+  const root = await fixture(t),
+    input = source();
+  await exportPackage(input, root);
+  const { client, resources, methods } = await adminFixture(t, input, {
+    method: "PUT",
+    route: /^never$/,
+    remaining: 0,
+  });
+  await stagePackage(root, client, true);
+  const registryPath = join(root, "registry.json");
+  const registry = JSON.parse(await readFile(registryPath, "utf8"));
+  delete registry.document_grants;
+  for (const r of resources.values())
+    if (r.type !== "knowledge_base") delete r.permissions;
+  await writeFile(registryPath, JSON.stringify(registry));
+  const args = [
+    "finalize-check",
+    "--package",
+    root,
+    "--source",
+    join(root, "source.json"),
+    "--admin-url",
+    client.base,
+  ];
+  const incomplete = await runFaultCLI(args).done;
+  assert.notEqual(incomplete.code, 0);
+  assert.match(
+    incomplete.stderr,
+    /Missing document management permission receipt/,
+  );
+  const writes = methods.filter((m) => m === "PUT").length;
+  const creates = methods.filter((m) => m === "POST").length;
+  await stagePackage(root, client, false);
+  assert.equal(methods.filter((m) => m === "PUT").length, writes);
+  await stagePackage(root, client, true);
+  assertPublished(input, resources);
+  assert.equal(methods.filter((m) => m === "PUT").length, writes + 1);
+  assert.equal(methods.filter((m) => m === "POST").length, creates);
+  assert.equal((await runFaultCLI(args).done).code, 0);
+  await stagePackage(root, client, true);
+  assert.equal(methods.filter((m) => m === "PUT").length, writes + 1);
+});
+
+test("lost document admin grant response resumes and verifies the exact group role", async (t) => {
+  const root = await fixture(t),
+    input = source();
+  await exportPackage(input, root);
+  const { client, resources } = await adminFixture(t, input, {
+    method: "PUT",
+    route: /^documents\/.*\/permissions$/,
+    remaining: 1,
+    after: true,
+  });
+  await assert.rejects(stagePackage(root, client, true));
+  const partial = JSON.parse(
+    await readFile(join(root, "registry.json"), "utf8"),
+  );
+  assert.notEqual(partial.status, "imported");
+  assert.deepEqual(partial.document_grants, {});
+  await stagePackage(root, client, true);
+  assertPublished(input, resources);
 });

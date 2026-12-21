@@ -121,9 +121,18 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 			personalRoute = route
 			login(memberID).api(route, nil, 403)
 		} else {
-			if role := login(memberID).api(route, nil, 200)["role"]; role != "editor" {
+			if role := login(memberID).api(route, nil, 200)["role"]; role != "admin" {
 				t.Fatal("group member role", role)
 			}
+			member := login(memberID)
+			if obj(member.api(route, nil, 200)["rights"])["delete"] != true {
+				t.Fatal("group member missing document management permission")
+			}
+			key := kind + ":" + resource.ID
+			member.api("/knowledge/", M{"action": "trash-file", "key": key}, 200)
+			member.api(route, nil, 404)
+			member.api("/knowledge/", M{"action": "restore-file", "key": key}, 200)
+			member.api(route, nil, 200)
 		}
 	}
 	if richRoute == "" || personalRoute == "" {
@@ -146,5 +155,5 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 	removed = false
 	inactive = true
 	login(memberID).send(richRoute, nil, 403)
-	t.Log("PASS owner access, member editor/read/write, outsider denied, personal isolation, leave-group revocation and disabled-account rejection")
+	t.Log("PASS owner access, member admin/read/write/trash/restore, outsider denied, personal isolation, leave-group revocation and disabled-account rejection")
 }

@@ -7,6 +7,7 @@ import {
   digest,
   exportPackage,
   loadPackage,
+  projectDocumentPermissions,
   stagePackage,
   validateSource,
   verifyStaged,
@@ -112,6 +113,16 @@ try {
           };
           if (registry.grants?.[project.id] !== digest(JSON.stringify(grants)))
             throw new Error("Missing project permission receipt");
+          const documentHash = digest(
+            JSON.stringify(projectDocumentPermissions(project)),
+          );
+          for (const document of manifest.documents.filter(
+            (d) => d.project_id === project.id && d.kind === "document",
+          ))
+            if (registry.document_grants?.[document.id] !== documentHash)
+              throw new Error(
+                "Missing document management permission receipt; rerun import",
+              );
         }
         await verifyStaged(root, client);
         result = {

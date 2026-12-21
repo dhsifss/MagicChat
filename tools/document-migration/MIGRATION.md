@@ -1,6 +1,6 @@
 # 文档迁移命令
 
-当前目标是旧 Tiptap/Yjs 富文本与 Markdown 的正文、目录和项目权限迁移。富文本先转 Markdown，再通过 MagicDoc `POST /admin/v1/documents` 创建在线富文本文档；原 Markdown 通过 `/admin/v1/markdown` 保持 Markdown 类型。普通项目各创建一个知识库，项目所有者为库主，关联有效群组获得 editor 授权；个人文档进入所属用户的“我的文档”。
+当前目标是旧 Tiptap/Yjs 富文本与 Markdown 的正文、目录和项目权限迁移。富文本先转 Markdown，再通过 MagicDoc `POST /admin/v1/documents` 创建在线富文本文档；原 Markdown 通过 `/admin/v1/markdown` 保持 Markdown 类型。普通项目各创建一个知识库，项目所有者为库主，关联有效群组获得知识库 editor 授权，并对库内迁移文档设置 admin（可管理）授权；个人文档进入所属用户的“我的文档”。
 
 适用场景：MagicDoc 全新部署，旧 MagicChat 文档尚未绑定远端资源。发现远端绑定时表示来源不符合本次迁移前提，应核对数据；接管已存在的远端文档不属于本次交付范围。
 
@@ -10,12 +10,12 @@
 | ------------------------------------ | -------------------------------------------------- |
 | 有效普通项目                         | 一个知识库，项目名称作为库名                       |
 | 项目所有者 `OwnerUserID`             | 知识库所有者，即当前项目模型中的管理员             |
-| 项目关联的有效群组                   | 知识库 `group/editor` 授权；无群项目仅所有者可访问 |
+| 项目关联的有效群组                   | 知识库 `group/editor`，文档 `group/admin`；无群项目仅所有者可访问 |
 | 个人项目                             | 所属用户的“我的文档”，不额外创建项目目录或知识库   |
 | 原目录树                             | 目标根目录下的对应目录树                           |
 | 普通项目资源创建者 `CreatedByUserID` | 保留为创建者署名，不额外获得访问权                 |
 
-子目录和文档继承知识库权限；个人资源不设置群授权。个人项目存在有效群关联或创建者与所属用户不同会阻塞，不能擅自改变归属或访问范围。用户 UUID 必须对应同一 OIDC issuer 下的 sub，群 UUID 必须对应集成目录的群 ID。群成员变化由目标实时检查，不展开成固定个人授权；后续项目所有者、项目与群关联变更不会由一次性迁移自动同步。
+子目录继承知识库权限；库内迁移文档保持 `inherit`，并为项目关联群组添加直接 `admin`（可管理）授权，使群成员可以编辑、删除和恢复文档。MagicDoc 的群组不能设置为知识库管理员，因此不能直接把知识库 `group/editor` 改成 `group/admin`。个人资源不设置群授权。个人项目存在有效群关联或创建者与所属用户不同会阻塞，不能擅自改变归属或访问范围。用户 UUID 必须对应同一 OIDC issuer 下的 sub，群 UUID 必须对应集成目录的群 ID。群成员变化由目标实时检查，不展开成固定个人授权；后续项目所有者、项目与群关联变更不会由一次性迁移自动同步。
 
 迁移包由 `source.json`（原始正文及来源证据）、`manifest.json`（资源清单、产物摘要、阻塞和转换警告）、`content/`（转换产物）及导入时生成的 `registry.json`（目标映射与回执）组成。历史修订、评论和原始时间不还原为目标原生记录，应随数据库及对象存储备份保留。迁移不要求旧聊天卡片、收藏或旧 UUID 链接继续可用。
 
@@ -59,7 +59,7 @@ go build -o /tmp/document-migrate ./cmd/document-migrate
   --maintenance-confirmed --target-maintenance-confirmed --permissions-confirmed
 ```
 
-finalize 在源锁内重读来源，验证包处于 imported 状态、项目授权回执完整、目标归属及正文仍正确，然后在同一数据库事务中把所有包内冻结项目标记 completed。完成结果在数据库提交后才输出。旧文档数据保持不可写，不删除原数据；完成后的项目业务名称、群关联等可继续维护，但这些变化不自动同步 MagicDoc 的独立知识库权限。此后可按维护计划开放目标服务。
+finalize 在源锁内重读来源，验证包处于 imported 状态、项目和文档管理授权回执完整、目标归属及正文仍正确，然后在同一数据库事务中把所有包内冻结项目标记 completed。完成结果在数据库提交后才输出。旧文档数据保持不可写，不删除原数据；完成后的项目业务名称、群关联等可继续维护，但这些变化不自动同步 MagicDoc 的独立知识库权限。此后可按维护计划开放目标服务。
 
 尚未发布任何群权限且未完成的失败项目，可在目标副本仍隔离、旧保存任务已收敛的条件下执行 `abort`。参数与 freeze 相同，另需显式 `--project UUID` 和 `--target-maintenance-confirmed`。它只释放该项目的 frozen 状态，不删除或开放暂存副本。默认 import 先校验本地来源与已完成回执，再在任何远端调用前持久记录发布意图；记录意图后即使预检查或网络随后失败，也需恢复同一任务或人工核对，不能自动 abort。已经开始默认导入、处于 imported、留有群授权回执或 completed 的任务拒绝自动 abort，避免新旧双写。不要手动删除已完成的数据库保护记录；迁移回滚也会拒绝删除仍有保护记录的表。
 
@@ -91,7 +91,7 @@ finalize 在源锁内重读来源，验证包处于 imported 状态、项目授�
   --admin-url https://10.10.4.141:18085
 ```
 
-export 可加 `--project UUID`，import 必须使用相同筛选。import 加 `--stage` 时仅暂存，不发布群授权；默认先导入并核验正文，再对知识库 PUT 完整群授权并核对响应，保存授权回执，返回 `imported`。这表示导入及授权写入完成，不等于真实用户鉴权和业务切换验收完成，仍返回 `permissions_verified=false` 和 `user_acceptance_required=true`。完成后重跑不重置已记录授权。
+export 可加 `--project UUID`，import 必须使用相同筛选。import 加 `--stage` 时仅暂存，不发布群授权；默认先导入并核验正文，再对知识库 PUT 完整群组 editor 授权，对普通项目的迁移文档 PUT 群组 admin 授权并保留继承，逐项核对响应、保存授权回执后返回 `imported`。这表示导入及授权写入完成，不等于真实用户鉴权和业务切换验收完成，仍返回 `permissions_verified=false` 和 `user_acceptance_required=true`。完成后重跑不重置已记录授权。旧版已导入的迁移包可在维护窗口内，用相同来源、包目录和目标重跑 import，补齐文档管理授权；无需重新导出或创建资源。文档权限 PUT 会全量替换直接授权，维护前需核对导入后是否有人工授权变更。缺少文档管理授权回执时 finalize 会拒绝完成，提示先重跑 import。
 
 ## 内容转换与限制
 
@@ -115,7 +115,7 @@ import 持锁重读来源并比较导出摘要，变化则拒绝。对已 comple
 
 尚未实现跨批次统一登记簿、多维护域切换协调、历史评论归档及独立附件迁移。权限验证目前基于 PUT 响应，缺少独立 ACL 读取和真实用户验收；正式开放前需验证群成员、非成员及退群用户，再通过 finalize 确认完成，保持旧源不可写。
 
-目标部署需包含 MagicDoc [c7d949639ff7761809c78c6bffddb19ddd0f5098](https://github.com/chaitin/MagicDoc/tree/c7d949639ff7761809c78c6bffddb19ddd0f5098) 或等价更新，以保留同名 Markdown 原标题；旧版自动改名会被元数据核验拒绝。接口以对应版本的[管理员 API](https://github.com/chaitin/MagicDoc/blob/main/docs/admin-api.md)为准。
+目标部署需支持文档 `group/admin` 授权，例如 MagicDoc [8604ca15a29580005163148bad0d50e5727cd01e](https://github.com/chaitin/MagicDoc/tree/8604ca15a29580005163148bad0d50e5727cd01e) 或等价更新；同时需包含 [c7d949639ff7761809c78c6bffddb19ddd0f5098](https://github.com/chaitin/MagicDoc/tree/c7d949639ff7761809c78c6bffddb19ddd0f5098) 或等价更新，以保留同名 Markdown 原标题；旧版自动改名会被元数据核验拒绝。接口以对应版本的[管理员 API](https://github.com/chaitin/MagicDoc/blob/main/docs/admin-api.md)为准。
 
 ## 导出与导入失败后的恢复
 
@@ -134,7 +134,7 @@ MAGICDOC_MIGRATION_ISOLATED_ADMIN_URL=http://127.0.0.1:39185 \
   node tools/document-migration/scripts/check-admin-integration.mjs
 ```
 
-覆盖富文本在线导入、图片、合并表格、个人归属、同名文档、目录层级、循环引用、群授权、重复执行及提交后响应丢失的恢复。
+覆盖富文本在线导入、图片、合并表格、个人归属、同名文档、目录层级、循环引用、知识库群组编辑与文档群组管理授权、重复执行及提交后响应丢失的恢复。
 
 ## 本地模拟数据验收
 
@@ -143,4 +143,4 @@ python3 tools/document-migration/scripts/check-local-acceptance.py \
   --magicdoc-source /absolute/path/to/MagicDoc
 ```
 
-脚本自动创建并清理隔离 PostgreSQL，启动真实 MagicDoc 管理实现，检查迁移资源和模拟普通用户权限，再执行完整 Go 命令链。需预先安装工具依赖。测试使用模拟身份服务，不访问现有业务数据。模拟身份服务不验证真实 OIDC 登录及部署账号目录，正式开放前仍需真实账号权限验收。
+脚本自动创建并清理隔离 PostgreSQL，启动真实 MagicDoc 管理实现，检查迁移资源和模拟普通用户权限（包括群成员删除、恢复迁移文档），再执行完整 Go 命令链。需预先安装工具依赖。测试使用模拟身份服务，不访问现有业务数据。模拟身份服务不验证真实 OIDC 登录及部署账号目录，正式开放前仍需真实账号权限验收。

@@ -429,7 +429,20 @@ type Registry = {
   resources: Record<string, Receipt>;
   status: "staging" | "staged_unpublished" | "imported";
   grants?: Record<string, string>;
+  document_grants?: Record<string, string>;
 };
+// Group admins are supported on documents, but not on knowledge-base folders.
+export function projectDocumentPermissions(project: Project) {
+  return {
+    permission_mode: "inherit",
+    grants: project.groups.map((id) => ({
+      principal_type: "group",
+      principal_id: id,
+      role: "admin",
+    })),
+  };
+}
+
 export async function withPackageLock<T>(
   root: string,
   action: () => Promise<T>,
@@ -598,42 +611,63 @@ export async function stagePackage(
       await atomicJSON(path, registry);
     }
     await verifyStaged(root, client);
-    if (publish && !alreadyImported) {
-      registry.grants ??= {};
-      for (const p of manifest.projects.filter((p) => !p.personal)) {
-        const body = {
-          permission_mode: "restricted",
-          grants: p.groups.map((id) => ({
-            principal_type: "group",
-            principal_id: id,
-            role: "editor",
-          })),
-        };
+    if (publish) {
+      const applyPermissions = async (
+        receipts: Record<string, string>,
+        identity: string,
+        endpoint: string,
+        body: { permission_mode: string; grants: unknown[] },
+      ) => {
         const hash = digest(JSON.stringify(body));
-        if (registry.grants[p.id]) {
-          if (registry.grants[p.id] !== hash)
+        if (receipts[identity]) {
+          if (receipts[identity] !== hash)
             throw new Error("Project grants changed");
-          continue;
+          return;
         }
-        const result = await client.request(
-          "PUT",
-          `folders/${registry.resources[`project:${p.id}`]!.id}/permissions`,
-          body,
-        );
-        const sorted = (grants: unknown) =>
+        const result = await client.request("PUT", endpoint, body);
+        const sorted = (grants: unknown[]) =>
           JSON.stringify(
             (grants as any[])
               .map((g) => [g.principal_type, g.principal_id, g.role])
               .sort(),
           );
         if (
-          result.permission_mode !== "restricted" ||
+          result.permission_mode !== body.permission_mode ||
           !Array.isArray(result.grants) ||
           sorted(result.grants) !== sorted(body.grants)
         )
           throw new Error("Grant response mismatch");
-        registry.grants[p.id] = hash;
+        receipts[identity] = hash;
         await atomicJSON(path, registry);
+      };
+      registry.grants ??= {};
+      registry.document_grants ??= {};
+      for (const p of manifest.projects.filter((p) => !p.personal)) {
+        // Preserve existing knowledge-base grants when resuming a completed import.
+        if (!alreadyImported)
+          await applyPermissions(
+            registry.grants,
+            p.id,
+            `folders/${registry.resources[`project:${p.id}`]!.id}/permissions`,
+            {
+              permission_mode: "restricted",
+              grants: p.groups.map((id) => ({
+                principal_type: "group",
+                principal_id: id,
+                role: "editor",
+              })),
+            },
+          );
+        // Also upgrade old imported packages that only have folder editor grants.
+        for (const d of manifest.documents.filter(
+          (d) => d.project_id === p.id && d.kind === "document",
+        ))
+          await applyPermissions(
+            registry.document_grants,
+            d.id,
+            `documents/${registry.resources[`document:${d.id}`]!.id}/permissions`,
+            projectDocumentPermissions(p),
+          );
       }
       registry.status = "imported";
     } else if (!alreadyImported) registry.status = "staged_unpublished";

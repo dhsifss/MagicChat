@@ -105,7 +105,7 @@ def main():
                 output = run(["go", "test", "-overlay=" + str(overlay), "-count=1", "-run", "^TestMigratedResourceAcceptance$", "-v", "./..."], cwd=target, env=env)
                 if "--- PASS: TestMigratedResourceAcceptance" not in output:
                     raise RuntimeError("Authorization acceptance did not execute: " + output)
-                summary["checks"].append("migrated_resources_owner_member_edit_outsider_personal_isolation_leave_and_disabled")
+                summary["checks"].append("migrated_resources_owner_member_manage_trash_restore_outsider_personal_isolation_leave_and_disabled")
                 output = run(["go", "test", "-count=1", "-run", "^Test(Sharing|GroupsAndCards|MarkdownSameName)$", "-v", "./..."], cwd=target, env=env)
                 for test in ["TestSharing", "TestGroupsAndCards", "TestMarkdownSameName"]:
                     if f"--- PASS: {test}" not in output:
