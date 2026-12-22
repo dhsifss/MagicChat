@@ -4,6 +4,7 @@ import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
 import { buildSendTargetHref, parseSendTargetRequest, sendTargetScope, toggleSendTarget } from "../src/navigation/send-target.ts"
+import { nativeModalPresentation } from "../src/xgui/components/xgui-native-modal-state.ts"
 
 const source = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8")
 const session = { id: "server", url: "https://example.test", userId: "user", accessToken: "not-for-route" }
@@ -75,6 +76,7 @@ test("独立页header为返回/标题/发送，下方搜索列表，无预览、
       exports, React, Set, View: "View", FlatList: "FlatList", KeyboardAwareScreen: "KeyboardAwareScreen", AppHeader: "AppHeader",
       HalfScreenSearchInput: "Search", HalfScreenSelectionRow: "Row", ConversationAvatar: "Avatar", ContentState: "Empty", XGUIButton: "Button",
       Stack: { Screen: "StackScreen" }, Keyboard: { dismiss() {} },
+      nativeModalPresentation,
       useAuthenticatedSession: () => session, useXGUITheme: () => ({ colors: { background0: "header-bg", background2: "list-bg" } }),
       useClientData: () => ({ conversations: [
         { id: "a", name: "Alice", type: "direct" }, { id: "b", name: "Bob", type: "group" },

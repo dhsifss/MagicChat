@@ -37,6 +37,7 @@ import {
   useXGUITheme,
   useXGUIToast,
 } from "@/xgui"
+import { nativeModalPresentation } from "@/xgui/components/xgui-native-modal-state"
 
 const DESCRIPTION_MAX_LENGTH = 500
 
@@ -101,6 +102,7 @@ export function ConversationReportScreen() {
       const subscription = BackHandler.addEventListener(
         "hardwareBackPress",
         () => {
+          if (nativeModalPresentation.getSnapshot()) return false
           if (reasonSheetOpen || discardDialogOpen) return false
           requestBack()
           return true

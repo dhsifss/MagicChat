@@ -530,6 +530,7 @@ async function harness(
               v.principal_id === id || v.user_id === id,
           };
 
+        if (name === "@/xgui/components/xgui-overlay-host") return { XGUIOverlay: "XGUIOverlay" };
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
         if (name === "react")
           return {
@@ -539,6 +540,7 @@ async function harness(
             ],
             createContext: () => ({ Provider: "Provider" }),
             useMemo: (fn: () => unknown) => fn(),
+            useCallback: (fn: unknown) => fn,
             useSyncExternalStore: (
               _subscribe: unknown,
               snapshot: () => unknown,

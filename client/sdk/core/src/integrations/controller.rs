@@ -32,6 +32,7 @@ pub(super) struct Controller {
     running: Cell<bool>,
     epoch: Cell<u64>,
     operation: Cell<u64>,
+    muting: Cell<bool>,
     timer: Cell<u64>,
     refreshing: Mutex<()>,
     refresh_requested: Cell<bool>,
@@ -64,6 +65,7 @@ impl Default for Controller {
             running: Cell::new(false),
             epoch: Cell::new(0),
             operation: Cell::new(0),
+            muting: Cell::new(false),
             timer: Cell::new(0),
             refreshing: Mutex::new(()),
             refresh_requested: Cell::new(false),
@@ -1484,6 +1486,22 @@ impl Client {
         }
         let preempt = name == "leave";
         let v = self.call_value();
+        // Local microphone shutdown must remain available during a pending
+        // camera publication or system screen picker. Do not supersede the
+        // pending business operation or clear its busy state.
+        if name == "microphone" && v["busy"] == true && v["microphone"] == true {
+            if c.muting.replace(true) { return Ok(json!("ignored")); }
+            let epoch = c.epoch.get();
+            let result = self.call_media("microphone", json!({"enabled":false})).await;
+            c.muting.set(false);
+            if self.call_current(epoch) {
+                match result {
+                    Ok(_) => self.call_publish(json!({"microphone":false})),
+                    Err(e) => self.call_publish(json!({"error":reason(&e)})),
+                }
+            }
+            return Ok(Value::Null);
+        }
         if if preempt {
             v["leaving"] == true
         } else {

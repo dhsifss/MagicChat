@@ -109,10 +109,12 @@ export function RTCMediaView({
   media,
   session,
   onSharingChange,
+  visible = true,
 }: {
   media: MobileRTCMedia;
   session?: RTCSession;
   onSharingChange?: (sharing: boolean) => void;
+  visible?: boolean;
 }) {
   useSyncExternalStore(media.subscribe, media.getSnapshot);
   const { width } = useWindowDimensions();
@@ -176,8 +178,8 @@ export function RTCMediaView({
     (target) => target.quality === 2,
   )?.identity;
   useEffect(() => {
-    media.setVisibleVideos(JSON.parse(targets));
-  }, [targets, media]);
+    media.setVisibleVideos(visible ? JSON.parse(targets) : []);
+  }, [targets, media, visible]);
   useEffect(() => () => media.setVisibleVideos([]), [media]);
   const memberNames = new Map(
     session?.members.map((m) => [participantID(m), m.name]),

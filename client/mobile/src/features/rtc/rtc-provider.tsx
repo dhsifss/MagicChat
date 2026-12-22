@@ -11,17 +11,20 @@ import { useRealtime } from "@/realtime/realtime-context";
 import {
   createContext,
   useContext,
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Alert, AppState, Modal, View } from "react-native";
+import { Alert, AppState, Keyboard, View } from "react-native";
 import { Phone } from "lucide-react-native";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { CompactIconButton } from "@/components/buttons/compact-icon-button";
 import { XGUIButton, useXGUITheme } from "@/xgui";
+import { XGUIOverlay } from "@/xgui/components/xgui-overlay-host";
 import {
   RTCController,
   incomingRTCInvitations,
@@ -56,7 +59,10 @@ function createMeetingRuntime(
   const transport = createMeetingSession(sdk, device, getRTCRingDeviceID);
   const request: RTCTransport = transport.request;
   const controller = new RTCController(transport.ready, media, session.userId);
-  const module = { subscribe: controller.subscribe, getSnapshot: controller.getModuleSnapshot };
+  const module = {
+    subscribe: controller.subscribe,
+    getSnapshot: controller.getModuleSnapshot,
+  };
   return {
     scope: JSON.stringify([
       session.id,
@@ -77,6 +83,23 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
   if (!sdk) return <>{children}</>;
   return <ReadyMobileRTCProvider sdk={sdk}>{children}</ReadyMobileRTCProvider>;
 }
+function CallBackground({
+  hidden,
+  children,
+}: {
+  hidden: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <View
+      style={{ flex: 1 }}
+      accessibilityElementsHidden={hidden}
+      importantForAccessibility={hidden ? "no-hide-descendants" : "auto"}
+    >
+      {children}
+    </View>
+  );
+}
 
 function ReadyMobileRTCProvider({
   sdk,
@@ -96,6 +119,11 @@ function ReadyMobileRTCProvider({
     [session, generation, sdk],
   );
   const settings = settingsRuntime === runtime;
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const onOverlayVisibility = useCallback(
+    (visible: boolean) => setOverlayVisible(visible),
+    [],
+  );
   const setSettings = (value: boolean) =>
     setSettingsRuntime(value ? runtime : null);
   const configuration = useSyncExternalStore(
@@ -197,8 +225,8 @@ function ReadyMobileRTCProvider({
         moduleEnabled: configuration.enabled,
       }}
     >
-      {children}
-      <CallHost />
+      <CallBackground hidden={overlayVisible}>{children}</CallBackground>
+      <CallHost onVisibilityChange={onOverlayVisibility} />
     </Context.Provider>
   );
 }
@@ -240,7 +268,9 @@ export function useRTCConversationActions(
 }
 const emptySubscribe = () => () => {};
 const emptySnapshot = () => null;
-function CallHost() {
+function CallHost({
+  onVisibilityChange,
+}: { onVisibilityChange?: (visible: boolean) => void } = {}) {
   const runtime = useContext(Context)!;
   const { controller, media } = runtime;
   const state = useSyncExternalStore(
@@ -284,21 +314,26 @@ function CallHost() {
       controller.clearError();
     }
   }, [controller, state.error, session]);
-  if (!runtime.origin || !state.enabled || (!runtime.moduleEnabled && !owns))
-    return null;
-  if (!session && !runtime.settings) return null;
-  if (
+  const hidden = !!(
     state.minimized &&
     !runtime.settings &&
     (owns || !invitation || dismissedInvitation === invitationKey)
-  )
-    return (
-      <View style={{ position: "absolute", bottom: 28, right: 16 }}>
-        <XGUIButton size="mini" onPress={controller.restore}>
-          返回通话
-        </XGUIButton>
-      </View>
-    );
+  );
+  const available = !!(
+    runtime.origin &&
+    state.enabled &&
+    (runtime.moduleEnabled || owns) &&
+    (session || runtime.settings)
+  );
+  const visible = available && !hidden;
+  useLayoutEffect(() => {
+    if (visible) Keyboard.dismiss();
+  }, [visible]);
+  useLayoutEffect(() => {
+    onVisibilityChange?.(visible);
+    return () => onVisibilityChange?.(false);
+  }, [visible, onVisibilityChange]);
+  if (!available) return null;
   const dismiss = () => {
     if (runtime.settings) runtime.setSettings(false);
     else if (owns || invitation) {
@@ -307,32 +342,58 @@ function CallHost() {
     } else controller.close();
   };
   return (
-    <Modal visible animationType="slide" onRequestClose={dismiss}>
+    <XGUIOverlay
+      priority={1_000_000}
+      modal={visible}
+      onRequestClose={visible ? dismiss : undefined}
+    >
       <View
-        style={{ flex: 1, paddingTop: 50, backgroundColor: colors.background0 }}
+        accessibilityViewIsModal={visible}
+        pointerEvents="box-none"
+        style={{ position: "absolute", inset: 0, zIndex: 1000 }}
       >
+        {hidden && (
+          <View style={{ position: "absolute", top: 80, left: 8 }}>
+            <XGUIButton size="mini" onPress={controller.restore}>
+              返回通话
+            </XGUIButton>
+          </View>
+        )}
         <View
+          accessibilityViewIsModal={!hidden}
+          onAccessibilityEscape={dismiss}
+          pointerEvents={hidden ? "none" : "auto"}
           style={{
-            flexDirection: "row",
-            justifyContent: "flex-end",
-            padding: 8,
+            flex: 1,
+            display: hidden ? "none" : "flex",
+            paddingTop: 50,
+            backgroundColor: colors.background0,
           }}
         >
-          <XGUIButton size="mini" variant="secondary" onPress={dismiss}>
-            {owns ? "最小化" : "关闭"}
-          </XGUIButton>
+          <View
+            style={{
+              flexDirection: "row",
+              justifyContent: "flex-end",
+              padding: 8,
+            }}
+          >
+            <XGUIButton size="mini" variant="secondary" onPress={dismiss}>
+              {owns ? "最小化" : "关闭"}
+            </XGUIButton>
+          </View>
+          <MeetingPage
+            key={runtime.scope + ":" + runtime.origin + ":" + runtime.settings}
+            origin={runtime.origin}
+            controller={controller}
+            media={media}
+            request={runtime.request}
+            session={session ?? undefined}
+            settings={runtime.settings}
+            visible={!hidden}
+          />
         </View>
-        <MeetingPage
-          key={runtime.scope + ":" + runtime.origin + ":" + runtime.settings}
-          origin={runtime.origin}
-          controller={controller}
-          media={media}
-          request={runtime.request}
-          session={session ?? undefined}
-          settings={runtime.settings}
-        />
       </View>
-    </Modal>
+    </XGUIOverlay>
   );
 }
 export function RTCConversationButtons({

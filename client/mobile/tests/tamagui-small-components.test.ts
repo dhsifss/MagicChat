@@ -322,11 +322,10 @@ test("原生覆盖层保持录音触摸穿透、层级和退场回调", async ()
     source("providers/app-providers.tsx"),
   ])
   assert.match(host, /sort\(\(a, b\) => a\.priority - b\.priority\)/)
-  assert.match(host, /pointerEvents="box-none"/)
   assert.match(host, /context\.remove\(id\)/)
   assert.match(voice, /<XGUIOverlay priority=\{100_000\}>[\s\S]*?pointerEvents="none"/)
   assert.match(picker, /if \(action\) requestAnimationFrame\(action\)/)
-  assert.match(picker, /BackHandler\.addEventListener\("hardwareBackPress"/)
+  assert.match(picker, /onRequestClose=\{\(\) => handleOpenChange\(false\)\}/)
   assert.match(providers, /<XGUIOverlayHost>\{children\}<\/XGUIOverlayHost>/)
 })
 

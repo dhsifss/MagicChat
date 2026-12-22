@@ -4,7 +4,7 @@ import {
   MeetingLaunchContext as Context,
   useOpenMeeting as useOpen,
 } from "./rtc-launch-context"
-import { useContext, useEffect, useState, type ReactNode } from "react"
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { MeetingNotificationSettings } from "./meeting-notification-settings"
 import type { IntegrationClient } from "../../../../sdk/typescript/integrations"
 import { MeetingFrame } from "./meeting-frame"
@@ -30,10 +30,15 @@ export function RTCProvider({
     launch: Launch
   } | null>(null)
   const [page, setPage] = useState<{
+    id: number
     sdk: IntegrationClient | null
     url: string
     active: boolean
+    closing?: boolean
+    handoff?: boolean
+    next?: { id: number; url: string }
   } | null>(null)
+  const pageSequence = useRef(0)
   const launch =
     configuration && configuration.sdk === sdk ? configuration.launch : null
   useEffect(() => {
@@ -70,12 +75,15 @@ export function RTCProvider({
                 void sdk.meetings
                   .open({ path, params })
                   .then(({ url }) => {
-                    setPage((current) =>
-                      current?.sdk === sdk &&
-                      (current.active || current.url === url)
+                    const id = ++pageSequence.current
+                    setPage((current) => {
+                      if (current?.sdk === sdk && (current.closing || current.handoff))
+                        return { ...current, next: { id, url } }
+                      return current?.sdk === sdk &&
+                        (current.active || current.url === url)
                         ? current
-                        : { sdk, url, active: false }
-                    )
+                        : { id, sdk, url, active: false }
+                    })
                   })
                   .catch((reason) =>
                     setError(integrationErrorMessage(reason, "打开会议失败"))
@@ -88,9 +96,32 @@ export function RTCProvider({
       {children}
       {page?.sdk === sdk && (
         <MeetingFrame
-          key={page.url}
+          key={page.id}
           url={page.url}
-          onClose={() => setPage(null)}
+          onClose={() =>
+            setPage((current) =>
+              current?.id === page.id
+                ? current.next
+                  ? { ...current.next, sdk, active: false }
+                  : null
+                : current
+            )
+          }
+          onClosing={(closing) =>
+            setPage((current) =>
+              current?.id === page.id && current.closing !== closing
+                ? { ...current, closing }
+                : current
+            )
+          }
+          onHandoff={(handoff) =>
+            setPage((current) => {
+              if (current?.id !== page.id) return current
+              if (!handoff && !current.closing && !current.active && current.next)
+                return { ...current.next, sdk, active: false }
+              return { ...current, handoff }
+            })
+          }
           onActivity={(active) =>
             setPage((current) =>
               current?.sdk === sdk && current.url === page.url
@@ -99,6 +130,16 @@ export function RTCProvider({
             )
           }
         />
+      )}
+      {page?.sdk === sdk && (page.closing || page.handoff) && page.next && (
+        <p
+          role="status"
+          className="fixed top-4 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-background px-4 py-2 text-sm shadow-lg"
+        >
+          {page.handoff
+            ? "正在转移会议，随后打开新会议…"
+            : "正在结束上次会议，随后打开新会议…"}
+        </p>
       )}
       {error && <p role="alert">{error}</p>}
     </Context.Provider>
@@ -115,13 +156,14 @@ export function RTCButtons({
   return enabled && type === "direct" ? (
     <Button
       variant="ghost"
-      size="sm"
+      size="icon"
+      aria-label="语音通话"
+      title="语音通话"
       onClick={() =>
         open("/", { conversation_id: conversationId, media_mode: "audio" })
       }
     >
       <PhoneIcon className="size-4" aria-hidden />
-      语音通话
     </Button>
   ) : null
 }

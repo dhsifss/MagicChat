@@ -1,32 +1,33 @@
-import * as Clipboard from "expo-clipboard"
-import * as Crypto from "expo-crypto"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
-import { ScrollView, View } from "react-native"
-import { WebView } from "react-native-webview"
-import type { RTCController, RTCSession, RTCTransport } from "@/domain/rtc/rtc"
-import { createMeetingPageBridge } from "@/infrastructure/rtc/page-bridge"
-import type { MobileRTCMedia } from "./rtc-media"
-import { RTCMediaView } from "./rtc-media-view"
-import { Text } from "@/components/mi-sans-text"
-import { XGUIButton } from "@/xgui"
+import * as Clipboard from "expo-clipboard";
+import * as Crypto from "expo-crypto";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ScrollView, View } from "react-native";
+import { WebView } from "react-native-webview";
+import type { RTCController, RTCSession, RTCTransport } from "@/domain/rtc/rtc";
+import { createMeetingPageBridge } from "@/infrastructure/rtc/page-bridge";
+import type { MobileRTCMedia } from "./rtc-media";
+import { RTCMediaView } from "./rtc-media-view";
+import { Text } from "@/components/mi-sans-text";
+import { XGUIButton } from "@/xgui";
 
 type MeetingPageProps = {
-  origin: string
-  controller: RTCController
-  media: MobileRTCMedia
-  request: RTCTransport
-  session?: RTCSession
-  settings?: boolean
-}
+  origin: string;
+  controller: RTCController;
+  media: MobileRTCMedia;
+  request: RTCTransport;
+  session?: RTCSession;
+  settings?: boolean;
+  visible?: boolean;
+};
 export function MeetingPage(props: MeetingPageProps) {
-  const [attempt, setAttempt] = useState(0)
+  const [attempt, setAttempt] = useState(0);
   return (
     <NativeMeetingPage
       key={attempt}
       {...props}
       retry={() => setAttempt(attempt + 1)}
     />
-  )
+  );
 }
 function NativeMeetingPage({
   origin,
@@ -35,14 +36,17 @@ function NativeMeetingPage({
   request,
   session,
   settings = false,
+  visible = true,
   retry,
 }: MeetingPageProps & { retry: () => void }) {
-  const view = useRef<WebView>(null)
-  const [channel] = useState(() => Crypto.randomUUID())
-  const [error, setError] = useState("")
-  const [ready, setReady] = useState(false)
-  const [presenting, setPresenting] = useState(false)
-  const bridge = useRef<ReturnType<typeof createMeetingPageBridge> | null>(null)
+  const view = useRef<WebView>(null);
+  const [channel] = useState(() => Crypto.randomUUID());
+  const [error, setError] = useState("");
+  const [ready, setReady] = useState(false);
+  const [presenting, setPresenting] = useState(false);
+  const bridge = useRef<ReturnType<typeof createMeetingPageBridge> | null>(
+    null,
+  );
   useLayoutEffect(() => {
     const connected = createMeetingPageBridge({
       origin,
@@ -54,35 +58,35 @@ function NativeMeetingPage({
           `window.dispatchEvent(new MessageEvent('message',{data:${JSON.stringify(JSON.stringify(value))}}));true;`,
         ),
       copy: async (text) => {
-        await Clipboard.setStringAsync(text)
+        await Clipboard.setStringAsync(text);
       },
       speaker: (value) => media.speaker(value),
       resumeAudio: () => media.resumeAudio(),
       supportsScreenShare: () => media.supportsScreenShare(),
       onReady: () => {
-        setReady(true)
-        setError("")
+        setReady(true);
+        setError("");
       },
-    })
-    bridge.current = connected
+    });
+    bridge.current = connected;
     return () => {
-      connected.close()
-      if (bridge.current === connected) bridge.current = null
-    }
-  }, [origin, channel, controller, request, media])
+      connected.close();
+      if (bridge.current === connected) bridge.current = null;
+    };
+  }, [origin, channel, controller, request, media]);
   useEffect(() => {
-    if (ready) return
+    if (ready) return;
     const timer = setTimeout(
       () => setError("会议页面未能连接，请检查会议服务已更新且地址可访问。"),
       20000,
-    )
-    return () => clearTimeout(timer)
-  }, [ready])
-  const uri = origin + "/embed/native" + (settings ? "?settings=1" : "")
+    );
+    return () => clearTimeout(timer);
+  }, [ready]);
+  const uri = origin + "/embed/native" + (settings ? "?settings=1" : "");
   const owns =
     controller.getSnapshot().mediaActive ||
     controller.getSnapshot().recovering ||
-    (!!session && controller.isJoining(session.id))
+    (!!session && controller.isJoining(session.id));
   return (
     <View style={{ flex: 1 }}>
       {owns && session?.media_mode === "video" && (
@@ -93,6 +97,7 @@ function NativeMeetingPage({
             media={media}
             session={session}
             onSharingChange={setPresenting}
+            visible={visible}
           />
         </ScrollView>
       )}
@@ -112,7 +117,7 @@ function NativeMeetingPage({
                     setError(
                       reason instanceof Error ? reason.message : "离开会议失败",
                     ),
-                  )
+                  );
               }}
             >
               挂断通话
@@ -137,17 +142,17 @@ function NativeMeetingPage({
         injectedJavaScript={`window.__magicMeetHost=${JSON.stringify({ v: 1, channel })};window.dispatchEvent(new Event('magicmeet:host-ready'));true;`}
         onShouldStartLoadWithRequest={(request) => {
           try {
-            const url = new URL(request.url)
-            return url.origin === origin && url.pathname === "/embed/native"
+            const url = new URL(request.url);
+            return url.origin === origin && url.pathname === "/embed/native";
           } catch {
-            return false
+            return false;
           }
         }}
         onMessage={(event) => {
           void bridge.current?.receive(
             event.nativeEvent.data,
             event.nativeEvent.url,
-          )
+          );
         }}
         onLoadEnd={() => bridge.current?.publish()}
         onError={(event) =>
@@ -160,10 +165,10 @@ function NativeMeetingPage({
           setError("会议页面已停止，请重试；原生通话仍在运行")
         }
         onContentProcessDidTerminate={() => {
-          setError("会议页面已停止，可最小化后重新打开；原生通话仍在运行")
+          setError("会议页面已停止，可最小化后重新打开；原生通话仍在运行");
         }}
         style={{ flex: 1 }}
       />
     </View>
-  )
+  );
 }

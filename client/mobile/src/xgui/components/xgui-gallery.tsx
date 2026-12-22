@@ -3,7 +3,6 @@ import { Download } from "lucide-react-native"
 import { useEffect, useState, type ReactNode } from "react"
 import {
   Image,
-  Modal,
   Platform,
   Pressable,
   StyleSheet,
@@ -27,6 +26,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context"
 import { SvgUri, SvgXml } from "react-native-svg"
 
 import { XGUILoadingIcon } from "@/xgui/components/xgui-loading-icon"
+import { XGUINativeModal as Modal } from "./xgui-native-modal"
 
 export type XGUIGallerySource = {
   uri: string

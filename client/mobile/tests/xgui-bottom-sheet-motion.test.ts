@@ -17,13 +17,13 @@ test("选择器与半屏弹层均使用原生覆盖层和动画", async () => {
     source("src/xgui/components/xgui-sheet-motion.ts"),
   ])
 
-  assert.match(picker, /<XGUIOverlay priority=\{100_000\}>/)
+  assert.match(picker, /<XGUIOverlay priority=\{100_000\} onRequestClose=/)
   assert.match(picker, /Animated\.parallel\(\[/)
   assert.match(picker, /PanResponder\.create/)
   assert.match(picker, /onPress=\{cancel\}/)
   assert.doesNotMatch(picker, /from "tamagui"|<Sheet\b/)
 
-  assert.match(halfScreen, /<XGUIOverlay>/)
+  assert.match(halfScreen, /<XGUIOverlay onRequestClose=\{open \? requestClose : undefined\}>/)
   assert.match(halfScreen, /Animated\.sequence\(\[/)
   assert.match(halfScreen, /Animated\.spring\(panelTranslateY/)
   assert.match(halfScreen, /toValue: -8/)
@@ -94,7 +94,7 @@ test("ActionSheet 延迟动作在关闭动画完成后执行并阻止重复提�
 
   assert.match(sheet, /actionLockedRef\.current/)
   assert.match(sheet, /const deferUntilClosed =\s+action\.deferUntilClosed === true/)
-  assert.match(sheet, /<XGUIOverlay>/)
+  assert.match(sheet, /<XGUIOverlay onRequestClose=\{open \? requestClose : undefined\}>/)
   assert.match(sheet, /new Animated\.Value\(windowHeight\)/)
   assert.match(sheet, /useState\(presentationOpen\)/)
   assert.match(sheet, /panelTranslateY\.stopAnimation\(\)/)

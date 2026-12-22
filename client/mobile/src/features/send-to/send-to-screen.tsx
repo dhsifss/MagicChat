@@ -25,6 +25,7 @@ import {
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider"
 import { useClientData } from "@/providers/client-data-provider"
 import { XGUIButton, useXGUITheme } from "@/xgui"
+import { nativeModalPresentation } from "@/xgui/components/xgui-native-modal-state"
 import { useSendToConversations } from "./use-send-to-conversations"
 
 export function SendToScreen() {
@@ -74,7 +75,9 @@ function SendToContent({ request, onBack }: {
   const { submitting, send } = useSendToConversations(request, onBack)
 
   useFocusEffect(useCallback(() => {
-    const subscription = BackHandler.addEventListener("hardwareBackPress", () => submitting)
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () =>
+      nativeModalPresentation.getSnapshot() ? false : submitting
+    )
     return () => subscription.remove()
   }, [submitting]))
 

@@ -22,6 +22,7 @@ function harness(initialFrame: Frame) {
   runInNewContext(code + "\nexports.renderToast = XGUIToastView;", {
     exports,
     require(name: string) {
+      if (name === "./xgui-native-modal") return { XGUINativeModal: "Modal" }
       if (name === "react") return { createContext: () => ({}) }
       if (name === "react/jsx-runtime") return { jsx: (type: string, props: Record<string, unknown>) => ({ type, props }), jsxs: (type: string, props: Record<string, unknown>) => ({ type, props }) }
       if (name === "react-native") return { Modal: "Modal", View: "View", StyleSheet: { create: (style: unknown) => style } }

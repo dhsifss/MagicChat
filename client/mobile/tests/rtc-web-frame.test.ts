@@ -111,3 +111,105 @@ for (const [protocol, origin, embedded] of [
     }
   });
 }
+
+test("mobile Web hides during cleanup but keeps its guard through timeout and retry", () => {
+  const states: any[] = [],
+    refs: any[] = [],
+    effects: any[] = [];
+  let cursor = 0,
+    refCursor = 0,
+    effectCursor = 0;
+  let receive: (event: any) => void = () => {};
+  const timers = new Map<number, () => void>();
+  let timerID = 0;
+  const changes: boolean[] = [],
+    activities: boolean[] = [];
+  const exports: any = {};
+  const jsx = (type: unknown, props: unknown) => ({ type, props });
+  runInNewContext(code, {
+    exports,
+    URL,
+    location: { protocol: "https:", origin: "https://chat.test" },
+    window: {
+      addEventListener: (_: string, fn: any) => {
+        receive = fn;
+      },
+      removeEventListener() {},
+    },
+    setTimeout: (fn: () => void) => {
+      timers.set(++timerID, fn);
+      return timerID;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
+    require(name: string) {
+      if (name === "react")
+        return {
+          useRef(initial: unknown) {
+            const i = refCursor++;
+            return (refs[i] ??= { current: initial });
+          },
+          useState(initial: unknown) {
+            const i = cursor++;
+            if (!(i in states)) states[i] = initial;
+            return [
+              states[i],
+              (v: any) => {
+                states[i] = typeof v === "function" ? v(states[i]) : v;
+              },
+            ];
+          },
+          useEffect(fn: () => any, deps: unknown[]) {
+            const i = effectCursor++,
+              old = effects[i];
+            if (!old || deps.some((v, j) => old.deps[j] !== v)) {
+              old?.cleanup?.();
+              effects[i] = { deps, cleanup: fn() };
+            }
+          },
+        };
+      if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+      if (name === "@/xgui")
+        return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
+      throw new Error(name);
+    },
+  });
+  const source = {};
+  const props = {
+    url: "https://meet.test/",
+    onClose() {},
+    onActivity: (active: boolean) => activities.push(active),
+    onClosing: (closing: boolean) => changes.push(closing),
+  };
+  const render = () => {
+    cursor = refCursor = effectCursor = 0;
+    return exports.MeetingWebFrame(props);
+  };
+  let tree = render();
+  refs[0].current = { contentWindow: source };
+  const send = (kind: string, data = {}, origin = "https://meet.test") =>
+    receive({ origin, source, data: { kind, ...data } });
+  send("magicmeet:closing", {}, "https://evil.test");
+  assert.deepEqual(changes, []);
+  send("magicmeet:closing");
+  tree = render();
+  assert.equal(tree.props.style.display, "none");
+  assert.ok(tree.props.children.some((n: any) => n?.type === "iframe"));
+  send("magicmeet:status", { active: false });
+  assert.deepEqual(activities, []);
+  [...timers.values()][0]();
+  tree = render();
+  assert.equal(tree.props.style.display, "flex");
+  assert.deepEqual(
+    changes,
+    [true],
+    "timeout must not release provider cleanup ownership",
+  );
+  send("magicmeet:close-failed");
+  tree = render();
+  assert.equal(tree.props.style.display, "flex");
+  assert.deepEqual(changes, [true]);
+  send("magicmeet:closing");
+  tree = render();
+  assert.equal(tree.props.style.display, "none");
+  assert.ok(changes.every(Boolean));
+});

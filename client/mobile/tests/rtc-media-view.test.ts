@@ -125,6 +125,7 @@ function harness(count = 15) {
     media,
     session: { id: "session", members: [], connections: [] },
     onSharingChange: (active: boolean) => sharing.push(active),
+    visible: true,
   };
   let tree: any;
   function render() {
@@ -160,6 +161,10 @@ function harness(count = 15) {
   render();
   return {
     peers,
+    visibility(visible: boolean) {
+      props.visible = visible;
+      render();
+    },
     subscriptions,
     sharing,
     nodes: () => nodes(tree),
@@ -399,5 +404,17 @@ test("a pending local share does not consume a remote gallery subscription slot"
   );
   assert.equal(h.subscriptions.at(-1)!.length, 10);
   assert.equal(screen.isDesired, false);
+  h.unmount();
+});
+
+test("hiding releases subscriptions without resetting the selected share or people page", () => {
+  const h = harness();
+  h.press("下一页");
+  h.press("放大p14");
+  const before = JSON.stringify(h.subscriptions.at(-1));
+  h.visibility(false);
+  assert.equal(h.subscriptions.at(-1)!.length, 0);
+  h.visibility(true);
+  assert.equal(JSON.stringify(h.subscriptions.at(-1)), before);
   h.unmount();
 });

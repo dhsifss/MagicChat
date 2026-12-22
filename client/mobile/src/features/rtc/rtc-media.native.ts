@@ -43,6 +43,7 @@ export class MobileRTCMedia implements RTCMediaPort {
   private focus: AudioFocusLease | undefined;
   private disconnecting: Promise<void> | undefined;
   private cameraQueue = Promise.resolve();
+  private microphoneIntent = 0;
   private connectionGeneration = 0;
   private routeGeneration = 0;
   private visibleVideos: (string | RTCVideoTarget)[] = [];
@@ -245,12 +246,25 @@ export class MobileRTCMedia implements RTCMediaPort {
 
   async microphone(enabled: boolean) {
     const room = this.room;
-    await this.focus?.run(async () => {
+    const focus = this.focus;
+    const intent = ++this.microphoneIntent;
+    if (!room || !focus?.current()) return;
+    // Muting releases capture and does not configure audio focus. Do not queue
+    // it behind an unrelated camera publication or an unanswered native picker.
+    if (!enabled) {
+      await room.localParticipant.setMicrophoneEnabled(false);
+      this.changed();
+      return;
+    }
+    await focus.run(async () => {
+      if (this.room !== room || intent !== this.microphoneIntent) return;
       await room?.localParticipant.setMicrophoneEnabled(
         enabled,
         undefined,
         rtcMicrophonePublishOptions(),
       );
+      if (this.room !== room || intent !== this.microphoneIntent)
+        await room.localParticipant.setMicrophoneEnabled(false);
     });
     this.changed();
   }

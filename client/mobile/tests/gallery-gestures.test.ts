@@ -51,6 +51,7 @@ function renderer() {
   runInNewContext(code, {
     exports,
     require(name: string) {
+      if (name === "./xgui-native-modal") return { XGUINativeModal: "Modal" }
       if (name === "react") return { useEffect: (callback: Function) => effects.push(callback) }
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
       if (name === "react-native") return {

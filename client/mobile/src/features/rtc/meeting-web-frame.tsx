@@ -6,15 +6,25 @@ export function MeetingWebFrame({
   url,
   onClose,
   onActivity,
+  onClosing,
 }: {
   url: string;
   onClose: () => void;
   onActivity?: (active: boolean) => void;
+  onClosing?: (closing: boolean) => void;
 }) {
   const { colors } = useXGUITheme();
   const frame = useRef<HTMLIFrameElement>(null);
   const [minimized, setMinimized] = useState(false);
   const [closing, setClosing] = useState(false);
+  // Retry visibility must not allow a new launch to discard pending cleanup.
+  const cleanupPending = useRef(false);
+  const beginClosing = () => {
+    cleanupPending.current = true;
+    setClosing(true);
+    setError("");
+    onClosing?.(true);
+  };
   const [error, setError] = useState("");
   const origin = new URL(url).origin;
   useEffect(() => {
@@ -25,11 +35,12 @@ export function MeetingWebFrame({
       )
         return;
       if (event.data?.kind === "magicmeet:closed") onClose();
+      if (event.data?.kind === "magicmeet:closing") beginClosing();
       if (
         event.data?.kind === "magicmeet:status" &&
         typeof event.data.active === "boolean"
       )
-        onActivity?.(event.data.active);
+        if (!cleanupPending.current) onActivity?.(event.data.active);
       if (event.data?.kind === "magicmeet:close-failed") {
         setClosing(false);
         setError("未能离开会议，请在会议页面重试。");
@@ -37,7 +48,7 @@ export function MeetingWebFrame({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [origin, onClose, onActivity]);
+  }, [origin, onClose, onActivity, onClosing]);
   useEffect(() => {
     if (!closing) return;
     const timer = setTimeout(() => {
@@ -86,7 +97,7 @@ export function MeetingWebFrame({
         zIndex: 10000,
         background: colors.background0,
         color: colors.textPrimary,
-        display: "flex",
+        display: closing && !error ? "none" : "flex",
         flexDirection: "column",
         ...(minimized ? { bottom: 16, right: 16 } : { inset: 12 }),
         border: `1px solid ${colors.foreground3}`,
@@ -116,8 +127,7 @@ export function MeetingWebFrame({
           size="mini"
           disabled={closing}
           onPress={() => {
-            setClosing(true);
-            setError("");
+            beginClosing();
             frame.current?.contentWindow?.postMessage(
               { kind: "magicmeet:close" },
               origin,

@@ -361,6 +361,8 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
   let lateDisconnect
   let sharing = false
   let cancelSharing = true
+  let screenGate
+  let microphoneOn = false
   const { client, calls } = await fixture(t, (op) => {
     if (op.url?.endsWith('/capabilities')) return { enabled: true, available: true }
     if (op.url?.includes('/meetings/active')) return { sessions: [snapshot], next_offset: 0 }
@@ -411,9 +413,9 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
       media.push('disconnect')
       disconnected.resolve()
     },
-    microphone: async () => {},
+    microphone: async (enabled) => { microphoneOn = enabled },
     camera: async () => {},
-    screen: async (enabled) => { sharing = cancelSharing ? false : enabled },
+    screen: async (enabled) => { if (screenGate) await screenGate.promise; sharing = cancelSharing ? false : enabled },
     isScreenSharing: () => sharing,
   })
   t.after(release)
@@ -430,6 +432,19 @@ test('Rust controls native acceptance and invalidation without a UI orchestrator
   assert.equal((await client.meetings.control.get()).screen, true, 'retry should start capture')
   await client.meetings.control.toggleScreen()
   assert.equal((await client.meetings.control.get()).screen, false)
+  await client.meetings.control.toggleMicrophone()
+  assert.equal(microphoneOn, true)
+  screenGate = deferred()
+  const choosing = client.meetings.control.toggleScreen()
+  // Let the media operation reach the pending chooser.
+  for (let i = 0; i < 50 && !(await client.meetings.control.get()).busy; i++)
+    await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal((await client.meetings.control.get()).busy, true)
+  await client.meetings.control.toggleMicrophone()
+  assert.equal(microphoneOn, false, 'mute must work while the chooser remains open')
+  assert.equal((await client.meetings.control.get()).microphone, false)
+  screenGate.resolve()
+  await choosing
   snapshot = { ...snapshot, version: 4, status: 'ended', allowed_actions: [] }
   const refreshed = new Promise((resolve) => {
     const stop = client.subscribe((event) => {

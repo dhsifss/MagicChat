@@ -16,6 +16,7 @@ import { isAccountLoginMode, resolveLoginTarget, shouldRedirectAuthenticatedLogi
 import { useAuth } from "@/providers/auth-provider"
 import { useServers } from "@/providers/server-provider"
 import { useXGUITheme, useXGUIToast } from "@/xgui"
+import { nativeModalPresentation } from "@/xgui/components/xgui-native-modal-state"
 
 const CONNECTION_TIMEOUT_MS = 5_000
 const MIN_CONNECTION_TOAST_MS = 300
@@ -70,6 +71,7 @@ export function LoginScreen() {
       const subscription = BackHandler.addEventListener(
         "hardwareBackPress",
         () => {
+          if (nativeModalPresentation.getSnapshot()) return false
           returnToServerSelection()
           return true
         }

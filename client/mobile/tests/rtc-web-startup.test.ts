@@ -142,6 +142,7 @@ function browser(configured = true) {
   let routeEffect: (() => void) | undefined;
   let routeParams = { rtcSessionId: "" };
   const consumed = { current: null as string | null };
+  const sequence = { current: 0 };
   let launch = {
     enabled: configured,
     url: configured ? "https://MEET.TEST:443" : "",
@@ -229,7 +230,7 @@ function browser(configured = true) {
           },
           useMemo: (fn: () => unknown) => fn(),
           useCallback: (fn: unknown) => fn,
-          useRef: () => consumed,
+          useRef: () => (renderingRoute ? consumed : sequence),
           useEffect(fn: () => () => void, dependencies: unknown[]) {
             if (renderingRoute) routeEffect = fn;
             else if (
@@ -315,6 +316,10 @@ function browser(configured = true) {
       routeParams = { rtcSessionId: id };
       render();
       await new Promise<void>((resolve) => setImmediate(resolve));
+      render();
+    },
+    closing(value = true) {
+      frame.props.onClosing(value);
       render();
     },
     close() {
@@ -488,6 +493,31 @@ test("a notification waits for module configuration and ignores invalid meeting 
     assert.equal(h.frame.props.url, `https://meet.test/meetings/${id}`);
     h.close();
     assert.equal(h.frame, false);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test("mobile Web queues launches until close acknowledgement, including after retry visibility", async () => {
+  const h = browser();
+  try {
+    await h.settle();
+    await h.route("11111111-1111-4111-8111-111111111111");
+    const original = h.frame;
+    h.activity(false);
+    h.closing();
+    const actions = h.exports.useRTCConversationActions({
+      id: "direct",
+      type: "direct",
+    });
+    actions[0].onPress();
+    await h.settle();
+    assert.equal(h.frame.props.url, original.props.url);
+    assert.equal(h.states[0].closing, true);
+    assert.ok(h.states[0].next.url.includes("conversation_id=direct"));
+    h.close();
+    assert.match(h.frame.props.url, /conversation_id=direct/);
+    assert.notEqual(h.states[0].id, 1);
   } finally {
     h.cleanup();
   }

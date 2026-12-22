@@ -130,7 +130,7 @@ for (const host of ["desktop"]) {
       if (visible) {
         const voice = exports.RTCButtons({ conversationId: "chat", type: "direct" })
         assert.equal(voice.type, "Button")
-        assert.equal(voice.props.children.at(-1), "语音通话")
+        assert.equal(voice.props["aria-label"], "语音通话")
       }
       for (const entry of [
         exports.RTCButtons({ conversationId: "chat", type: "direct" }),

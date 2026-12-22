@@ -483,3 +483,47 @@ test("iOS does not advertise capture without a configured broadcast extension", 
   assert.equal(h.media.supportsScreenShare(), false);
   await assert.rejects(h.media.screen(true), /不支持/);
 });
+
+test("native mute bypasses a stalled camera publication on the real audio-focus lease", async () => {
+  const h = await harness("native");
+  await h.media.connect(h.result, () => {});
+  await h.media.microphone(true);
+  const gate = deferred();
+  h.cameraPlans.push(() => gate.promise);
+  const camera = h.media.camera(true);
+  await flush();
+  assert.equal(h.cameraCalls.length, 1);
+  let muted = false;
+  const mute = h.media.microphone(false).then(() => {
+    muted = true;
+  });
+  await flush();
+  assert.equal(muted, true, "mute must not wait for camera publication");
+  assert.ok(
+    h.events.some(
+      (event) =>
+        JSON.parse(event.startsWith("{") ? event : "{}").microphone === false,
+    ),
+  );
+  gate.resolve();
+  await Promise.all([camera, mute]);
+  await h.media.disconnect();
+});
+
+test("native mute cancels a queued microphone enable before it can publish", async () => {
+  const h = await harness("native");
+  await h.media.connect(h.result, () => {});
+  const gate = deferred();
+  h.cameraPlans.push(() => gate.promise);
+  const camera = h.media.camera(true);
+  await flush();
+  const enable = h.media.microphone(true);
+  await h.media.microphone(false);
+  gate.resolve();
+  await Promise.all([camera, enable]);
+  assert.equal(
+    h.events.filter((event) => event.includes('"microphone":true')).length,
+    0,
+  );
+  await h.media.disconnect();
+});

@@ -37,14 +37,18 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
   ]);
   const sdk = useIntegrations();
   const [page, setPage] = useState<{
+    id: number;
     scope: string;
     url: string;
     active: boolean;
+    closing?: boolean;
+    next?: { id: number; url: string };
   } | null>(null);
   const [state, setState] = useState<{ scope: string; launch: Launch } | null>(
     null,
   );
   const launch = state?.scope === scope ? state.launch : null;
+  const sequence = useRef(0);
   useEffect(() => {
     if (!sdk) return;
     let disposed = false;
@@ -79,11 +83,15 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
       void sdk
         .then((client) => client.meetings.open({ path, params }))
         .then(({ url }) => {
-          setPage((current) =>
-            current?.scope === scope && (current.active || current.url === url)
+          const id = ++sequence.current;
+          setPage((current) => {
+            if (current?.scope === scope && current.closing)
+              return { ...current, next: { id, url } };
+            return current?.scope === scope &&
+              (current.active || current.url === url)
               ? current
-              : { scope, url, active: false },
-          );
+              : { id, scope, url, active: false };
+          });
         })
         .catch((error) =>
           Alert.alert("打开会议失败", (error as Error).message),
@@ -98,9 +106,24 @@ export function MobileRTCProvider({ children }: { children: ReactNode }) {
       {children}
       {page?.scope === scope && (
         <MeetingWebFrame
-          key={page.url}
+          key={page.id}
           url={page.url}
-          onClose={() => setPage(null)}
+          onClose={() =>
+            setPage((current) =>
+              current?.id === page.id
+                ? current.next
+                  ? { ...current.next, scope, active: false }
+                  : null
+                : current,
+            )
+          }
+          onClosing={(closing) =>
+            setPage((current) =>
+              current?.id === page.id && current.closing !== closing
+                ? { ...current, closing }
+                : current,
+            )
+          }
           onActivity={(active) =>
             setPage((current) =>
               current?.scope === scope && current.url === page.url
@@ -119,11 +142,7 @@ export function useRTCConversationActions(
 ) {
   const launch = useContext(Context);
   return useMemo(() => {
-    if (
-      !launch?.enabled ||
-      !conversation ||
-      conversation.type !== "direct"
-    )
+    if (!launch?.enabled || !conversation || conversation.type !== "direct")
       return [];
     return [
       {

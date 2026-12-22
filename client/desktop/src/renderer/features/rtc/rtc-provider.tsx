@@ -93,11 +93,12 @@ export function RTCButtons({ conversationId, type }: { conversationId: string; t
   return enabled && type === "direct" ? (
     <Button
       variant="ghost"
-      size="sm"
+      size="icon"
+      aria-label="语音通话"
+      title="语音通话"
       onClick={() => open("/", { conversation_id: conversationId, media_mode: "audio" })}
     >
       <PhoneIcon className="size-4" aria-hidden />
-      语音通话
     </Button>
   ) : null
 }

@@ -9,7 +9,6 @@ import {
 } from "react"
 import {
   Animated,
-  BackHandler,
   Easing,
   Keyboard,
   PanResponder,
@@ -158,18 +157,6 @@ export function XGUIHalfScreenDialog({
     onOpenChange(false)
   }, [dismissible, onOpenChange, startCloseAnimation])
 
-  useEffect(() => {
-    if (!open) return
-    const subscription = BackHandler.addEventListener(
-      "hardwareBackPress",
-      () => {
-        requestClose()
-        return true
-      }
-    )
-    return () => subscription.remove()
-  }, [open, requestClose])
-
   const restorePanelPosition = useCallback(() => {
     Animated.spring(panelTranslateY, {
       ...XGUI_SHEET_SPRING_CONFIG,
@@ -288,7 +275,7 @@ export function XGUIHalfScreenDialog({
   if (!rendered) return null
 
   return (
-    <XGUIOverlay>
+    <XGUIOverlay onRequestClose={open ? requestClose : undefined}>
       <View pointerEvents="box-none" style={styles.portal}>
         <Animated.View
           style={[styles.backdrop, { opacity: backdropOpacity }]}

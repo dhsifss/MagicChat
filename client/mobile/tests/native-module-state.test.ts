@@ -39,6 +39,7 @@ function component(
     ...environment,
     Context: { Provider: "Provider" },
     CallHost: "CallHost",
+    CallBackground: "CallBackground",
     React: {
       createElement: (type: unknown, props: unknown) => ({ type, props }),
     },
@@ -64,6 +65,7 @@ function component(
     },
     useSyncExternalStore: (_subscribe: unknown, snapshot: () => unknown) =>
       snapshot(),
+    useCallback: (fn: unknown) => fn,
     useEffect() {},
   });
   return () => {

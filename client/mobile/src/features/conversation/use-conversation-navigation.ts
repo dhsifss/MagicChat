@@ -6,6 +6,7 @@ import {
   buildConversationHref,
   buildTopicConversationHref,
 } from "@/navigation/conversations"
+import { nativeModalPresentation } from "@/xgui/components/xgui-native-modal-state"
 
 export function useConversationNavigation({
   activateConversation,
@@ -36,6 +37,7 @@ export function useConversationNavigation({
     const subscription = BackHandler.addEventListener(
       "hardwareBackPress",
       () => {
+        if (nativeModalPresentation.getSnapshot()) return false
         router.dismissTo(buildConversationHref(parentConversationId))
         return true
       }
