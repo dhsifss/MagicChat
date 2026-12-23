@@ -59,6 +59,8 @@ for (const [protocol, origin, embedded] of [
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
         if (name === "@/xgui")
           return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
+        if (name === "../../../../shared/meeting-window-drag")
+          return { bindMeetingWindowDrag: () => () => {} };
         throw new Error("Unexpected import: " + name);
       },
     });
@@ -170,6 +172,8 @@ test("mobile Web hides during cleanup but keeps its guard through timeout and re
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
       if (name === "@/xgui")
         return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
+      if (name === "../../../../shared/meeting-window-drag")
+        return { bindMeetingWindowDrag: () => () => {} };
       throw new Error(name);
     },
   });

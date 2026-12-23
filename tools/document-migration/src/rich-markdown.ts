@@ -32,8 +32,7 @@ export type EmbeddedAsset = { mime: string; data: string; sha256: string };
 export class RichMarkdownError extends Error {
   constructor(
     readonly code:
-      | "table_code_block_not_supported"
-      | "table_block_structure_not_supported",
+      "table_code_block_not_supported" | "table_block_structure_not_supported",
   ) {
     super(code);
   }
@@ -78,6 +77,7 @@ const supportedTableCell = (cell: RichNode) =>
 export function richMarkdown(
   root: RichNode,
   assets: Record<string, EmbeddedAsset> = {},
+  resourceReferences = false,
 ): string {
   inspectRichDocument(root);
   const children = (n: RichNode) => {
@@ -167,7 +167,15 @@ export function richMarkdown(
             }
             case "link": {
               const href = String(mark.attrs?.href ?? "");
-              if (!/^(https?:|mailto:|#|\/documents\/)/i.test(href))
+              if (
+                !/^(https?:|mailto:|#|\/documents\/)/i.test(href) &&
+                !(
+                  resourceReferences &&
+                  /^(attachment:|file:|\/api\/client\/temporary-files\/)/i.test(
+                    href,
+                  )
+                )
+              )
                 throw new Error("Unresolved or unsafe rich link");
               value = `[${value}](<${href.replaceAll(">", "%3E").replaceAll("\n", "%0A")}>)`;
               break;
@@ -304,6 +312,8 @@ export function richMarkdown(
       case "documentImage": {
         let url = String(n.attrs?.externalUrl ?? "");
         if (n.attrs?.fileId) {
+          if (resourceReferences)
+            return `![${escape(String(n.attrs?.alt ?? ""))}](attachment:${String(n.attrs.fileId)})\n\n`;
           const asset = assets[String(n.attrs.fileId)];
           if (!asset || !/^image\/(png|jpeg|gif|webp|avif)$/.test(asset.mime))
             throw new Error("Private image bytes required");
@@ -326,6 +336,7 @@ export function richMarkdown(
 export function richSnapshotMarkdown(
   source: { state: string; source_state_sha256: string },
   assets: Record<string, EmbeddedAsset> = {},
+  resourceReferences = false,
 ): Uint8Array {
   const bytes = Buffer.from(source.state, "base64");
   if (
@@ -333,7 +344,10 @@ export function richSnapshotMarkdown(
     source.source_state_sha256
   )
     throw new Error("Source snapshot checksum mismatch");
-  return Buffer.from(richMarkdown(decodeRichState(bytes), assets), "utf8");
+  return Buffer.from(
+    richMarkdown(decodeRichState(bytes), assets, resourceReferences),
+    "utf8",
+  );
 }
 
 export function richConversionWarnings(

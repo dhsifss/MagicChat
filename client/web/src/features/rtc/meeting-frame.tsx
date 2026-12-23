@@ -8,12 +8,18 @@ import {
 import { Button } from "@/components/ui/button"
 import { createClientMessageId } from "@/lib/message-id"
 import {
+  clampMeetingWindowPosition,
+  updateMeetingWindowViewport,
+} from "../../../../shared/meeting-window-drag"
+import {
   Maximize2Icon,
   Minimize2Icon,
   MinusIcon,
   MoveDiagonal2Icon,
   XIcon,
   ExternalLinkIcon,
+  PictureInPicture2Icon,
+  PhoneIcon,
 } from "lucide-react"
 
 type Position = { x: number; y: number }
@@ -27,6 +33,7 @@ type Gesture = {
   current: Position
   size: Size
   initialSize: Size
+  moved: boolean
   animation?: number
 }
 
@@ -69,6 +76,23 @@ export function MeetingFrame({
   const [manualSize, setManualSize] = useState<Size | null>(null)
   const [interaction, setInteraction] = useState<Gesture["kind"] | null>(null)
   const [minimized, setMinimized] = useState(false)
+  const [floating, setFloating] = useState(false)
+  const [controls, setControls] = useState(false)
+  const smallStart = useRef<Position | null>(null)
+  const smallMoved = useRef(false)
+  const controlsPanel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    setControls(false)
+  }, [floating])
+  useEffect(() => {
+    if (!floating || !controls) return
+    const timer = setTimeout(() => {
+      if (!controlsPanel.current?.contains(document.activeElement))
+        setControls(false)
+    }, 3000)
+    return () => clearTimeout(timer)
+  }, [floating, controls])
+  const [videoRoom, setVideoRoom] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const transfer = useRef<{
     id: string
@@ -80,6 +104,8 @@ export function MeetingFrame({
   const [released, setReleased] = useState(false)
   const [meetingID, setMeetingID] = useState<string>()
   const [dockPosition, setDockPosition] = useState<Position | null>(null)
+  const [visibleDockPosition, setVisibleDockPosition] =
+    useState<Position | null>(null)
   const [inRoom, setInRoom] = useState(false)
   const [closing, setClosing] = useState(false)
   const cleanupPending = useRef(false)
@@ -92,20 +118,29 @@ export function MeetingFrame({
   }
   const [error, setError] = useState("")
   const origin = new URL(url).origin
-  const movable = minimized || !expanded
+  const movable = minimized || floating || !expanded
   const docking = useRef(false)
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = panel.current
     if (!movable || !element) return
     const clamp = () => {
       if (cleanupPending.current) return
+      if (minimized || floating) updateMeetingWindowViewport(element)
       const size = element.getBoundingClientRect()
       if (gesture.current) {
         if (gesture.current.kind === "drag") gesture.current.size = size
         return
       }
-      const updatePosition = minimized ? setDockPosition : setPosition
-      updatePosition((current) => {
+      if (minimized || floating) {
+        const preferred = dockPosition ?? { x: size.left, y: size.top }
+        if (!dockPosition) setDockPosition(preferred)
+        const next = clampMeetingWindowPosition(size, preferred)
+        setVisibleDockPosition((current) =>
+          current?.x === next.x && current?.y === next.y ? current : next
+        )
+        return
+      }
+      setPosition((current) => {
         if (!current) return null
         const next = withinViewport(size, current)
         return next.x === current.x && next.y === current.y ? current : next
@@ -115,19 +150,30 @@ export function MeetingFrame({
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(clamp)
     resize?.observe(element)
     window.addEventListener("resize", clamp)
+    const viewport = window.visualViewport
+    viewport?.addEventListener("resize", clamp)
+    viewport?.addEventListener("scroll", clamp)
+    if (minimized || floating) clamp()
     return () => {
       resize?.disconnect()
       window.removeEventListener("resize", clamp)
+      viewport?.removeEventListener("resize", clamp)
+      viewport?.removeEventListener("scroll", clamp)
+      element.style.removeProperty("--meeting-viewport-width")
+      element.style.removeProperty("--meeting-viewport-height")
     }
-  }, [movable, minimized])
+  }, [movable, minimized, floating, dockPosition])
   const finishGesture = () => {
     const current = gesture.current
     if (!current) return
     gesture.current = null
     if (current.animation !== undefined) cancelAnimationFrame(current.animation)
-    if (docking.current)
-      setDockPosition(withinViewport(current.size, current.current))
-    else setPosition(withinViewport(current.size, current.current))
+    if (docking.current) {
+      if (current.moved)
+        setDockPosition(
+          clampMeetingWindowPosition(current.size, current.current)
+        )
+    } else setPosition(withinViewport(current.size, current.current))
     if (current.kind === "resize") {
       if (movable && panel.current) {
         panel.current.style.width = `${current.size.width}px`
@@ -142,7 +188,7 @@ export function MeetingFrame({
   useLayoutEffect(() => {
     // Switching window modes can remove the handle before lostpointercapture.
     finishGesture()
-  }, [expanded, minimized])
+  }, [expanded, minimized, floating])
   useLayoutEffect(() => {
     if (!interaction) panel.current?.style.removeProperty("transform")
   }, [interaction])
@@ -173,9 +219,8 @@ export function MeetingFrame({
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     // Replace CSS centering before a room-status change can change its origin.
-    docking.current = minimized
-    if (minimized) setDockPosition(origin)
-    else setPosition(origin)
+    docking.current = minimized || floating
+    if (!minimized && !floating) setPosition(origin)
     if (kind === "resize") setManualSize(size)
     gesture.current = {
       kind,
@@ -186,6 +231,7 @@ export function MeetingFrame({
       current: origin,
       size,
       initialSize: size,
+      moved: false,
     }
     setInteraction(kind)
   }
@@ -194,8 +240,12 @@ export function MeetingFrame({
     if (current?.pointer !== event.pointerId || !panel.current) return
     const x = event.clientX - current.start.x
     const y = event.clientY - current.start.y
+    if (x || y) current.moved = true
     if (current.kind === "drag") {
-      current.current = withinViewport(current.size, {
+      const clamp = docking.current
+        ? clampMeetingWindowPosition
+        : withinViewport
+      current.current = clamp(current.size, {
         x: current.origin.x + x,
         y: current.origin.y + y,
       })
@@ -222,6 +272,31 @@ export function MeetingFrame({
   const endGesture = (event: ReactPointerEvent<HTMLElement>) => {
     if (gesture.current?.pointer === event.pointerId) finishGesture()
   }
+  const smallDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return
+    smallStart.current = { x: event.clientX, y: event.clientY }
+    smallMoved.current = false
+    startGesture(event, "drag")
+  }
+  const smallMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const start = smallStart.current
+    if (!start) return
+    if (
+      !smallMoved.current &&
+      Math.hypot(event.clientX - start.x, event.clientY - start.y) < 6
+    )
+      return
+    smallMoved.current = true
+    setControls(false)
+    moveGesture(event)
+  }
+  const smallEnd = (event: ReactPointerEvent<HTMLElement>) => {
+    const tap =
+      smallStart.current && !smallMoved.current && event.type === "pointerup"
+    smallStart.current = null
+    endGesture(event)
+    if (tap) setControls((shown) => !shown)
+  }
   useEffect(() => {
     const receive = (event: MessageEvent) => {
       if (
@@ -229,6 +304,23 @@ export function MeetingFrame({
         event.source !== frame.current?.contentWindow
       )
         return
+      if (event.data?.kind === "magicmeet:presentation-ready")
+        frame.current?.contentWindow?.postMessage(
+          { kind: "magicmeet:presentation", mode: floating ? "mini" : "full" },
+          origin
+        )
+      if (
+        event.data?.kind === "magicmeet:presentation-request" &&
+        !cleanupPending.current
+      ) {
+        if (
+          event.data.mode === "full" ||
+          (event.data.mode === "mini" && videoRoom)
+        ) {
+          setMinimized(false)
+          setFloating(event.data.mode === "mini")
+        }
+      }
       const pending = transfer.current
       if (
         pending &&
@@ -286,6 +378,8 @@ export function MeetingFrame({
         )
           setInRoom(true)
         else if (!event.data.active) setInRoom(false)
+        setVideoRoom(event.data.active && event.data.media_mode === "video")
+        if (!event.data.active) setFloating(false)
         onActivity?.(event.data.active)
       }
       if (event.data?.kind === "magicmeet:close-failed") {
@@ -295,7 +389,13 @@ export function MeetingFrame({
     }
     window.addEventListener("message", receive)
     return () => window.removeEventListener("message", receive)
-  }, [origin, onClose, onActivity, onClosing, onHandoff])
+  }, [origin, onClose, onActivity, onClosing, onHandoff, floating, videoRoom])
+  useEffect(() => {
+    frame.current?.contentWindow?.postMessage(
+      { kind: "magicmeet:presentation", mode: floating ? "mini" : "full" },
+      origin
+    )
+  }, [floating, origin])
   useEffect(() => {
     if (!closing) return
     const timer = setTimeout(() => {
@@ -334,7 +434,9 @@ export function MeetingFrame({
       </section>
     )
   source.searchParams.set("embed_origin", location.origin)
-  const positioned = movable && (minimized ? dockPosition : position)
+  const positioned =
+    movable &&
+    (minimized || floating ? (visibleDockPosition ?? dockPosition) : position)
   const external = new URL(url)
   external.searchParams.delete("embed_origin")
   external.searchParams.delete("compact")
@@ -351,9 +453,15 @@ export function MeetingFrame({
       style={{
         display: closing && !error ? "none" : undefined,
         ...(positioned
-          ? { left: positioned.x, top: positioned.y, translate: "none" }
+          ? {
+              left: positioned.x,
+              top: positioned.y,
+              right: "auto",
+              bottom: "auto",
+              translate: "none",
+            }
           : {}),
-        ...(!minimized && movable && manualSize
+        ...(!minimized && !floating && movable && manualSize
           ? {
               width: manualSize.width,
               height: manualSize.height,
@@ -363,84 +471,127 @@ export function MeetingFrame({
           : {}),
       }}
       className={
-        minimized
-          ? "fixed top-20 left-2 z-50 max-w-[calc(100vw-1rem)] rounded-lg border bg-background p-1 shadow-lg"
-          : expanded
-            ? "fixed inset-4 z-50 flex flex-col rounded-lg border bg-background shadow-xl"
-            : inRoom
-              ? "fixed top-1/2 left-1/2 z-50 flex h-[min(640px,calc(100dvh-2rem))] w-[min(960px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
-              : source.searchParams.get("media_mode") === "audio"
-                ? "fixed top-1/2 left-1/2 z-50 flex h-[min(360px,calc(100dvh-2rem))] w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
-                : "fixed top-1/2 left-1/2 z-50 flex h-[min(440px,calc(100dvh-2rem))] w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
+        floating
+          ? "fixed right-4 bottom-[min(80px,25dvh)] z-50 flex aspect-video w-[max(1px,min(360px,calc(var(--meeting-viewport-width,100vw)-16px),calc((var(--meeting-viewport-height,100dvh)-16px)*16/9)))] flex-col overflow-hidden rounded-xl bg-black shadow-lg"
+          : minimized
+            ? "fixed top-20 left-2 z-50 max-w-[calc(100vw-1rem)] rounded-full border bg-background p-1 shadow-md"
+            : expanded
+              ? "fixed inset-4 z-50 flex flex-col rounded-lg border bg-background shadow-xl"
+              : inRoom
+                ? "fixed top-1/2 left-1/2 z-50 flex h-[min(640px,calc(100dvh-2rem))] w-[min(960px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
+                : source.searchParams.get("media_mode") === "audio"
+                  ? "fixed top-1/2 left-1/2 z-50 flex h-[min(360px,calc(100dvh-2rem))] w-[min(440px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
+                  : "fixed top-1/2 left-1/2 z-50 flex h-[min(440px,calc(100dvh-2rem))] w-[min(560px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border bg-background shadow-xl"
       }
     >
-      <div className="flex items-center gap-1 border-b px-2 py-1">
+      <div
+        hidden={floating}
+        className={
+          floating
+            ? "hidden"
+            : minimized
+              ? "flex items-center gap-2 px-2 py-1"
+              : "flex items-center gap-1 border-b px-2 py-1"
+        }
+      >
         {movable && (
           <div
             className={`flex-1 touch-none py-1 pl-2 text-sm font-medium select-none ${interaction === "drag" ? "cursor-grabbing" : "cursor-grab"}`}
-            title="拖动会议窗口"
+            title={floating ? undefined : "拖动会议窗口"}
             onPointerDown={(event) => startGesture(event, "drag")}
             onPointerMove={moveGesture}
             onPointerUp={endGesture}
             onPointerCancel={endGesture}
             onLostPointerCapture={endGesture}
           >
-            {minimized ? "⋮⋮" : "会议"}
+            {minimized ? (
+              <span className="flex items-center gap-2">
+                <PhoneIcon className="size-4 text-emerald-500" />
+                通话中
+              </span>
+            ) : (
+              "会议"
+            )}
           </div>
         )}
-        <a
-          href={external.href}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="在新标签页打开会议"
-          title={transferring ? "正在转移会议…" : "在新标签页打开会议"}
-          aria-busy={transferring || undefined}
-          onClick={(event) => {
-            if (transfer.current) {
+        {!floating && !minimized && (
+          <a
+            href={external.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="在新标签页打开会议"
+            title={transferring ? "正在转移会议…" : "在新标签页打开会议"}
+            aria-busy={transferring || undefined}
+            onClick={(event) => {
+              if (transfer.current) {
+                event.preventDefault()
+                if (!transfer.current.tab.closed) transfer.current.tab.focus?.()
+                return
+              }
+              if (!inRoom || !meetingID || released) return
               event.preventDefault()
-              if (!transfer.current.tab.closed) transfer.current.tab.focus?.()
-              return
-            }
-            if (!inRoom || !meetingID || released) return
-            event.preventDefault()
-            const id = createClientMessageId()
-            const tab = window.open("about:blank", "_blank")
-            if (!tab) {
-              setError("浏览器拦截了新标签页，请允许弹出窗口后重试。")
-              return
-            }
-            tab.opener = null
-            setError("")
-            setTransferring(true)
-            const timer = setTimeout(() => {
-              if (transfer.current?.id !== id) return
-              // The iframe is still stopping media. Keep the request and its
-              // destination alive so a matching late acknowledgement can finish.
-              setError("会议交接耗时较长，仍在等待原窗口确认，请稍候。")
-            }, 15000)
-            const takeover = new URL(external.href)
-            takeover.hash = "handoff=1"
-            transfer.current = { id, tab, url: takeover.href, timer }
-            onHandoff?.(true)
-            frame.current?.contentWindow?.postMessage(
-              { kind: "magicmeet:handoff", id },
-              origin
-            )
-          }}
-          className="inline-flex size-8 items-center justify-center rounded-md hover:bg-accent"
-        >
-          <ExternalLinkIcon className="size-4" aria-hidden="true" />
-        </a>
-        <Button
-          className={expanded && !minimized ? "ml-auto" : undefined}
-          size="sm"
-          variant="outline"
-          aria-label={minimized ? "返回会议" : "最小化"}
-          onClick={() => setMinimized(!minimized)}
-        >
-          {minimized ? "返回会议" : <MinusIcon className="size-4" />}
-        </Button>
-        {!minimized && (
+              const id = createClientMessageId()
+              const tab = window.open("about:blank", "_blank")
+              if (!tab) {
+                setError("浏览器拦截了新标签页，请允许弹出窗口后重试。")
+                return
+              }
+              tab.opener = null
+              setError("")
+              setTransferring(true)
+              const timer = setTimeout(() => {
+                if (transfer.current?.id !== id) return
+                // The iframe is still stopping media. Keep the request and its
+                // destination alive so a matching late acknowledgement can finish.
+                setError("会议交接耗时较长，仍在等待原窗口确认，请稍候。")
+              }, 15000)
+              const takeover = new URL(external.href)
+              takeover.hash = "handoff=1"
+              transfer.current = { id, tab, url: takeover.href, timer }
+              onHandoff?.(true)
+              frame.current?.contentWindow?.postMessage(
+                { kind: "magicmeet:handoff", id },
+                origin
+              )
+            }}
+            className="inline-flex size-8 items-center justify-center rounded-md hover:bg-accent"
+          >
+            <ExternalLinkIcon className="size-4" aria-hidden="true" />
+          </a>
+        )}
+        {(videoRoom || floating) && (
+          <Button
+            size="sm"
+            variant="outline"
+            aria-label={floating ? "返回完整会议" : "小窗播放"}
+            onClick={() => {
+              setMinimized(false)
+              setFloating(!floating)
+            }}
+          >
+            {floating ? (
+              "返回会议"
+            ) : (
+              <PictureInPicture2Icon className="size-4" />
+            )}
+          </Button>
+        )}
+        {!floating && (
+          <Button
+            className={expanded && !minimized ? "ml-auto" : undefined}
+            size="sm"
+            variant="outline"
+            aria-label={minimized ? "返回会议" : "最小化"}
+            onClick={() => setMinimized(!minimized)}
+          >
+            {minimized ? (
+              <Maximize2Icon className="size-4" />
+            ) : (
+              <MinusIcon className="size-4" />
+            )}
+          </Button>
+        )}
+        {!minimized && !floating && (
           <Button
             size="sm"
             variant="ghost"
@@ -454,24 +605,26 @@ export function MeetingFrame({
             )}
           </Button>
         )}
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={closing ? "正在离开…" : "关闭会议页"}
-          disabled={closing}
-          onClick={() => {
-            beginClosing()
-            setError("")
-            frame.current?.contentWindow?.postMessage(
-              { kind: "magicmeet:close" },
-              origin
-            )
-          }}
-        >
-          {closing ? "正在离开…" : <XIcon className="size-4" />}
-        </Button>
+        {!minimized && (
+          <Button
+            size="sm"
+            variant="ghost"
+            aria-label={closing ? "正在离开…" : "关闭会议页"}
+            disabled={closing}
+            onClick={() => {
+              beginClosing()
+              setError("")
+              frame.current?.contentWindow?.postMessage(
+                { kind: "magicmeet:close" },
+                origin
+              )
+            }}
+          >
+            {closing ? "正在离开…" : <XIcon className="size-4" />}
+          </Button>
+        )}
       </div>
-      {error && (
+      {error && !floating && (
         <div role="alert" className="p-2">
           {error}
           <Button
@@ -501,13 +654,61 @@ export function MeetingFrame({
                 position: "absolute",
                 visibility: "hidden",
               }
-            : undefined
+            : floating
+              ? {
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                }
+              : undefined
         }
         allow="camera; microphone; display-capture; fullscreen; clipboard-write"
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
         referrerPolicy="no-referrer"
       />
-      {movable && !minimized && (
+      {floating && (
+        <>
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="显示视频小窗控制"
+            aria-expanded={controls}
+            title="拖动会议窗口"
+            className={`absolute inset-0 z-10 touch-none select-none ${interaction === "drag" ? "cursor-grabbing" : "cursor-grab"}`}
+            onPointerDown={smallDown}
+            onPointerMove={smallMove}
+            onPointerUp={smallEnd}
+            onPointerCancel={smallEnd}
+            onLostPointerCapture={smallEnd}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault()
+                setControls((shown) => !shown)
+              }
+              if (event.key === "Escape") setControls(false)
+            }}
+          />
+          {controls && (
+            <div
+              ref={controlsPanel}
+              className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-black/15"
+            >
+              <Button
+                size="icon"
+                variant="ghost"
+                aria-label="返回完整会议"
+                title="返回会议"
+                className="pointer-events-auto size-12 rounded-full bg-black/65 text-white hover:bg-black/80 hover:text-white"
+                onClick={() => setFloating(false)}
+              >
+                <Maximize2Icon className="size-5" />
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {movable && !minimized && !floating && (
         <button
           type="button"
           aria-label="调整会议窗口大小"

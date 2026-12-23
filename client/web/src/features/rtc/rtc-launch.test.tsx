@@ -117,7 +117,7 @@ it("embeds one persistent meeting page, minimizes it and closes only on a truste
   )
   fireEvent.click(screen.getByRole("button", { name: "最小化" }))
   expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
-  fireEvent.click(screen.getByText("返回会议"))
+  fireEvent.click(screen.getByRole("button", { name: "返回会议" }))
   fireEvent.click(screen.getByText("打开会议"))
   expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
   expect(frame.src).toBe(source.href)

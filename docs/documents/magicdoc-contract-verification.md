@@ -94,4 +94,4 @@ OIDC_CAPACITY=1 OIDC_CAPACITY_GROUPS=dispersed OIDC_CAPACITY_ASSERT_SLO=1 \
 - 资源服务需验证真实协作、历史、下载和导出的持续鉴权。
 - 撤权提交后十秒内停止新操作、断网不延长旧许可，须在实际文档服务上验收，不能由本机 API 测试代替。
 - 移动端使用模拟环境；未完成 iOS/Android 真机文件面板验收。
-- 存量迁移已提供[独立命令](../../tools/document-migration/MIGRATION.md)；正式部署仍需真实账号权限验收，独立附件及 Office 二进制在线导入未交付。
+- 存量迁移已提供[独立命令](../../tools/document-migration/MIGRATION.md)；正式部署仍需真实账号权限验收，已接入富文档及 Markdown 图片/附件上传、稳定链接回填，以及 WebP/AVIF 原件和 Office/PDF 上传；目标版本要求见迁移说明。

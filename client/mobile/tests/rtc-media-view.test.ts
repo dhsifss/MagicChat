@@ -126,6 +126,7 @@ function harness(count = 15) {
     session: { id: "session", members: [], connections: [] },
     onSharingChange: (active: boolean) => sharing.push(active),
     visible: true,
+    mini: false,
   };
   let tree: any;
   function render() {
@@ -163,6 +164,10 @@ function harness(count = 15) {
     peers,
     visibility(visible: boolean) {
       props.visible = visible;
+      render();
+    },
+    mini(value: boolean) {
+      props.mini = value;
       render();
     },
     subscriptions,
@@ -416,5 +421,41 @@ test("hiding releases subscriptions without resetting the selected share or peop
   assert.equal(h.subscriptions.at(-1)!.length, 0);
   h.visibility(true);
   assert.equal(JSON.stringify(h.subscriptions.at(-1)), before);
+  h.unmount();
+});
+
+test("small video keeps only the main share subscribed and restores the chosen layout", () => {
+  const h = harness();
+  const before = h.subscriptions.at(-1)!;
+  h.mini(true);
+  assert.equal(h.subscriptions.at(-1)!.length, 1);
+  assert.equal(h.subscriptions.at(-1)![0].source, "screen_share");
+  assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 1);
+  const stage = h
+    .nodes()
+    .find(
+      (n) =>
+        n.type === "Pressable" && n.props.accessibilityLabel === "p14的屏幕",
+    );
+  assert.equal(
+    stage.props.style[1].aspectRatio,
+    16 / 9,
+    "small playback must have a bounded video height inside the scroll surface",
+  );
+  h.mini(false);
+  assert.deepEqual(h.subscriptions.at(-1), before);
+  h.unmount();
+});
+
+test("small camera video keeps the same main remote participant and drops other video subscriptions", () => {
+  const h = harness(3);
+  const before = h.subscriptions.at(-1)!;
+  const main = before.find((target) => target.quality === 2)!;
+  h.mini(true);
+  assert.equal(h.subscriptions.at(-1)!.length, 1);
+  assert.deepEqual(h.subscriptions.at(-1)![0], main);
+  assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 1);
+  h.mini(false);
+  assert.deepEqual(h.subscriptions.at(-1), before);
   h.unmount();
 });

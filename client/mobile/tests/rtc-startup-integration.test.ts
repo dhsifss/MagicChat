@@ -645,6 +645,7 @@ async function harness(
             "@/xgui",
             "./rtc-media-view",
             "./meeting-page",
+            "./floating-meeting-surface",
           ].includes(name)
         )
           return {};

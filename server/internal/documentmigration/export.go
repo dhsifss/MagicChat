@@ -31,29 +31,31 @@ type Remote struct {
 	Key     string `json:"key"`
 }
 type Document struct {
-	ID        string   `json:"id"`
-	ProjectID string   `json:"project_id"`
-	ParentID  *string  `json:"parent_id"`
-	Kind      string   `json:"kind"`
-	Title     string   `json:"title"`
-	Creator   string   `json:"creator_sub"`
-	Type      string   `json:"document_type"`
-	Engine    string   `json:"engine"`
-	State     string   `json:"state,omitempty"`
-	SHA       string   `json:"source_state_sha256,omitempty"`
-	Markdown  *string  `json:"markdown,omitempty"`
-	File      []byte   `json:"file,omitempty"`
-	Format    string   `json:"format,omitempty"`
-	Remote    *Remote  `json:"remote,omitempty"`
-	Blockers  []string `json:"blockers"`
+	Binary    *BinaryFile `json:"binary,omitempty"`
+	ID        string      `json:"id"`
+	ProjectID string      `json:"project_id"`
+	ParentID  *string     `json:"parent_id"`
+	Kind      string      `json:"kind"`
+	Title     string      `json:"title"`
+	Creator   string      `json:"creator_sub"`
+	Type      string      `json:"document_type"`
+	Engine    string      `json:"engine"`
+	State     string      `json:"state,omitempty"`
+	SHA       string      `json:"source_state_sha256,omitempty"`
+	Markdown  *string     `json:"markdown,omitempty"`
+	File      []byte      `json:"file,omitempty"`
+	Format    string      `json:"format,omitempty"`
+	Remote    *Remote     `json:"remote,omitempty"`
+	Blockers  []string    `json:"blockers"`
 }
 type Source struct {
-	Version   int              `json:"version"`
-	Instance  string           `json:"instance"`
-	Projects  []Project        `json:"projects"`
-	Documents []Document       `json:"documents"`
-	Evidence  any              `json:"evidence"`
-	Assets    map[string]Image `json:"assets,omitempty"`
+	BinaryStorage string           `json:"binary_storage,omitempty"`
+	Version       int              `json:"version"`
+	Instance      string           `json:"instance"`
+	Projects      []Project        `json:"projects"`
+	Documents     []Document       `json:"documents"`
+	Evidence      any              `json:"evidence"`
+	Assets        map[string]Asset `json:"assets,omitempty"`
 }
 
 func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
@@ -61,7 +63,16 @@ func sum(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:
 // Snapshot must run inside the source table-lock transaction. Original rows are
 // included as evidence so subsequent source checks catch content and ACL changes.
 func Snapshot(ctx context.Context, tx *gorm.DB, blobs BlobReader, instance, projectID string) (Source, error) {
+	return snapshot(ctx, tx, blobs, instance, projectID, "")
+}
+func SnapshotFiles(ctx context.Context, tx *gorm.DB, blobs BlobReader, instance, projectID, root string) (Source, error) {
+	return snapshot(ctx, tx, blobs, instance, projectID, root)
+}
+func snapshot(ctx context.Context, tx *gorm.DB, blobs BlobReader, instance, projectID, root string) (Source, error) {
 	out := Source{Version: 1, Instance: instance, Projects: []Project{}, Documents: []Document{}}
+	if root != "" {
+		out.BinaryStorage = "files-v1"
+	}
 	if parsed, err := uuid.Parse(instance); err != nil || parsed.String() != instance {
 		return out, errors.New("instance must be a lowercase UUID")
 	}
@@ -183,22 +194,41 @@ func Snapshot(ctx context.Context, tx *gorm.DB, blobs BlobReader, instance, proj
 						return out, err
 					}
 					entry.Format = d.FileType
-					data, err := readBlob(ctx, blobs, revision.ObjectKey)
-					if err != nil {
-						return out, fmt.Errorf("office object %s: %w", d.ID, err)
+					if root != "" {
+						ref, err := readBlobFile(ctx, blobs, revision.ObjectKey, root)
+						if err != nil {
+							return out, err
+						}
+						if ref.SHA != revision.SHA256 {
+							return out, fmt.Errorf("office checksum mismatch: %s", d.ID)
+						}
+						entry.Binary = ref
+					} else {
+						data, err := readBlob(ctx, blobs, revision.ObjectKey)
+						if err != nil {
+							return out, fmt.Errorf("office object %s: %w", d.ID, err)
+						}
+						if sum(data) != revision.SHA256 {
+							return out, fmt.Errorf("office checksum mismatch: %s", d.ID)
+						}
+						entry.File = data
 					}
-					if sum(data) != revision.SHA256 {
-						return out, fmt.Errorf("office checksum mismatch: %s", d.ID)
-					}
-					entry.File = data
 					evidence = append(evidence, content, revision)
 				default:
 					if d.OriginalObjectKey != "" {
-						data, err := readBlob(ctx, blobs, d.OriginalObjectKey)
-						if err != nil {
-							return out, fmt.Errorf("original object %s: %w", d.ID, err)
+						if root != "" {
+							ref, err := readBlobFile(ctx, blobs, d.OriginalObjectKey, root)
+							if err != nil {
+								return out, err
+							}
+							entry.Binary = ref
+						} else {
+							data, err := readBlob(ctx, blobs, d.OriginalObjectKey)
+							if err != nil {
+								return out, fmt.Errorf("original object %s: %w", d.ID, err)
+							}
+							entry.File = data
 						}
-						entry.File = data
 						entry.Format = d.OriginalFileType
 					} else if entry.Type == "markdown" {
 						text := d.InitialMarkdown

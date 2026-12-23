@@ -1,6 +1,7 @@
+import { readSourceJSON } from "./source-json.js";
 import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { imageIDs } from "./references.js";
+import { resolve, dirname } from "node:path";
+import { imageIDs, resourceIDs } from "./references.js";
 import {
   AdminClient,
   checkPackage,
@@ -10,6 +11,7 @@ import {
   projectDocumentPermissions,
   stagePackage,
   validateSource,
+  validateSourceFiles,
   verifyStaged,
 } from "./migration.js";
 
@@ -34,18 +36,21 @@ try {
   const root = options.get("--package");
   if (!root) throw new Error("--package is required");
   let result: unknown;
-  if (command === "image-ids") {
+  if (command === "image-ids" || command === "resource-ids") {
     const path = options.get("--source");
     if (!path) throw new Error("--source is required");
-    const source: unknown = JSON.parse(await readFile(path, "utf8"));
+    const source: unknown = await readSourceJSON(path);
     validateSource(source);
-    result = imageIDs(source);
+    result =
+      command === "image-ids"
+        ? imageIDs(source)
+        : await resourceIDs(source, dirname(resolve(path)));
   } else if (command === "export") {
     const path = options.get("--source");
     if (!path) throw new Error("Use the Go document-migrate exporter");
-    const source: unknown = JSON.parse(await readFile(path, "utf8"));
+    const source: unknown = await readSourceJSON(path);
     validateSource(source);
-    await exportPackage(source, resolve(root));
+    await exportPackage(source, resolve(root), dirname(resolve(path)));
     result = { status: "exported", problems: await checkPackage(root) };
   } else if (command === "check") {
     const problems = await checkPackage(root);
@@ -77,8 +82,9 @@ try {
         throw new Error(
           "Import must run through the Go command while source tables are locked",
         );
-      const source: unknown = JSON.parse(await readFile(current, "utf8"));
+      const source: unknown = await readSourceJSON(current);
       validateSource(source);
+      await validateSourceFiles(source, dirname(resolve(current)));
       const manifest = await loadPackage(root);
       if (manifest.source_sha256 !== digest(JSON.stringify(source)))
         throw new Error(

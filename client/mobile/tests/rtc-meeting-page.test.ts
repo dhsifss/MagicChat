@@ -26,6 +26,7 @@ test("native meeting page denies WebView capture and owns its bridge only while 
   let created = 0,
     closed = 0,
     published = 0,
+    documents = 0,
     options: any
   const jsx = (type: unknown, props: unknown) => ({ type, props })
   const exports: any = {}
@@ -63,6 +64,7 @@ test("native meeting page denies WebView capture and owns its bridge only while 
             return {
               close: () => closed++,
               publish: () => published++,
+              beginDocument: () => documents++,
               receive: (...value: string[]) => received.push(value),
             }
           },
@@ -97,6 +99,8 @@ test("native meeting page denies WebView capture and owns its bridge only while 
   }
   const cleanups = effects.map((effect) => effect())
   assert.equal(created, 1)
+  frame.props.onLoadStart()
+  assert.equal(documents, 1)
   options.send({ kind: "snapshot" })
   assert.equal(scripts.length, 1)
   frame.props.onMessage({
@@ -182,6 +186,7 @@ function failedPage(active = true) {
             close() {},
             publish() {},
             receive() {},
+            beginDocument() {},
           }),
         }
       if (name === "./rtc-media-view") return { RTCMediaView: "RTCMediaView" }
@@ -190,14 +195,15 @@ function failedPage(active = true) {
       throw new Error("Unexpected import: " + name)
     },
   })
-  function render() {
+  function render(mini = false) {
     stateIndex = refIndex = 0
     return exports.NativeMeetingPage({
       origin: "https://meet.test",
       request: {},
       controller,
       media: {},
-      session: { id: "meeting", media_mode: "audio" },
+      session: { id: "meeting", media_mode: "video" },
+      mini,
       retry: () => retries++,
     })
   }
@@ -281,3 +287,45 @@ test("a failed settings page without a connection does not offer hangup", () => 
     h.cleanup()
   }
 })
+test("page failures do not consume the small video's playback area", () => {
+  const h = failedPage();
+  try {
+    h.frame.props.onError({
+      nativeEvent: { description: "network unavailable" },
+    });
+    const small = h.render(true);
+    assert.equal(findNode(small, "重试会议页面"), undefined);
+    assert.equal(findNode(small, "挂断通话"), undefined);
+    const viewport = small.props.children.find(
+      (node: any) => node?.type === "ScrollView",
+    );
+    assert.equal(viewport.props.style.flex, 1);
+    assert.equal(viewport.props.children.props.mini, true);
+    assert.equal(
+      small.props.children.find((node: any) => node?.type === "WebView").props
+        .style.height,
+      0,
+    );
+    const frame = small.props.children.find(
+      (node: any) => node?.type === "WebView",
+    );
+    assert.equal(frame.props.containerStyle.flex, 0);
+    assert.equal(frame.props.containerStyle.height, 0);
+    assert.equal(frame.props.containerStyle.overflow, "hidden");
+    assert.equal(frame.props.source.uri, h.frame.props.source.uri);
+    assert.equal(
+      h
+        .render(false)
+        .props.children.find((node: any) => node?.type === "WebView").props
+        .containerStyle,
+      undefined,
+      "returning to the full meeting restores the WebView container",
+    );
+    assert.ok(
+      findNode(h.render(false), "重试会议页面"),
+      "full view retains recovery actions",
+    );
+  } finally {
+    h.cleanup();
+  }
+});

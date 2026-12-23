@@ -14,21 +14,29 @@ go test -race ./internal/application/rtchost ./internal/application/rtcintegrati
 
 在 Web、桌面和移动端各自目录冻结安装、执行类型检查及测试，不需要子模块或外部源码。原生运行时测试覆盖状态转换、接听、重连和媒体生命周期；浏览器媒体与会议组件由会议站自身验证。Web/移动 Web 验证页面嵌入、最小化保留连接、来源校验和离会确认；桌面验证独立会议窗口、隔离登录及媒体权限。原生端验证服务页面桥接、系统来电、配置变更后的续期和媒体生命周期。
 
-Android WebView 权限回归在已启动的模拟器上运行（工作目录为 `client/mobile/android`）：
+Android WebView 消息与权限回归在已启动的模拟器上运行（工作目录为 `client/mobile/android`）：
 
 ```sh
 ./gradlew :magicchat-rtc-system:connectedDebugAndroidTest \
-  -Pandroid.testInstrumentationRunnerArguments.class=cloud.baizhi.rtc.MeetingWebViewPermissionTest
+  -Pandroid.testInstrumentationRunnerArguments.class=cloud.baizhi.rtc.MeetingWebViewMessageTest,cloud.baizhi.rtc.MeetingWebViewPermissionTest
 ```
 
-该用例先授予测试应用录音和摄像头权限，再验证会议 WebView 仍拒绝页面捕获，同时检查其他 WebView 的权限行为。
+消息用例运行真实 Chromium WebMessage 回调，验证主框架上报含路径和查询参数的完整地址，子框架不能冒用主文档地址。权限用例先授予测试应用录音和摄像头权限，再验证会议 WebView 仍拒绝页面捕获，同时检查其他 WebView 的权限行为。桥接单元测试另覆盖严格来源及路径校验、文档重载后的请求序号恢复，以及旧文档异步应答的丢弃。
+
+## 视频小窗验收
+
+Web 和移动 Web 的测试覆盖来源校验、进入小窗后 iframe 持续挂载、拖动取消与视口边界、返回及会议结束后的布局恢复。可视视口回归在布局视口不变时模拟键盘引起的缩小和平移，验证窗口完整可见、反复开关后的原位恢复、轻触不改位置及主动移动后保留新位置；浏览器布局检查覆盖视频小窗随可视区域缩小并保持比例。桌面窗口测试覆盖原窗口复用、置顶、屏幕坐标、原尺寸恢复、专用 IPC 的参数与主框架校验。原生测试覆盖小窗与聊天交互并存、安全区域与旋转后的拖动边界、主画面选择、单视频订阅和完整布局恢复。
+
+本机浏览器以持续变化的测试视频验证小窗切换前后主视频元素和 iframe 不变、视频帧数递增、小窗可拖动且聊天输入可用。macOS Electron 使用实际会议窗口、预加载桥接和同一视频视图，验证 960 × 640 窗口切为 360 × 203 无标题栏置顶小窗后仍继续播放，返回时恢复原位置和尺寸。宿主标题栏另在严格 CSP 的旧版页面验证拖动区域样式、最小化及关闭操作、页面重载后恢复，以及新版页面标题栏接管和移除后的兜底恢复。以上桌面检查使用合成视频，不替代 Windows/Linux 桌面或真机验收。
+
+iOS 18 与 Android API 35 模拟器通过生产浮窗、会议页面和原生媒体组件连接本机 SFU，接收动态 H.264 视频。自动触摸流程覆盖进入小窗、轻触显示控制、控制自动隐藏、拖动不误触、聊天输入、返回完整会议及语音浮条恢复，Android 另验证软键盘出现时的小窗避让，截图确认原生视频在小窗内保持比例；小窗期间单视频解码帧数持续增加，参会连接未断开，返回后恢复人物视频。以上媒体检查使用隔离呈现入口，原生媒体直接连接 SFU，只证明浮窗交互与媒体呈现通过。页面桥接另用生产 `/embed/native` 页面、原生会议容器和隔离业务数据验证就绪握手、麦克风及扬声器控制命令、页面重载、小窗切换和返回后的继续操作，必须确认没有页面未连接或应用通信超时提示。两类检查均不替代账号登录、跨服务端到端流程、系统推送和真机后台验收。
 
 ## 双服务联调
 
 使用获批版本的预构建会议服务二进制，配置隔离的 `POSTGRES_TEST_DSN`、`LIVEKIT_TEST_URL`、`LIVEKIT_TEST_API_KEY`、`LIVEKIT_TEST_API_SECRET`，从本仓库根执行：
 
 ```sh
-python3 scripts/test-meet-joint.py --meet-binary /private/magicmeet --meet-static-dir /private/meeting-web --recovery
+python3 scripts/test-meet-joint.py --meet-binary /path/to/meeting-service --meet-static-dir /path/to/meeting-web --recovery
 ```
 
 测试运行真实身份 Provider、公开 HTTPS、原生 OIDC 自动登录、消息和通知接收，以及独立会议服务和 SFU。覆盖幂等、跨入口忙线、服务重启、身份服务故障、邀请资格、结束取消、父登录退出和签名注销。未配置环境变量时会跳过，常规测试通过不代表完成真实媒体验收。

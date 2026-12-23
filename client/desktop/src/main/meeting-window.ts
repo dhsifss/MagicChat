@@ -12,6 +12,19 @@ import { selectX11ScreenSource, supportsX11ScreenPicker } from "./rtc-linux-scre
 
 class MeetingRendererUnavailable extends Error {}
 
+// Injected by the host so the remote page's CSP need not allow inline styles.
+const fallbackWindowChromeCSS = `
+html.magicchat-host-window-controls { padding-top:32px!important;box-sizing:border-box!important }
+html.magicchat-host-window-controls body { margin:0!important;min-height:0!important;height:calc(100dvh - 32px)!important }
+html.magicchat-host-window-controls #root { height:100%!important;overflow:auto!important }
+#magicchat-meeting-window-controls:not([hidden]) { display:flex!important;position:fixed!important;inset:0 0 auto 0!important;height:32px!important;z-index:2147483647!important;align-items:center!important;background:Canvas!important;color:CanvasText!important;font:12px system-ui!important;-webkit-app-region:drag }
+#magicchat-meeting-window-controls[hidden] { display:none!important }
+#magicchat-meeting-window-controls span { flex:1!important;padding-left:12px!important }
+#magicchat-meeting-window-controls button { all:unset;box-sizing:border-box!important;width:44px!important;height:32px!important;text-align:center!important;cursor:pointer!important;font:18px system-ui!important;-webkit-app-region:no-drag }
+#magicchat-meeting-window-controls button:hover { background:color-mix(in srgb,CanvasText 12%,Canvas)!important }
+#magicchat-meeting-window-controls button:focus-visible { outline:2px solid Highlight!important;outline-offset:-2px!important }
+`
+
 /** A crashed WebContents can stay alive and leave executeJavaScript pending. */
 async function executeBeforeClose(contents: WebContents, script: string) {
   if (contents.isCrashed()) throw new MeetingRendererUnavailable()
@@ -201,6 +214,7 @@ export class MeetingWindow {
       minHeight: 320,
       resizable: true,
       title: "会议",
+      frame: false,
       show: false,
       webPreferences: {
         preload: this.capturePreload,
@@ -220,18 +234,101 @@ export class MeetingWindow {
     // Session callbacks can outlive a BrowserWindow when inline settings retain
     // the same session. Never read a destroyed window's webContents getter.
     const contents = window.webContents
+    contents.on("dom-ready", () => {
+      if (!contents.isDestroyed()) void contents.insertCSS(fallbackWindowChromeCSS).catch(() => {})
+    })
     const contentsId = contents.id
     const trusted = () =>
       !window.isDestroyed() &&
       !contents.isDestroyed() &&
       new URL(contents.getURL() || origin).origin === origin
     let presentation: "audio" | "video" | undefined
+    let miniPresentation = false
+    let presentationPending = false
+    let savedPresentation:
+      | {
+          bounds: Electron.Rectangle
+          maximized: boolean
+          fullScreen: boolean
+          alwaysOnTop: boolean
+        }
+      | undefined
+    const setMiniPresentation = async (mini: boolean) => {
+      if (mini === miniPresentation) return
+      if (presentationPending) throw new Error("正在切换会议窗口，请稍后重试")
+      presentationPending = true
+      try {
+        if (mini) {
+          savedPresentation = {
+            bounds: window.getNormalBounds(),
+            maximized: window.isMaximized(),
+            fullScreen: window.isFullScreen(),
+            alwaysOnTop: window.isAlwaysOnTop(),
+          }
+          if (savedPresentation.fullScreen) {
+            await new Promise<void>((resolve, reject) => {
+              const done = () => {
+                clearTimeout(timer)
+                resolve()
+              }
+              const timer = setTimeout(() => {
+                window.removeListener("leave-full-screen", done)
+                reject(new Error("无法退出全屏，请退出全屏后重试"))
+              }, 3000)
+              window.once("leave-full-screen", done)
+              window.setFullScreen(false)
+            })
+          }
+          if (window.isDestroyed()) return
+          if (window.isMaximized()) window.unmaximize()
+          miniPresentation = true
+          const area = screen.getDisplayMatching(window.getBounds()).workArea
+          const width = Math.min(360, area.width)
+          const height = Math.min(Math.round((width * 9) / 16), area.height)
+          window.setMinimumSize(Math.min(240, width), Math.min(135, height))
+          window.setAspectRatio(16 / 9)
+          window.setBounds({
+            x: area.x + area.width - width - Math.min(16, area.width - width),
+            y: area.y + area.height - height - Math.min(16, area.height - height),
+            width,
+            height,
+          })
+          window.setAlwaysOnTop(true)
+        } else {
+          miniPresentation = false
+          window.setAspectRatio(0)
+          window.setMinimumSize(360, 320)
+          window.setAlwaysOnTop(savedPresentation?.alwaysOnTop ?? false)
+          if (savedPresentation) {
+            const area = screen.getDisplayMatching(savedPresentation.bounds).workArea
+            const width = Math.min(savedPresentation.bounds.width, area.width)
+            const height = Math.min(savedPresentation.bounds.height, area.height)
+            window.setBounds({
+              width,
+              height,
+              x: Math.max(
+                area.x,
+                Math.min(savedPresentation.bounds.x, area.x + area.width - width),
+              ),
+              y: Math.max(
+                area.y,
+                Math.min(savedPresentation.bounds.y, area.y + area.height - height),
+              ),
+            })
+            if (savedPresentation.maximized) window.maximize()
+            if (savedPresentation.fullScreen) window.setFullScreen(true)
+          }
+          savedPresentation = undefined
+        }
+      } finally {
+        presentationPending = false
+      }
+    }
     let userResized = false
     let automaticSize = { width: 560, height: 580 }
     window.on("resize", () => {
       const { width, height } = window.getBounds()
-      if (width !== automaticSize.width || height !== automaticSize.height)
-        userResized = true
+      if (width !== automaticSize.width || height !== automaticSize.height) userResized = true
     })
     let checkingLayout = false
     const layoutTimer = setInterval(() => {
@@ -250,9 +347,19 @@ export class MeetingWindow {
           )
             return
           presentation = value.mode as "audio" | "video"
-          if (userResized || window.isMaximized() || window.isFullScreen()) return
+          if (
+            miniPresentation ||
+            presentationPending ||
+            userResized ||
+            window.isMaximized() ||
+            window.isFullScreen()
+          )
+            return
           const area = screen.getDisplayMatching(window.getBounds()).workAreaSize
-          automaticSize = { width: Math.min(960, area.width - 32), height: Math.min(640, area.height - 32) }
+          automaticSize = {
+            width: Math.min(960, area.width - 32),
+            height: Math.min(640, area.height - 32),
+          }
           window.setSize(automaticSize.width, automaticSize.height)
           window.center()
         })
@@ -381,6 +488,75 @@ export class MeetingWindow {
       if (mode !== "native" && mode !== "preview") throw new Error("无效的共享方式")
       if (mode === "native" && !nativePicker) throw new Error("当前系统不支持移动到窗口选择")
       captureMode = mode
+    })
+    let presentationTask = Promise.resolve()
+    ipcMain.handle(captureChannel + ":presentation", async (event, mini: unknown) => {
+      if (
+        !trusted() ||
+        event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame ||
+        typeof mini !== "boolean"
+      )
+        throw new Error("无效的会议窗口请求")
+      const task = presentationTask.then(async () => {
+        if (!trusted()) throw new Error("会议窗口已关闭")
+        await setMiniPresentation(mini)
+      })
+      presentationTask = task.catch(() => {})
+      await task
+    })
+    ipcMain.handle(captureChannel + ":window", (event, action: unknown) => {
+      if (
+        window.isDestroyed() ||
+        contents.isDestroyed() ||
+        ![origin, issuer].includes(new URL(contents.getURL() || origin).origin) ||
+        event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame
+      )
+        throw new Error("无效的会议窗口请求")
+      if (action === "close") window.close()
+      else if (action === "minimize") window.minimize()
+      else if (action === "maximize") {
+        if (miniPresentation) return
+        if (window.isMaximized()) window.unmaximize()
+        else window.maximize()
+      } else throw new Error("无效的窗口操作")
+    })
+    let moveOrigin: { x: number; y: number; bounds: Electron.Rectangle } | undefined
+    ipcMain.handle(captureChannel + ":move", (event, value: unknown) => {
+      if (
+        !trusted() ||
+        event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame ||
+        !miniPresentation
+      )
+        throw new Error("无效的小窗移动请求")
+      if (!value || typeof value !== "object") throw new Error("无效的移动参数")
+      const point = value as { phase: string; x: number; y: number }
+      if (
+        !["start", "move", "end"].includes(point.phase) ||
+        !Number.isFinite(point.x) ||
+        !Number.isFinite(point.y) ||
+        Math.abs(point.x) > 100000 ||
+        Math.abs(point.y) > 100000
+      )
+        throw new Error("无效的移动参数")
+      if (point.phase === "start")
+        moveOrigin = { x: point.x, y: point.y, bounds: window.getBounds() }
+      else if (point.phase === "end") moveOrigin = undefined
+      else if (moveOrigin) {
+        const bounds = {
+          ...moveOrigin.bounds,
+          x: Math.round(moveOrigin.bounds.x + point.x - moveOrigin.x),
+          y: Math.round(moveOrigin.bounds.y + point.y - moveOrigin.y),
+        }
+        const area = screen.getDisplayMatching(bounds).workArea
+        window.setBounds({
+          ...bounds,
+          x: Math.max(area.x, Math.min(bounds.x, area.x + area.width - bounds.width)),
+          y: Math.max(area.y, Math.min(bounds.y, area.y + area.height - bounds.height)),
+        })
+      }
     })
     let bootstrapping = false
     let initialNavigationReplaced = false
@@ -630,6 +806,9 @@ export class MeetingWindow {
       cancelCapture()
       contents.removeListener("render-process-gone", cancelCapture)
       ipcMain.removeHandler(captureChannel)
+      ipcMain.removeHandler(captureChannel + ":presentation")
+      ipcMain.removeHandler(captureChannel + ":window")
+      ipcMain.removeHandler(captureChannel + ":move")
       clearInterval(layoutTimer)
       clearInterval(recoveryTimer)
       recoveryStopped = true

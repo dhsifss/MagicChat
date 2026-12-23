@@ -6,7 +6,7 @@
 
 Web 文档入口直接嵌入 MagicDoc `/studio/`。工作台保持嵌入，查看、编辑具体文档继续由 MagicDoc 打开独立窗口。用户已有有效的主站登录时，标准 OIDC 授权应复用该登录，不要求重新输入密码。
 
-当前测试环境的聊天站为 `https://10.10.6.234:8443`，文档站为 `https://10.10.4.141:18084`，属于跨站嵌入。MagicDoc 登录事务 Cookie 已实测返回 `Secure; HttpOnly; SameSite=None`。Chrome 已验证嵌入登录及新窗口打开文档；Safari 用户仍遇到登录页，尚未通过真实 Safari 验收。本机 Safari 未开启远程自动化，不能用 Chrome 的结果代替 Safari 结论。
+跨站嵌入时，MagicDoc 登录事务 Cookie 需采用 `Secure; HttpOnly; SameSite=None`。Chrome 的嵌入登录及新窗口验证结果不能代替 Safari 验收；Safari 的首次授权、会话维持和持续鉴权仍须单独验证。
 
 Safari 的第三方 Cookie 限制独立于 SameSite。仅修改 Cookie 属性无法保证跨站 iframe 能保存、读取会话；即使文档站取得存储权限，嵌入中的 OIDC 提供方重定向也不能假定自动获得同样的权限。
 

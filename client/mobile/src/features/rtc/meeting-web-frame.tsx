@@ -1,3 +1,4 @@
+import { bindMeetingWindowDrag } from "../../../../shared/meeting-window-drag";
 import { useEffect, useRef, useState } from "react";
 import { useXGUITheme, XGUIButton } from "@/xgui";
 const Button = XGUIButton;
@@ -16,6 +17,31 @@ export function MeetingWebFrame({
   const { colors } = useXGUITheme();
   const frame = useRef<HTMLIFrameElement>(null);
   const [minimized, setMinimized] = useState(false);
+  const [floating, setFloating] = useState(false);
+  const [controls, setControls] = useState(false);
+  useEffect(() => {
+    setControls(false);
+  }, [floating]);
+  useEffect(() => {
+    if (!floating || !controls) return;
+    const timer = setTimeout(() => setControls(false), 3000);
+    return () => clearTimeout(timer);
+  }, [floating, controls]);
+  const [videoRoom, setVideoRoom] = useState(false);
+  const panel = useRef<HTMLElement>(null);
+  const handle = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if ((floating || minimized) && panel.current && handle.current)
+      return bindMeetingWindowDrag(
+        panel.current,
+        handle.current,
+        () => {
+          if (minimized) setMinimized(false);
+          else setControls((shown) => !shown);
+        },
+        () => setControls(false),
+      );
+  }, [floating, minimized]);
   const [closing, setClosing] = useState(false);
   // Retry visibility must not allow a new launch to discard pending cleanup.
   const cleanupPending = useRef(false);
@@ -34,13 +60,31 @@ export function MeetingWebFrame({
         event.source !== frame.current?.contentWindow
       )
         return;
+      if (event.data?.kind === "magicmeet:presentation-ready")
+        frame.current?.contentWindow?.postMessage(
+          { kind: "magicmeet:presentation", mode: floating ? "mini" : "full" },
+          origin,
+        );
+      if (
+        event.data?.kind === "magicmeet:presentation-request" &&
+        !cleanupPending.current &&
+        (event.data.mode === "full" ||
+          (event.data.mode === "mini" && videoRoom))
+      ) {
+        setMinimized(false);
+        setFloating(event.data.mode === "mini");
+      }
       if (event.data?.kind === "magicmeet:closed") onClose();
       if (event.data?.kind === "magicmeet:closing") beginClosing();
       if (
         event.data?.kind === "magicmeet:status" &&
         typeof event.data.active === "boolean"
       )
-        if (!cleanupPending.current) onActivity?.(event.data.active);
+        if (!cleanupPending.current) {
+          setVideoRoom(event.data.active && event.data.media_mode === "video");
+          if (!event.data.active) setFloating(false);
+          onActivity?.(event.data.active);
+        }
       if (event.data?.kind === "magicmeet:close-failed") {
         setClosing(false);
         setError("未能离开会议，请在会议页面重试。");
@@ -48,7 +92,13 @@ export function MeetingWebFrame({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [origin, onClose, onActivity, onClosing]);
+  }, [origin, onClose, onActivity, onClosing, floating, videoRoom]);
+  useEffect(() => {
+    frame.current?.contentWindow?.postMessage(
+      { kind: "magicmeet:presentation", mode: floating ? "mini" : "full" },
+      origin,
+    );
+  }, [floating, origin]);
   useEffect(() => {
     if (!closing) return;
     const timer = setTimeout(() => {
@@ -91,6 +141,7 @@ export function MeetingWebFrame({
   source.searchParams.set("embed_origin", location.origin);
   return (
     <section
+      ref={panel}
       aria-label="会议页面"
       style={{
         position: "fixed",
@@ -99,30 +150,47 @@ export function MeetingWebFrame({
         color: colors.textPrimary,
         display: closing && !error ? "none" : "flex",
         flexDirection: "column",
-        ...(minimized ? { bottom: 16, right: 16 } : { inset: 12 }),
-        border: `1px solid ${colors.foreground3}`,
-        borderRadius: 8,
+        ...(floating
+          ? {
+              bottom: "min(80px, 25dvh)",
+              right: 16,
+              width:
+                "max(1px, min(360px, calc(var(--meeting-viewport-width, 100vw) - 16px), calc((var(--meeting-viewport-height, 100dvh) - 16px) * 16 / 9)))",
+              aspectRatio: "16 / 9",
+            }
+          : minimized
+            ? { bottom: 80, right: 16 }
+            : { inset: 12 }),
+        border: floating ? 0 : `1px solid ${colors.foreground3}`,
+        borderRadius: floating ? 12 : minimized ? 24 : 8,
+        overflow: floating ? "hidden" : undefined,
+        boxShadow:
+          floating || minimized ? "0 4px 16px rgba(0,0,0,.18)" : undefined,
       }}
     >
       <div
         style={{
-          display: "flex",
+          display: floating || minimized ? "none" : "flex",
           alignItems: "center",
           justifyContent: "flex-end",
           gap: 8,
           padding: 8,
         }}
       >
-        <Button
-          size="mini"
-          variant="secondary"
-          onPress={() => setMinimized(!minimized)}
-        >
-          {minimized ? "返回会议" : "最小化"}
-        </Button>
-        <a href={url} target="_blank" rel="noopener noreferrer">
-          独立窗口打开
-        </a>
+        {!floating && (
+          <Button
+            size="mini"
+            variant="secondary"
+            onPress={() => setMinimized(!minimized)}
+          >
+            {minimized ? "返回会议" : "最小化"}
+          </Button>
+        )}
+        {!floating && (
+          <a href={url} target="_blank" rel="noopener noreferrer">
+            独立窗口打开
+          </a>
+        )}
         <Button
           size="mini"
           disabled={closing}
@@ -137,7 +205,7 @@ export function MeetingWebFrame({
           {closing ? "正在离开…" : "关闭会议页"}
         </Button>
       </div>
-      {error && (
+      {error && !floating && (
         <div role="alert" style={{ padding: 8 }}>
           {error}
           <Button
@@ -163,12 +231,106 @@ export function MeetingWebFrame({
                 position: "absolute",
                 visibility: "hidden",
               }
-            : { flex: 1, width: "100%", border: 0 }
+            : floating
+              ? {
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  border: 0,
+                }
+              : { flex: 1, width: "100%", border: 0 }
         }
         allow="camera; microphone; display-capture; fullscreen; clipboard-write"
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
         referrerPolicy="no-referrer"
       />
+      {(floating || minimized) && (
+        <div
+          ref={handle}
+          role="button"
+          tabIndex={0}
+          aria-label={minimized ? "返回会议" : "显示视频小窗控制"}
+          aria-expanded={floating ? controls : undefined}
+          title={
+            minimized ? "轻触返回，拖动可移动" : "轻触显示控制，拖动可移动"
+          }
+          style={
+            floating
+              ? {
+                  position: "absolute",
+                  inset: 0,
+                  zIndex: 1,
+                  cursor: "grab",
+                  touchAction: "none",
+                }
+              : {
+                  width: 176,
+                  height: 48,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 10,
+                  cursor: "grab",
+                  touchAction: "none",
+                }
+          }
+        >
+          {minimized && (
+            <>
+              <span style={{ color: "#16a36a" }} aria-hidden="true">
+                ●
+              </span>
+              <span>返回会议</span>
+            </>
+          )}
+        </div>
+      )}
+      {floating && controls && (
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 2,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "rgba(0,0,0,.15)",
+            pointerEvents: "none",
+          }}
+        >
+          <button
+            type="button"
+            aria-label="返回完整会议"
+            title="返回会议"
+            onClick={() => setFloating(false)}
+            style={{
+              pointerEvents: "auto",
+              width: 48,
+              height: 48,
+              border: 0,
+              borderRadius: "50%",
+              background: "rgba(20,20,20,.68)",
+              color: "white",
+              display: "grid",
+              placeItems: "center",
+              cursor: "pointer",
+            }}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              aria-hidden="true"
+            >
+              <path d="M8 3H3v5m13-5h5v5M3 16v5h5m8 0h5v-5" />
+            </svg>
+          </button>
+        </div>
+      )}
     </section>
   );
 }

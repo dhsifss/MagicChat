@@ -1,8 +1,17 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import MarkdownIt from "markdown-it";
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
-import { decodeRichState, inspectRichDocument } from "./docx-converter.js";
+import {
+  decodeRichState,
+  inspectRichDocument,
+  type RichNode,
+} from "./docx-converter.js";
 import type { Source } from "./migration.js";
+import { exportSnapshot } from "./snapshot-export.js";
+import { resourceReferences, resourceFileID } from "./resources.js";
+import { readFile } from "node:fs/promises";
+import { checkedFile } from "./binary-files.js";
+import { MAX_SOURCE_JSON_BYTES } from "./source-json.js";
 
 const htmlParser = new MarkdownIt({ html: true, linkify: false });
 
@@ -20,6 +29,71 @@ export function imageIDs(source: Source): string[] {
   return [...ids].sort();
 }
 
+// Includes attachments and original Markdown images, not only rich fileId nodes.
+export async function resourceIDs(
+  source: Source,
+  sourceRoot?: string,
+): Promise<string[]> {
+  const ids = new Set(imageIDs(source));
+  for (const d of source.documents) {
+    if (d.remote || d.kind !== "document") continue;
+    let body = d.markdown;
+    if (d.state) {
+      if (d.document_type === "document") {
+        // Inspect references without rendering; conversion failures must still
+        // be recorded as blockers alongside the frozen source in the package.
+        function visit(node: RichNode) {
+          if (
+            node.type === "documentImage" &&
+            !node.attrs?.fileId &&
+            typeof node.attrs?.externalUrl === "string"
+          ) {
+            const id = resourceFileID(node.attrs.externalUrl);
+            if (id) ids.add(id);
+          }
+          for (const mark of node.marks ?? []) {
+            if (mark.type === "link" && typeof mark.attrs?.href === "string") {
+              const id = resourceFileID(mark.attrs.href);
+              if (id) ids.add(id);
+            }
+          }
+          for (const child of node.content ?? []) visit(child);
+        }
+        visit(decodeRichState(Buffer.from(d.state, "base64")));
+        continue;
+      }
+      try {
+        body = Buffer.from((await exportSnapshot(d)).data).toString("utf8");
+      } catch {
+        continue;
+      } // exportPackage retains the source and conversion blocker.
+    } else if (d.binary && d.format === "md") {
+      if (!sourceRoot)
+        throw new Error(
+          "Source file directory required for Markdown resource discovery",
+        );
+      if (
+        source.binary_storage !== "files-v1" ||
+        d.file !== undefined ||
+        d.markdown !== undefined
+      )
+        throw new Error("Ambiguous binary Markdown source");
+      if (d.binary.size > MAX_SOURCE_JSON_BYTES)
+        throw new Error("Source Markdown exceeds 256 MiB");
+      const file = await checkedFile(sourceRoot, d.binary);
+      body = new TextDecoder("utf-8", { fatal: true }).decode(
+        await readFile(file.absolute),
+      );
+    } else if (d.file && d.format === "md")
+      body = Buffer.from(d.file, "base64").toString("utf8");
+    for (const ref of resourceReferences(body ?? "", source.assets)) {
+      const id = resourceFileID(ref.url);
+      if (id) ids.add(id);
+    }
+  }
+  return [...ids].sort();
+}
+
 // External links retain their source spelling. Only known internal resource
 // routes need ID rewriting; embedded data images carry no expiring credentials.
 export function referenceProblems(body: string): string[] {
@@ -27,7 +101,7 @@ export function referenceProblems(body: string): string[] {
   function inspectURL(raw: string) {
     const url = raw.trim().replace(/[\t\n\r]/g, "");
     if (
-      /^(?:file:|blob:)/i.test(url) ||
+      /^(?:file:|blob:|attachment:)/i.test(url) ||
       /\/(?:api\/client\/(?:temporary-files|documents)|documents\/(?:document|markdown)\/)/i.test(
         url,
       )
@@ -42,6 +116,8 @@ export function referenceProblems(body: string): string[] {
   for (const { url } of destinations(body)) inspectURL(url);
   function inspectHTML(node: DefaultTreeAdapterTypes.Node) {
     if ("attrs" in node) {
+      if (["img", "source"].includes(node.tagName))
+        problems.add("html_resource_migration_required");
       // Raw HTML references are deliberately blocked, rather than rewritten by
       // the Markdown-link rewriter. HTML parsing decodes attribute entities and
       // handles quoted, unquoted, mixed-case and srcset spellings consistently.

@@ -32,6 +32,7 @@ func run() error {
 	}
 	command := os.Args[1]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	resourceAssets := flags.String("resource-assets", "", "private JSON map of external resource URLs to file references (or legacy Base64), MIME and SHA-256; reuse for export/import/finalize")
 	root := flags.String("package", "", "package directory")
 	instance := flags.String("instance", "", "permanent source instance UUID")
 	project := flags.String("project", "", "optional project UUID (use the same selection for import)")
@@ -152,37 +153,88 @@ func run() error {
 			completion = map[string]any{"status": "frozen", "projects": projects}
 			return nil
 		}
-		source, err := documentmigration.Snapshot(ctx, tx, filestorage.NewPrivate(cfg.Storage), *instance, *project)
-		if err != nil {
-			return err
-		}
 		directory, err := os.MkdirTemp("", "magicchat-document-source-")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(directory)
+		var packaged documentmigration.Source
+		legacy := false
+		if command == "import" || command == "finalize" {
+			raw, err := os.ReadFile(filepath.Join(*root, "source.json"))
+			if err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &packaged); err != nil {
+				return err
+			}
+			legacy = packaged.BinaryStorage == ""
+			if !legacy && packaged.BinaryStorage != "files-v1" {
+				return errors.New("unsupported binary storage")
+			}
+		}
+		var source documentmigration.Source
+		if legacy {
+			source, err = documentmigration.Snapshot(ctx, tx, filestorage.NewPrivate(cfg.Storage), *instance, *project)
+		} else {
+			source, err = documentmigration.SnapshotFiles(ctx, tx, filestorage.NewPrivate(cfg.Storage), *instance, *project, directory)
+		}
+		if err != nil {
+			return err
+		}
 		path := filepath.Join(directory, "source.json")
-		bytes, err := json.Marshal(source)
+		bytes, err := documentmigration.MarshalSource(source)
 		if err != nil {
 			return err
 		}
 		if err := os.WriteFile(path, bytes, 0600); err != nil {
 			return err
 		}
-		inspect := exec.CommandContext(ctx, "node", *converter, "image-ids", "--package", *root, "--source", path)
+		inspect := exec.CommandContext(ctx, "node", *converter, "resource-ids", "--package", *root, "--source", path)
 		inspect.Stderr = os.Stderr
 		output, err := inspect.Output()
 		if err != nil {
-			return errors.New("cannot inspect frozen source image references")
+			return errors.New("cannot inspect frozen source resource references")
 		}
-		var imageIDs []string
-		if err := json.Unmarshal(output, &imageIDs); err != nil {
+		var resourceIDs []string
+		if err := json.Unmarshal(output, &resourceIDs); err != nil {
 			return err
 		}
-		if err := documentmigration.HydrateImages(ctx, tx, filestorage.NewPrivate(cfg.Storage), &source, imageIDs); err != nil {
+		var hydrateErr error
+		if legacy {
+			hydrateErr = documentmigration.HydrateResources(ctx, tx, filestorage.NewPrivate(cfg.Storage), &source, resourceIDs)
+		} else {
+			hydrateErr = documentmigration.HydrateResourceFiles(ctx, tx, filestorage.NewPrivate(cfg.Storage), &source, resourceIDs, directory)
+		}
+		if err := hydrateErr; err != nil {
 			return err
 		}
-		bytes, err = json.Marshal(source)
+		if *resourceAssets != "" {
+			file, err := os.Open(*resourceAssets)
+			if err != nil {
+				return err
+			}
+			var assets map[string]documentmigration.Asset
+			var readErr error
+			if legacy {
+				assets, readErr = documentmigration.ReadExternalAssets(file)
+			} else {
+				assets, readErr = documentmigration.ReadExternalAssetFiles(file, filepath.Dir(*resourceAssets), directory)
+			}
+			file.Close()
+			if readErr != nil {
+				return readErr
+			}
+			for url, asset := range assets {
+				source.Assets[url] = asset
+			}
+		}
+		if legacy {
+			if err := documentmigration.RestorePackagedImageEncoding(&source, packaged); err != nil {
+				return err
+			}
+		}
+		bytes, err = documentmigration.MarshalSource(source)
 		if err != nil {
 			return err
 		}

@@ -57,7 +57,7 @@ test("raw HTML private references are blocked, including entity-encoded attribut
     referenceProblems(
       '<img src="https://example.com/a.png"><a href="https://example.com">x</a>',
     ),
-    [],
+    ["html_resource_migration_required"],
   );
   assert.deepEqual(
     referenceProblems('<svg><template title="inert"></template></svg>'),

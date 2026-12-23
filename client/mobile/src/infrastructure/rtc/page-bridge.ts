@@ -21,6 +21,7 @@ export function createMeetingPageBridge(options: {
 }) {
   const { controller } = options;
   let disposed = false;
+  let documentGeneration = 0;
   let lastSerial = 0;
   let lastState = "";
   let scheduled = false;
@@ -109,8 +110,9 @@ export function createMeetingPageBridge(options: {
     const serial = Number(message.id);
     if (!Number.isSafeInteger(serial) || serial <= lastSerial) return;
     lastSerial = serial;
+    const generation = documentGeneration;
     const respond = (value?: unknown, error?: string) => {
-      if (!disposed)
+      if (!disposed && generation === documentGeneration)
         options.send({
           v: 1,
           channel: options.channel,
@@ -218,6 +220,14 @@ export function createMeetingPageBridge(options: {
   return {
     receive,
     publish: () => publish(true),
+    // A WebView document reload restarts the page's command IDs. Only the
+    // native navigation event may reset this boundary, never a page command.
+    beginDocument() {
+      if (disposed) return;
+      documentGeneration++;
+      lastSerial = 0;
+      lastState = "";
+    },
     close() {
       disposed = true;
       subscription();

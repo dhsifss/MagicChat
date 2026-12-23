@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -36,6 +38,7 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 	var report struct {
 		Identity  struct{ Owner, Creator, Group string }
         IsolatedDocuments []struct{ ID, Owner string } `json:"isolated_documents"`
+		Media []struct{ Href, SHA256 string }
 		Resources map[string]struct {
 			ID, Owner, Creator string
 			URL                string `json:"web_url"`
@@ -100,7 +103,7 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 		check(e)
 		p.remember(tx, sk, M{"access_token": "fake", "expires_in": float64(300)})
 		check(tx.Commit())
-		return browser{t, &app{db, p}, map[string]*http.Cookie{"unit": {Name: "unit", Value: code}}}
+		return browser{t, &app{db: db, auth: p, storage: newStorage(db)}, map[string]*http.Cookie{"unit": {Name: "unit", Value: code}}}
 	}
 	var richRoute, personalRoute string
 	for identity, resource := range report.Resources {
@@ -138,6 +141,18 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 	if richRoute == "" || personalRoute == "" {
 		t.Fatal("missing migrated rich or personal document")
 	}
+	if len(report.Media) < 4 { t.Fatal("missing migrated rich and Markdown media receipts") }
+	for _, media := range report.Media {
+		route := strings.Replace(media.Href, "/studio/api/documents/", "/rich/", 1)
+		body := login(memberID).send(route, nil, 200).Body.Bytes()
+		sum := sha256.Sum256(body)
+		if hex.EncodeToString(sum[:]) != media.SHA256 { t.Fatal("migrated media bytes changed") }
+		login(outsiderID).send(route, nil, 403)
+		var unlinked bool
+		parts := strings.Split(media.Href, "/")
+		check(db.QueryRow("SELECT unlinked_at IS NOT NULL FROM document_attachments WHERE id=$1", parts[len(parts)-1]).Scan(&unlinked))
+		if unlinked { t.Fatal("referenced media marked for garbage collection") }
+	}
     if len(report.IsolatedDocuments) != 2 { t.Fatal("missing isolated project/personal acceptance documents") }
     for _, resource := range report.IsolatedDocuments {
         route := "/" + resource.ID
@@ -150,6 +165,7 @@ func TestMigratedResourceAcceptance(t *testing.T) {
 	doc := member.api(richRoute, nil, 200)
 	member.api(richRoute, M{"version": number(doc["version"]), "content": doc["content"], "name": doc["name"], "icon": doc["icon"]}, 200)
 	removed = true
+	for _, media := range report.Media { login(memberID).send(strings.Replace(media.Href, "/studio/api/documents/", "/rich/", 1), nil, 403) }
 	login(memberID).api(richRoute, nil, 403)
 	login(report.Identity.Owner).api(richRoute, nil, 200)
 	removed = false

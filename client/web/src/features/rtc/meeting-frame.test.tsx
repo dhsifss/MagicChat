@@ -272,7 +272,7 @@ it("docks away from the composer and keeps the expanded position when the dock i
   const expanded = { left: f.shell.style.left, top: f.shell.style.top }
   fireEvent.click(screen.getByRole("button", { name: "最小化" }))
   expect(f.shell.className).not.toContain("bottom-4")
-  expect(f.shell.style.left).toBe("")
+  expect(f.shell.style.left).toBe("200px")
   const handle = screen.getByTitle("拖动会议窗口")
   f.down(handle)
   pointer(handle, "pointermove", 250, 185)
@@ -631,5 +631,171 @@ it.each(["failed", "closed"] as const)(
         send.mock.calls.filter(([data]) => data.kind === "magicmeet:handoff")
       ).toHaveLength(2)
     }
+  }
+)
+
+it("plays the main video in a draggable small window without replacing the meeting iframe", () => {
+  const f = windowFixture()
+  f.status(true)
+  const send = vi.spyOn(f.iframe.contentWindow!, "postMessage")
+  const src = f.iframe.src
+  fireEvent.click(screen.getByRole("button", { name: "放大窗口" }))
+  fireEvent.click(screen.getByRole("button", { name: "小窗播放" }))
+  expect(f.shell.className).toContain("360px")
+  expect(f.iframe.style.visibility).not.toBe("hidden")
+  expect(f.iframe.style.width).not.toBe("0px")
+  expect(send).toHaveBeenLastCalledWith(
+    { kind: "magicmeet:presentation", mode: "mini" },
+    "https://meet.example"
+  )
+  f.down(screen.getByTitle("拖动会议窗口"))
+  pointer(screen.getByTitle("拖动会议窗口"), "pointermove", 370, 270)
+  f.draw()
+  pointer(screen.getByTitle("拖动会议窗口"), "pointerup", 370, 270)
+  expect(f.shell.style.left).toBe("340px")
+  expect(f.shell.style.top).toBe("250px")
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+  f.down(screen.getByRole("button", { name: "显示视频小窗控制" }))
+  pointer(
+    screen.getByRole("button", { name: "显示视频小窗控制" }),
+    "pointerup",
+    230,
+    170
+  )
+  fireEvent.click(screen.getByRole("button", { name: "返回完整会议" }))
+  expect(f.shell.className).toContain("inset-4")
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(f.iframe)
+  expect(f.iframe.src).toBe(src)
+  expect(send).toHaveBeenLastCalledWith(
+    { kind: "magicmeet:presentation", mode: "full" },
+    "https://meet.example"
+  )
+})
+
+it("accepts presentation requests only from the active meeting frame and resends after readiness", () => {
+  const f = windowFixture()
+  f.status(true)
+  const send = vi.spyOn(f.iframe.contentWindow!, "postMessage")
+  const request = (
+    origin: string,
+    source: Window | null,
+    kind: string,
+    mode = "mini"
+  ) =>
+    fireEvent(
+      window,
+      new MessageEvent("message", { origin, source, data: { kind, mode } })
+    )
+  request(
+    "https://evil.example",
+    f.iframe.contentWindow,
+    "magicmeet:presentation-request"
+  )
+  request("https://meet.example", window, "magicmeet:presentation-request")
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+  request(
+    "https://meet.example",
+    f.iframe.contentWindow,
+    "magicmeet:presentation-request"
+  )
+  expect(screen.getByRole("button", { name: "显示视频小窗控制" })).toBeTruthy()
+  request(
+    "https://meet.example",
+    f.iframe.contentWindow,
+    "magicmeet:presentation-ready"
+  )
+  expect(send).toHaveBeenLastCalledWith(
+    { kind: "magicmeet:presentation", mode: "mini" },
+    "https://meet.example"
+  )
+  request(
+    "https://meet.example",
+    f.iframe.contentWindow,
+    "magicmeet:presentation-request",
+    "full"
+  )
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+})
+
+it("restores the full presentation when the meeting ends in a small window", () => {
+  const f = windowFixture()
+  f.status(true)
+  fireEvent.click(screen.getByRole("button", { name: "小窗播放" }))
+  f.status(false)
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+  expect(f.shell.className).toContain("560px")
+  expect(screen.getByTitle("MagicMeet 会议")).toBe(f.iframe)
+})
+
+it("reveals small playback controls on demand and hides them after inactivity", () => {
+  vi.useFakeTimers()
+  const f = windowFixture()
+  f.status(true)
+  fireEvent.click(screen.getByRole("button", { name: "小窗播放" }))
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+  expect(f.shell.className).toContain("aspect-video")
+  expect(f.iframe.style.height).toBe("100%")
+  fireEvent.keyDown(screen.getByRole("button", { name: "显示视频小窗控制" }), {
+    key: "Enter",
+  })
+  expect(screen.getByRole("button", { name: "返回完整会议" })).toBeTruthy()
+  act(() => vi.advanceTimersByTime(3000))
+  expect(screen.queryByRole("button", { name: "返回完整会议" })).toBeNull()
+})
+
+it.each(["小窗播放", "最小化"])(
+  "%s follows the visual viewport and restores the preferred position after the keyboard closes",
+  (label) => {
+    const f = windowFixture()
+    const viewport = Object.assign(new EventTarget(), {
+      width: 1280,
+      height: 900,
+      offsetLeft: 0,
+      offsetTop: 0,
+    })
+    vi.stubGlobal("visualViewport", viewport)
+    f.status(true)
+    Object.assign(f.bounds, { left: 160, top: 560, width: 320, height: 180 })
+    vi.mocked(f.shell.getBoundingClientRect).mockImplementation(
+      () => ({
+        ...f.bounds,
+        left: parseFloat(f.shell.style.left) || f.bounds.left,
+        top: parseFloat(f.shell.style.top) || f.bounds.top,
+      }) as DOMRect
+    )
+    fireEvent.click(screen.getByRole("button", { name: label }))
+    expect(f.shell.style.top).toBe("560px")
+    const frame = f.iframe
+    for (let i = 0; i < 2; i++) {
+      viewport.height = 400
+      act(() => viewport.dispatchEvent(new Event("resize")))
+      expect(f.shell.style.top).toBe("220px")
+      viewport.offsetTop = 80
+      viewport.offsetLeft = 200
+      act(() => viewport.dispatchEvent(new Event("scroll")))
+      expect(f.shell.style.top).toBe("300px")
+      expect(f.shell.style.left).toBe("200px")
+      if (label === "小窗播放") {
+        const handle = screen.getByRole("button", { name: "显示视频小窗控制" })
+        f.down(handle)
+        pointer(handle, "pointerup", 230, 170)
+      }
+      viewport.height = 900
+      viewport.offsetTop = viewport.offsetLeft = 0
+      act(() => viewport.dispatchEvent(new Event("resize")))
+      expect(f.shell.style.top).toBe("560px")
+      expect(f.shell.style.left).toBe("160px")
+      expect(screen.getByTitle("MagicMeet 会议")).toBe(frame)
+    }
+    viewport.height = 400
+    act(() => viewport.dispatchEvent(new Event("resize")))
+    const handle = screen.getByTitle("拖动会议窗口")
+    f.down(handle)
+    pointer(handle, "pointermove", 250, 120)
+    pointer(handle, "pointerup", 250, 120)
+    viewport.height = 900
+    act(() => viewport.dispatchEvent(new Event("resize")))
+    expect(f.shell.style.top).toBe("170px")
+    expect(f.shell.style.left).toBe("180px")
   }
 )

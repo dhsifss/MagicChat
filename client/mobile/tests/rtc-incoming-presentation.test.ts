@@ -156,6 +156,9 @@ for (const scenario of [
         closes++;
         state.selected = null;
       },
+      restore: () => {
+        state.minimized = false;
+      },
       minimize: () => {
         state.minimized = true;
       },
@@ -210,7 +213,11 @@ for (const scenario of [
               v.principal_id === id || v.user_id === id,
           };
 
+        if (name === "./floating-meeting-surface")
+          return { FloatingMeetingSurface: "FloatingMeetingSurface" };
         if (name === "./meeting-page") return { MeetingPage: "MeetingPage" };
+        if (name === "@/components/buttons/compact-icon-button")
+          return { CompactIconButton: "CompactIconButton" };
         if (name === "@/xgui/components/xgui-overlay-host")
           return { XGUIOverlay: "XGUIOverlay" };
         if (name === "react/jsx-runtime")
@@ -255,7 +262,8 @@ for (const scenario of [
                 dependencies.every((value, i) =>
                   Object.is(value, previous.dependencies[i]),
                 )
-              ) return;
+              )
+                return;
               previous?.cleanup?.();
               layoutEffects[index] = { dependencies, cleanup: fn() };
             },
@@ -308,8 +316,10 @@ for (const scenario of [
       return;
     }
     assert.equal(visibility.at(-1), scenario !== "minimized-blocked");
-    assert.equal(typeof tree.props.onRequestClose,
-      scenario === "minimized-blocked" ? "undefined" : "function");
+    assert.equal(
+      typeof tree.props.onRequestClose,
+      scenario === "minimized-blocked" ? "undefined" : "function",
+    );
     const initiallyVisible = scenario !== "minimized-blocked";
     assert.equal(keyboardDismissals, initiallyVisible ? 1 : 0);
     assert.equal(inputFocused, !initiallyVisible);
@@ -341,7 +351,7 @@ for (const scenario of [
     const page = nodes.find((node) => node.type === "MeetingPage");
     if (scenario === "minimized-blocked") {
       assert.equal(page.props.visible, false);
-      assert.ok(nodes.some((node) => node.props?.children === "返回通话"));
+      assert.equal(nodes.find((node) => node.type === "FloatingMeetingSurface").props.dock, true);
       state.minimized = false;
       render();
       assert.equal(keyboardDismissals, 1);
@@ -382,6 +392,75 @@ for (const scenario of [
     if (owns || !passive) assert.equal(state.minimized, true);
     else assert.equal(closes, 1);
     assert.equal(leaves, 0, "hiding a page never disconnects native media");
+    if (scenario === "active") {
+      selected.media_mode = "video";
+      const small = render();
+      const nodes: any[] = [];
+      const visit = (node: any) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          node.forEach(visit);
+          return;
+        }
+        nodes.push(node);
+        visit(node.props?.children);
+      };
+      visit(small);
+      assert.equal(
+        small.props.modal,
+        false,
+        "chat remains interactive during small video playback",
+      );
+      const surface = nodes.find((n) => n.type === "FloatingMeetingSurface");
+      const smallPage = nodes.find((n) => n.type === "MeetingPage");
+      assert.equal(surface.props.mini, true);
+      assert.equal(surface.props.hidden, false);
+      assert.equal(smallPage.props.visible, true);
+      assert.equal(smallPage.props.mini, true);
+      assert.equal(smallPage.props.media, media);
+      surface.props.onRestore();
+      nodes.length = 0;
+      visit(render());
+      assert.equal(
+        nodes.find((n) => n.type === "MeetingPage").props.mini,
+        false,
+      );
+      assert.equal(
+        nodes.some((n) => n.type === "Button"),
+        false,
+        "video calls do not add a text button or toolbar",
+      );
+      const page = nodes.find((n) => n.type === "MeetingPage");
+      const pictureInPicture = nodes.find(
+        (n) =>
+          n.type === "CompactIconButton" &&
+          n.props.accessibilityLabel === "画中画",
+      );
+      assert.ok(
+        pictureInPicture,
+        "native video calls retain an on-screen minimization control",
+      );
+      pictureInPicture.props.onPress();
+      nodes.length = 0;
+      visit(render());
+      assert.equal(state.minimized, true);
+      assert.equal(
+        nodes.find((n) => n.type === "FloatingMeetingSurface").props.mini,
+        true,
+      );
+      const floatingPage = nodes.find((n) => n.type === "MeetingPage");
+      assert.equal(floatingPage.props.mini, true);
+      assert.equal(floatingPage.props.media, page.props.media);
+      assert.equal(floatingPage.props.controller, page.props.controller);
+      assert.equal(nodes.some((n) => n.type === "CompactIconButton"), false);
+      nodes.find((n) => n.type === "FloatingMeetingSurface").props.onRestore();
+      nodes.length = 0;
+      visit(render());
+      assert.equal(state.minimized, false);
+      assert.equal(nodes.find((n) => n.type === "MeetingPage").props.mini, false);
+      assert.ok(nodes.find((n) => n.props?.accessibilityLabel === "画中画"));
+      assert.equal(leaves, 0);
+    }
     if (!owns && !passive) {
       const find = (node: any, type: string): any => {
         if (!node || typeof node !== "object") return undefined;
@@ -423,10 +502,7 @@ for (const scenario of [
           .find((n: any) => n?.props?.onAccessibilityEscape);
         content.props.onAccessibilityEscape();
       })();
-      assert.equal(
-        find(render(), "MeetingPage").props.visible,
-        false,
-      );
+      assert.equal(find(render(), "MeetingPage").props.visible, false);
       state.sessions = [];
       render();
       const later = snapshot({

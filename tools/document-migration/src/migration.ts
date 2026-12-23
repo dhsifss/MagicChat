@@ -1,3 +1,15 @@
+import {
+  checkedFile,
+  copyBinary,
+  type BinaryFile,
+  type UploadFile,
+} from "./binary-files.js";
+import { openAsBlob } from "node:fs";
+import {
+  readSourceJSON,
+  stringifySourceJSON,
+  MAX_SOURCE_JSON_BYTES,
+} from "./source-json.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -7,6 +19,7 @@ import {
   open,
   rm,
   realpath,
+  stat,
 } from "node:fs/promises";
 import { resolve, dirname, sep } from "node:path";
 import { markdownStructure } from "./markdown-equivalence.js";
@@ -19,9 +32,15 @@ import {
   richSnapshotMarkdown,
   richConversionWarnings,
   RichMarkdownError,
-  type EmbeddedAsset,
 } from "./rich-markdown.js";
 import { exportSnapshot } from "./snapshot-export.js";
+import {
+  resourceBytes,
+  resourceInfo,
+  type ResourceAsset,
+  resourceReferences,
+  rewriteResources,
+} from "./resources.js";
 
 export const digest = (data: string | Uint8Array) =>
   createHash("sha256").update(data).digest("hex");
@@ -38,6 +57,7 @@ export type SourceDocument = {
   source_state_sha256?: string;
   markdown?: string;
   file?: string;
+  binary?: BinaryFile;
   format?: string;
   remote?: { service: string; key: string };
   blockers: string[];
@@ -51,11 +71,12 @@ export type Project = {
 };
 export type Source = {
   version: 1;
+  binary_storage?: "files-v1";
   instance: string;
   projects: Project[];
   documents: SourceDocument[];
   evidence: unknown;
-  assets?: Record<string, EmbeddedAsset>;
+  assets?: Record<string, ResourceAsset>;
 };
 export type Entry = SourceDocument & {
   warnings?: string[];
@@ -65,6 +86,7 @@ export type Entry = SourceDocument & {
 };
 export type Manifest = {
   version: 1;
+  resource_workflow?: "uploads-v1";
   instance: string;
   source_sha256: string;
   projects: Project[];
@@ -74,11 +96,12 @@ export type Problem = { resource: string; code: string };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export async function atomicJSON(path: string, value: unknown) {
+  const encoded = stringifySourceJSON(value, true, MAX_SOURCE_JSON_BYTES - 1);
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${randomUUID()}.tmp`;
   const handle = await open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(JSON.stringify(value, null, 2) + "\n");
+    await handle.writeFile(encoded + "\n");
     await handle.sync();
   } finally {
     await handle.close();
@@ -98,6 +121,7 @@ export function validateSource(value: unknown): asserts value is Source {
   const s = value as Source;
   if (
     s.version !== 1 ||
+    (s.binary_storage !== undefined && s.binary_storage !== "files-v1") ||
     !uuid.test(s.instance) ||
     !Array.isArray(s.projects) ||
     !Array.isArray(s.documents)
@@ -152,16 +176,84 @@ export function validateSource(value: unknown): asserts value is Source {
   }
 }
 
-export async function exportPackage(source: Source, output: string) {
+const resourceFiles = new WeakMap<object, Map<string, UploadFile>>();
+const artifactFiles = new WeakMap<object, UploadFile>();
+export async function validateSourceFiles(source: Source, root: string) {
+  const checked = new Map<string, UploadFile>();
+  for (const d of source.documents)
+    if (d.binary) {
+      if (
+        source.binary_storage !== "files-v1" ||
+        d.file !== undefined ||
+        d.state !== undefined ||
+        d.markdown !== undefined
+      )
+        throw new Error("Ambiguous binary source");
+      await checkedFile(root, d.binary);
+    }
+  for (const asset of Object.values(source.assets ?? {}))
+    if (asset.file) {
+      if (
+        source.binary_storage !== "files-v1" ||
+        asset.data !== undefined ||
+        asset.sha256 !== asset.file.sha256
+      )
+        throw new Error("Ambiguous resource source");
+      const previous = checked.get(asset.file.path);
+      if (
+        previous &&
+        (previous.sha256 !== asset.file.sha256 ||
+          previous.size !== asset.file.size)
+      )
+        throw new Error("Conflicting binary references");
+      if (!previous)
+        checked.set(asset.file.path, await checkedFile(root, asset.file));
+    }
+  if (source.assets) resourceFiles.set(source.assets, checked);
+}
+export async function exportPackage(
+  source: Source,
+  output: string,
+  inputRoot?: string,
+) {
   validateSource(source);
+  stringifySourceJSON(source, true, MAX_SOURCE_JSON_BYTES - 1);
+  if (source.binary_storage === "files-v1") {
+    if (!inputRoot) throw new Error("Source file directory required");
+    await validateSourceFiles(source, inputRoot);
+  }
   // Refuse to overwrite a package or its registry, including on failed conversion.
   await mkdir(output, { mode: 0o700 });
+  if (source.binary_storage === "files-v1") {
+    const copied = new Set<string>();
+    for (const file of [
+      ...Object.values(source.assets ?? {}).map((a) => a.file),
+      ...source.documents.map((d) => d.binary),
+    ])
+      if (file && !copied.has(file.path)) {
+        await copyBinary(inputRoot!, output, file);
+        copied.add(file.path);
+      }
+  }
   await atomicJSON(resolve(output, "source.json"), source);
+  const inlineAssets = Object.fromEntries(
+    Object.entries(source.assets ?? {}).map(([key, a]) => [
+      key,
+      { ...a, data: a.data ?? "" },
+    ]),
+  );
   const documents: Entry[] = [];
   for (const document of source.documents) {
     const entry: Entry = { ...document, blockers: [...document.blockers] };
     if (document.kind === "document" && !document.remote) {
       try {
+        if (document.binary && document.format !== "md") {
+          entry.artifact = document.binary.path;
+          entry.sha256 = document.binary.sha256;
+          entry.format = document.format!;
+          documents.push(entry);
+          continue;
+        }
         let data: Uint8Array;
         let format: string;
         if (document.state !== undefined) {
@@ -171,12 +263,13 @@ export async function exportPackage(source: Source, output: string) {
                 state: document.state,
                 source_state_sha256: document.source_state_sha256 ?? "",
               },
-              source.assets,
+              inlineAssets,
+              true,
             );
             format = "md";
             entry.warnings = richConversionWarnings(
               { state: document.state },
-              source.assets,
+              inlineAssets,
             );
           } else {
             const result = await exportSnapshot(document);
@@ -188,6 +281,11 @@ export async function exportPackage(source: Source, output: string) {
           document.document_type === "markdown"
         ) {
           data = Buffer.from(document.markdown);
+          format = "md";
+        } else if (document.binary && document.format === "md") {
+          data = await readFile(
+            (await checkedFile(inputRoot!, document.binary)).absolute,
+          );
           format = "md";
         } else if (
           document.file !== undefined &&
@@ -224,6 +322,7 @@ export async function exportPackage(source: Source, output: string) {
   }
   const manifest: Manifest = {
     version: 1,
+    resource_workflow: "uploads-v1",
     instance: source.instance,
     source_sha256: digest(JSON.stringify(source)),
     projects: source.projects,
@@ -233,6 +332,20 @@ export async function exportPackage(source: Source, output: string) {
   return manifest;
 }
 
+async function binaryArtifact(root: string, entry: Entry): Promise<UploadFile> {
+  if (!entry.artifact || !entry.sha256) throw new Error("Missing artifact");
+  const cached = artifactFiles.get(entry);
+  if (cached) return cached;
+  const path = await realpath(resolve(root, entry.artifact));
+  const info = await stat(path);
+  const result = await checkedFile(root, {
+    path: entry.artifact,
+    size: info.size,
+    sha256: entry.sha256,
+  });
+  artifactFiles.set(entry, result);
+  return result;
+}
 async function artifact(root: string, entry: Entry) {
   if (!entry.artifact || !entry.sha256) throw new Error("Missing artifact");
   const base = await realpath(root);
@@ -244,11 +357,162 @@ async function artifact(root: string, entry: Entry) {
   return bytes;
 }
 
-export async function loadPackage(root: string): Promise<Manifest> {
-  const source: unknown = JSON.parse(
-    await readFile(resolve(root, "source.json"), "utf8"),
+const binaryTypes: Record<string, string> = {
+  docx: "word",
+  xlsx: "sheet",
+  pptx: "slide",
+  pdf: "pdf",
+  vsdx: "diagram",
+};
+function targetTitle(d: Entry) {
+  return d.format &&
+    d.format !== "md" &&
+    !d.title.toLowerCase().endsWith(`.${d.format}`)
+    ? `${d.title}.${d.format}`
+    : d.title;
+}
+
+function documentDestinations(manifest: Manifest, registry: Registry) {
+  return Object.fromEntries(
+    manifest.documents
+      .filter((d) => d.kind === "document")
+      .map((d) => [
+        d.id,
+        registry.resources[`document:${d.id}`]?.web_url ?? "",
+      ]),
   );
+}
+
+// Older packages created documents with inline data images. Keep that exact
+// creation/content plan on resume, including completed reference backfills.
+async function usesLegacyInlineImages(
+  d: Entry,
+  source: string,
+  manifest: Manifest,
+  registry: Registry,
+  client: AdminClient,
+  assets: Source["assets"],
+) {
+  const receipt = registry.resources[`document:${d.id}`];
+  if (Object.keys(registry.uploads?.[d.id] ?? {}).length) return false;
+  const refs = resourceReferences(source, assets);
+  if (
+    !refs.length ||
+    refs.some((ref) => !ref.image || !/^data:/i.test(ref.url))
+  )
+    return false;
+  const hasDocumentReferences = documentReferences(source).length > 0;
+  if (!receipt)
+    return manifest.resource_workflow === undefined && !hasDocumentReferences;
+  const parent = d.parent_id
+    ? registry.resources[`document:${d.parent_id}`]?.id
+    : manifest.projects.find((p) => p.id === d.project_id)?.personal
+      ? "default"
+      : registry.resources[`project:${d.project_id}`]?.id;
+  const originalRequest = {
+    owner_sub: d.creator_sub,
+    title: targetTitle(d),
+    folder_id: parent,
+    markdown: hasDocumentReferences ? "" : source,
+  };
+  if (receipt.request_sha256 !== digest(JSON.stringify(originalRequest)))
+    return false;
+  // With document links, both workflows create an empty document. Only an
+  // existing inline-content receipt distinguishes a completed legacy backfill.
+  if (!hasDocumentReferences) return true;
+  const expected = rewriteDocumentReferences(
+    source,
+    documentDestinations(manifest, registry),
+  );
+  if (receipt.content_sha256)
+    return receipt.content_sha256 === digest(expected);
+  // A legacy backfill may have committed before its local receipt was saved.
+  // Read it before selecting an upload plan; never overwrite nonempty content.
+  const current = await client.request(
+    "GET",
+    `documents/${receipt.id}/content?format=markdown`,
+  );
+  return (
+    current.format === "markdown" &&
+    typeof current.value === "string" &&
+    (d.document_type === "document"
+      ? markdownStructure(current.value) === markdownStructure(expected)
+      : current.value === expected)
+  );
+}
+
+type LoadedPackage = {
+  manifest: Manifest;
+  assets: NonNullable<Source["assets"]>;
+};
+async function plannedResources(
+  root: string,
+  d: Entry,
+  assets: Source["assets"],
+) {
+  const body = (await artifact(root, d)).toString("utf8");
+  const refs = resourceReferences(body, assets);
+  const unique = new Map<string, (typeof refs)[number]>();
+  for (const ref of refs) {
+    if (!unique.has(ref.key) || ref.image) unique.set(ref.key, ref);
+  }
+  return Promise.all(
+    [...unique.values()].map(async (ref) => {
+      const asset = assets?.[ref.key];
+      if (asset?.file && !/^data:/i.test(ref.url)) {
+        if (asset.sha256 !== asset.file.sha256)
+          throw new Error("Resource checksum mismatch");
+        const file =
+          resourceFiles.get(assets!)?.get(asset.file.path) ??
+          (await checkedFile(root, asset.file));
+        return {
+          ...ref,
+          ...resourceInfo(ref, asset.mime, file.size),
+          sha256: asset.sha256,
+          bytes: file,
+        };
+      }
+      const data = resourceBytes(ref, assets);
+      return { ...ref, ...data, bytes: data.bytes as Uint8Array | UploadFile };
+    }),
+  );
+}
+async function resourceLinks(
+  root: string,
+  d: Entry,
+  registry: Registry,
+  assets: Source["assets"],
+) {
+  const links: Record<string, string> = {};
+  for (const resource of await plannedResources(root, d, assets)) {
+    const receipt = registry.uploads?.[d.id]?.[resource.key];
+    const endpoint = `documents/${registry.resources[`document:${d.id}`]!.id}/${resource.image ? "images" : "attachments"}`;
+    if (
+      !receipt ||
+      receipt.request_sha256 !==
+        digest(
+          JSON.stringify([
+            endpoint,
+            resource.name,
+            resource.mime,
+            resource.sha256,
+          ]),
+        ) ||
+      receipt.href !== `/studio/api/${endpoint}/${receipt.id}` ||
+      !/^[a-f0-9]{32}$/.test(receipt.id)
+    )
+      throw new Error("Missing or invalid resource upload receipt");
+    if (new URL(receipt.url).pathname !== receipt.href)
+      throw new Error("Invalid resource URL receipt");
+    links[resource.key] = receipt.href;
+  }
+  return links;
+}
+
+async function loadValidatedPackage(root: string): Promise<LoadedPackage> {
+  const source: unknown = await readSourceJSON(resolve(root, "source.json"));
   validateSource(source);
+  await validateSourceFiles(source, root);
   const manifest = JSON.parse(
     await readFile(resolve(root, "manifest.json"), "utf8"),
   ) as Manifest;
@@ -277,18 +541,32 @@ export async function loadPackage(root: string): Promise<Manifest> {
       "document_type",
       "engine",
       "remote",
+      "binary",
     ] as const)
       if (JSON.stringify(d[key]) !== JSON.stringify(original[key]))
         throw new Error("Manifest resource mismatch");
     if (original.blockers.some((b) => !d.blockers.includes(b)))
       throw new Error("Source blocker removed");
-    if (d.artifact) await artifact(root, d);
+    if (d.artifact) {
+      if (d.format === "md") await artifact(root, d);
+      else await binaryArtifact(root, d);
+    }
   }
-  return manifest;
+  return { manifest, assets: source.assets ?? {} };
+}
+
+export async function loadPackage(root: string): Promise<Manifest> {
+  return (await loadValidatedPackage(root)).manifest;
 }
 
 export async function checkPackage(root: string): Promise<Problem[]> {
-  const manifest = await loadPackage(root);
+  return checkLoadedPackage(root, await loadValidatedPackage(root));
+}
+
+async function checkLoadedPackage(
+  root: string,
+  { manifest, assets }: LoadedPackage,
+): Promise<Problem[]> {
   const problems: Problem[] = [];
   const add = (resource: string, code: string) =>
     problems.push({ resource, code });
@@ -309,7 +587,8 @@ export async function checkPackage(root: string): Promise<Problem[]> {
     if (
       !d.title.trim() ||
       d.title !== d.title.trim() ||
-      Array.from(d.title).length > (d.kind === "folder" ? 100 : 160)
+      Array.from(d.title).length >
+        (d.kind === "folder" ? 100 : d.format === "md" ? 160 : 255)
     )
       add(d.id, "title_limit");
     if (p.personal && d.creator_sub !== p.owner_sub)
@@ -321,7 +600,10 @@ export async function checkPackage(root: string): Promise<Problem[]> {
         continue;
       }
       if (d.format !== "md") {
-        add(d.id, "admin_binary_import_unavailable");
+        if (!d.format || !binaryTypes[d.format])
+          add(d.id, "unsupported_binary_format");
+        if (Array.from(targetTitle(d)).length > 255)
+          add(d.id, "binary_title_limit");
         continue;
       }
       const data = await artifact(root, d);
@@ -338,8 +620,23 @@ export async function checkPackage(root: string): Promise<Problem[]> {
         )
       )
         add(d.id, "reference_outside_package");
+      let resolvedBody = body;
+      try {
+        const resources = await plannedResources(root, d, assets);
+        resolvedBody = rewriteResources(
+          body,
+          Object.fromEntries(
+            resources.map((ref) => [
+              ref.key,
+              `/studio/api/documents/${"0".repeat(32)}/${ref.image ? "images" : "attachments"}/${"0".repeat(32)}`,
+            ]),
+          ),
+        );
+      } catch {
+        add(d.id, "resource_bytes_or_reference_invalid");
+      }
       const withoutResolvedRoutes = rewriteDocumentReferences(
-        body,
+        resolvedBody,
         Object.fromEntries(
           refs.map((id) => [id, `https://migration.invalid/docs/${id}`]),
         ),
@@ -352,7 +649,7 @@ export async function checkPackage(root: string): Promise<Problem[]> {
             owner_sub: d.creator_sub,
             folder_id: "0".repeat(32),
             title: d.title,
-            markdown: body,
+            markdown: resolvedBody,
           }),
         ) >
         1 << 20
@@ -361,6 +658,16 @@ export async function checkPackage(root: string): Promise<Problem[]> {
     }
   }
   return problems;
+}
+
+class AdminHTTPError extends Error {
+  constructor(
+    readonly status: number,
+    method: string,
+    path: string,
+  ) {
+    super(`MagicDoc HTTP ${status} for ${method} ${path.split("?")[0]}`);
+  }
 }
 
 export class AdminClient {
@@ -402,15 +709,66 @@ export class AdminClient {
       redirect: "error",
       signal: AbortSignal.timeout(30000),
     });
-    if (!response.ok)
-      throw new Error(
-        `MagicDoc HTTP ${response.status} for ${method} ${path.split("?")[0]}`,
-      );
+    if (!response.ok) throw new AdminHTTPError(response.status, method, path);
     // Do not echo remote responses, source text or credentials in failures.
     const text = await response.text();
     if (Buffer.byteLength(text) > 16 * 1024 * 1024)
       throw new Error("Admin response too large");
     return JSON.parse(text);
+  }
+  async upload(
+    path: string,
+    bytes: Uint8Array | UploadFile,
+    name: string,
+    mime: string,
+    fields: Record<string, string>,
+    key: string,
+  ): Promise<Record<string, any>> {
+    const form = new FormData();
+    for (const [field, value] of Object.entries(fields)) form.set(field, value);
+    form.set(
+      "file",
+      "absolute" in bytes
+        ? await openAsBlob(bytes.absolute, { type: mime })
+        : new Blob([new Uint8Array(bytes)], { type: mime }),
+      name,
+    );
+    const response = await fetch(this.base + "/admin/v1/" + path, {
+      method: "POST",
+      headers: { Accept: "application/json", "Idempotency-Key": key },
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.timeout(300000),
+    });
+    if (!response.ok)
+      throw new Error(`MagicDoc HTTP ${response.status} for POST ${path}`);
+    const text = await response.text();
+    if (Buffer.byteLength(text) > 1 << 20)
+      throw new Error("Upload response too large");
+    return JSON.parse(text);
+  }
+  async downloadDigest(id: string): Promise<string> {
+    const response = await fetch(
+      `${this.base}/admin/v1/documents/${id}/download`,
+      {
+        redirect: "error",
+        signal: AbortSignal.timeout(300000),
+      },
+    );
+    if (response.status !== 200 || !response.body) {
+      await response.body?.cancel();
+      throw new Error(`MagicDoc HTTP ${response.status} for verified download`);
+    }
+    const hash = createHash("sha256");
+    let size = 0;
+    for await (const bytes of response.body) {
+      size += bytes.length;
+      if (size > 256 * 1024 * 1024) {
+        throw new Error("Downloaded file too large");
+      }
+      hash.update(bytes);
+    }
+    return hash.digest("hex");
   }
 }
 
@@ -430,6 +788,18 @@ type Registry = {
   status: "staging" | "staged_unpublished" | "imported";
   grants?: Record<string, string>;
   document_grants?: Record<string, string>;
+  uploads?: Record<
+    string,
+    Record<
+      string,
+      {
+        id: string;
+        href: string;
+        url: string;
+        request_sha256: string;
+      }
+    >
+  >;
 };
 // Group admins are supported on documents, but not on knowledge-base folders.
 export function projectDocumentPermissions(project: Project) {
@@ -464,10 +834,11 @@ export async function stagePackage(
   publish = false,
 ) {
   return withPackageLock(root, async () => {
-    const problems = await checkPackage(root);
+    const loaded = await loadValidatedPackage(root);
+    const { manifest, assets } = loaded;
+    const problems = await checkLoadedPackage(root, loaded);
     if (problems.length)
       throw new Error(`Preflight blocked: ${JSON.stringify(problems)}`);
-    const manifest = await loadPackage(root);
     const path = resolve(root, "registry.json");
     let registry: Registry;
     try {
@@ -497,8 +868,21 @@ export async function stagePackage(
       body: unknown,
       owner: string,
       creator: string,
+      binary?: { bytes: Uint8Array | UploadFile; name: string },
+      recoverEmptyCreation = false,
     ) => {
-      const hash = digest(JSON.stringify(body));
+      let hash = digest(
+        JSON.stringify(
+          binary
+            ? [
+                body,
+                "absolute" in binary.bytes
+                  ? binary.bytes.sha256
+                  : digest(binary.bytes),
+              ]
+            : body,
+        ),
+      );
       const previous = registry.resources[identity];
       if (previous) {
         if (previous.request_sha256 !== hash)
@@ -506,7 +890,32 @@ export async function stagePackage(
         return previous.id;
       }
       const key = digest(`${manifest.instance}|${identity}|${client.base}`);
-      const result = await client.request("POST", endpoint, body, key);
+      let result;
+      try {
+        result = binary
+          ? await client.upload(
+              endpoint,
+              binary.bytes,
+              binary.name,
+              "application/octet-stream",
+              body as Record<string, string>,
+              key,
+            )
+          : await client.request("POST", endpoint, body, key);
+      } catch (error) {
+        // Unmarked packages can come from either workflow. A 409 is a
+        // non-mutating idempotency conflict: retry only the other known plan
+        // with the same identity/key, never with a new key.
+        if (
+          !recoverEmptyCreation ||
+          !(error instanceof AdminHTTPError) ||
+          error.status !== 409
+        )
+          throw error;
+        body = { ...(body as Record<string, string>), markdown: "" };
+        result = await client.request("POST", endpoint, body, key);
+        hash = digest(JSON.stringify(body));
+      }
       if (
         typeof result.id !== "string" ||
         !/^[a-z0-9-]{1,128}$/.test(result.id) ||
@@ -549,39 +958,134 @@ export async function stagePackage(
           : rootID;
         const body: Record<string, string> = {
           owner_sub: d.creator_sub,
-          title: d.title,
+          title: targetTitle(d),
           folder_id: parent,
         };
-        if (d.kind === "document") {
+        const binary = d.kind === "document" && d.format !== "md";
+        let recoverEmptyCreation = false;
+        if (d.kind === "document" && !binary) {
           const markdown = (await artifact(root, d)).toString("utf8");
-          body.markdown = documentReferences(markdown).length ? "" : markdown;
+          const legacyInline = await usesLegacyInlineImages(
+            d,
+            markdown,
+            manifest,
+            registry,
+            client,
+            assets,
+          );
+          recoverEmptyCreation =
+            legacyInline && !registry.resources[`document:${d.id}`];
+          body.markdown =
+            documentReferences(markdown).length ||
+            (resourceReferences(markdown, assets).length && !legacyInline)
+              ? ""
+              : markdown;
         }
+        // Bind binary idempotency to the source bytes, not multipart boundaries.
         await create(
           `document:${d.id}`,
           d.kind === "folder"
             ? "folders"
-            : d.document_type === "document"
-              ? "documents"
-              : "markdown",
+            : binary
+              ? "documents/upload"
+              : d.document_type === "document"
+                ? "documents"
+                : "markdown",
           body,
           p.owner_sub,
           d.creator_sub,
+          binary
+            ? { bytes: await binaryArtifact(root, d), name: targetTitle(d) }
+            : undefined,
+          recoverEmptyCreation,
         );
       }
     }
-    const destinations = Object.fromEntries(
-      manifest.documents
-        .filter((d) => d.kind === "document")
-        .map((d) => [
-          d.id,
-          registry.resources[`document:${d.id}`]?.web_url ?? "",
-        ]),
-    );
+    const destinations = documentDestinations(manifest, registry);
     for (const d of manifest.documents.filter((d) => d.kind === "document")) {
+      if (d.format !== "md") continue;
       const source = (await artifact(root, d)).toString("utf8");
-      if (!documentReferences(source).length) continue;
-      const markdown = rewriteDocumentReferences(source, destinations);
       const receipt = registry.resources[`document:${d.id}`]!;
+      const legacyInline = await usesLegacyInlineImages(
+        d,
+        source,
+        manifest,
+        registry,
+        client,
+        assets,
+      );
+      const resources = legacyInline
+        ? []
+        : await plannedResources(root, d, assets);
+      if (!documentReferences(source).length && !resources.length) continue;
+      registry.uploads ??= {};
+      const uploads = (registry.uploads[d.id] ??= {});
+      for (const resource of resources) {
+        const endpoint = `documents/${receipt.id}/${resource.image ? "images" : "attachments"}`;
+        const requestHash = digest(
+          JSON.stringify([
+            endpoint,
+            resource.name,
+            resource.mime,
+            resource.sha256,
+          ]),
+        );
+        const previous = uploads[resource.key];
+        if (previous) {
+          if (previous.request_sha256 !== requestHash)
+            throw new Error("Resource upload request changed");
+        }
+        const key = digest(
+          `${manifest.instance}|resource:${d.id}:${resource.key}|${client.base}`,
+        );
+        const result = await client.upload(
+          endpoint,
+          resource.bytes,
+          resource.name,
+          resource.mime,
+          {},
+          key,
+        );
+        const expected = `/studio/api/documents/${receipt.id}/${resource.image ? "images" : "attachments"}/${result.id}`;
+        const publicURL =
+          typeof result.url === "string" ? new URL(result.url) : undefined;
+        if (
+          !/^[a-f0-9]{32}$/.test(result.id) ||
+          result.href !== expected ||
+          result.size !== resource.size ||
+          !publicURL ||
+          !["http:", "https:"].includes(publicURL.protocol) ||
+          publicURL.pathname !== expected ||
+          publicURL.username ||
+          publicURL.password ||
+          publicURL.search ||
+          publicURL.hash
+        )
+          throw new Error("Resource upload response mismatch");
+        if (
+          previous &&
+          (previous.id !== result.id ||
+            previous.href !== result.href ||
+            previous.url !== result.url)
+        )
+          throw new Error("Resource upload identity changed");
+        uploads[resource.key] = {
+          id: result.id,
+          href: result.href,
+          url: result.url,
+          request_sha256: requestHash,
+        };
+        await atomicJSON(path, registry);
+      }
+      const markdown = rewriteDocumentReferences(
+        legacyInline
+          ? source
+          : rewriteResources(
+              source,
+              await resourceLinks(root, d, registry, assets),
+            ),
+        destinations,
+      );
       const sha = digest(markdown);
       if (receipt.content_sha256 && receipt.content_sha256 !== sha)
         throw new Error("Resolved source changed");
@@ -610,7 +1114,7 @@ export async function stagePackage(
       receipt.content_sha256 = sha;
       await atomicJSON(path, registry);
     }
-    await verifyStaged(root, client);
+    await verifyLoadedPackage(root, client, loaded);
     if (publish) {
       const applyPermissions = async (
         receipts: Record<string, string>,
@@ -683,7 +1187,14 @@ export async function stagePackage(
 }
 
 export async function verifyStaged(root: string, client: AdminClient) {
-  const manifest = await loadPackage(root);
+  return verifyLoadedPackage(root, client, await loadValidatedPackage(root));
+}
+
+async function verifyLoadedPackage(
+  root: string,
+  client: AdminClient,
+  { manifest, assets }: LoadedPackage,
+) {
   const registry = JSON.parse(
     await readFile(resolve(root, "registry.json"), "utf8"),
   ) as Registry;
@@ -754,28 +1265,42 @@ export async function verifyStaged(root: string, client: AdminClient) {
         item.owner_sub !== p.owner_sub ||
         item.creator_sub !== d.creator_sub ||
         item.actual_parent !== parent ||
-        (item.title ?? item.name) !== d.title ||
+        (item.title ?? item.name) !== targetTitle(d) ||
         item.type !==
           (d.kind === "folder"
             ? "folder"
-            : d.document_type === "document"
-              ? "rich"
-              : "markdown")
+            : d.format !== "md"
+              ? binaryTypes[d.format!]
+              : d.document_type === "document"
+                ? "rich"
+                : "markdown")
       )
         throw new Error(
           `Resource metadata mismatch: ${d.id}; expected type=${d.kind === "folder" ? "folder" : d.document_type === "document" ? "rich" : "markdown"}; actual type=${item?.type}; parent=${item?.actual_parent === parent}; owner=${item?.owner_sub === p.owner_sub}; creator=${item?.creator_sub === d.creator_sub}; title=${(item?.title ?? item?.name) === d.title}`,
         );
       if (d.kind === "document") {
-        const destinations = Object.fromEntries(
-          manifest.documents
-            .filter((other) => other.kind === "document")
-            .map((other) => [
-              other.id,
-              registry.resources[`document:${other.id}`]?.web_url ?? "",
-            ]),
+        if (d.format !== "md") {
+          if ((await client.downloadDigest(mapped!.id)) !== d.sha256)
+            throw new Error("Remote binary content conflict");
+          continue;
+        }
+        const destinations = documentDestinations(manifest, registry);
+        const source = (await artifact(root, d)).toString("utf8");
+        const legacyInline = await usesLegacyInlineImages(
+          d,
+          source,
+          manifest,
+          registry,
+          client,
+          assets,
         );
         const expected = rewriteDocumentReferences(
-          (await artifact(root, d)).toString("utf8"),
+          legacyInline
+            ? source
+            : rewriteResources(
+                source,
+                await resourceLinks(root, d, registry, assets),
+              ),
           destinations,
         );
         const content = await client.request(

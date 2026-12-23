@@ -73,6 +73,7 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
         id: 1,
         isDestroyed: () => this.destroyed,
         isCrashed: () => this.crashed,
+        insertCSS: async (_css: string) => "host-window-controls",
         mainFrame: {},
         getURL: () => this.urls.at(-1)?.url ?? "",
         executeJavaScript: async (code: string) => {
@@ -236,7 +237,12 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
             handle: (channel: string, handler: any) => captureIPC.set(channel, handler),
             removeHandler: (channel: string) => captureIPC.delete(channel),
           },
-          screen: { getDisplayMatching: () => ({ workAreaSize: { width: 1280, height: 800 } }) },
+          screen: {
+            getDisplayMatching: () => ({
+              workAreaSize: { width: 1280, height: 800 },
+              workArea: { x: -1280, y: 0, width: 1280, height: 800 },
+            }),
+          },
           session: { fromPartition: () => isolated },
           net: {
             fetch: async (url: string, init: any) => {
@@ -692,6 +698,36 @@ test("an active meeting on a legacy page closes through beforeunload after one c
   }
 })
 
+test("fallback window controls work on meeting and identity pages but reject other frames and origins", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    const css: string[] = []
+    window.webContents.insertCSS = async (value: string) => {
+      css.push(value)
+    }
+    window.contents.emit("dom-ready")
+    assert.match(css[0]!, /-webkit-app-region:drag/)
+    assert.match(css[0]!, /magicchat-meeting-window-controls/)
+    const control = [...h.captureIPC.entries()].find(([channel]) => channel.endsWith(":window"))![1]
+    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
+    let minimized = 0
+    window.minimize = () => minimized++
+    control(event, "minimize")
+    assert.equal(minimized, 1)
+    await window.loadURL("https://chat.test/oidc/authorize")
+    control(event, "minimize")
+    assert.equal(minimized, 2)
+    assert.throws(() => control({ ...event, senderFrame: {} }, "minimize"), /无效/)
+    assert.throws(() => control(event, "invalid"), /无效/)
+    await window.loadURL("https://other.example/")
+    assert.throws(() => control(event, "minimize"), /无效/)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
 test("failed leave keeps the meeting window alive and permits a close retry", async () => {
   const h = harness()
   try {
@@ -1091,7 +1127,6 @@ test("Windows offers both hover-window selection and preview cards", async () =>
   }
 })
 
-
 test("manual sizing of the invitation window is preserved when entering a meeting", async () => {
   const h = harness()
   try {
@@ -1110,4 +1145,75 @@ test("manual sizing of the invitation window is preserved when entering a meetin
   } finally {
     h.manager.closeAll()
   }
+})
+
+test("small video uses the existing meeting window, stays on top, and restores bounds", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const window = h.windows[0]
+    const initialURL = window.urls.at(-1).url
+    let bounds = { x: -1120, y: 80, width: 900, height: 620 }
+    let alwaysOnTop = false
+    const limits: number[][] = []
+    window.getNormalBounds = () => ({ ...bounds })
+    window.getBounds = () => ({ ...bounds })
+    window.isAlwaysOnTop = () => alwaysOnTop
+    window.setAlwaysOnTop = (value: boolean) => {
+      alwaysOnTop = value
+    }
+    window.setMinimumSize = (...size: number[]) => limits.push(size)
+    const ratios: number[] = []
+    window.setAspectRatio = (ratio: number) => ratios.push(ratio)
+    window.setBounds = (value: typeof bounds) => {
+      bounds = value
+    }
+    window.unmaximize = () => {}
+    window.maximize = () => {}
+    const setMini = [...h.captureIPC.entries()].find(([channel]) =>
+      channel.endsWith(":presentation"),
+    )![1]
+    const event = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
+    // The test display also supplies desktop coordinates, including negative origins.
+    await setMini(event, true)
+    assert.equal(h.windows.length, 1)
+    assert.equal(alwaysOnTop, true)
+    assert.equal(bounds.width, 360)
+    assert.equal(bounds.height, 203)
+    assert.equal(window.options.frame, false)
+    assert.equal(ratios.at(-1), 16 / 9)
+    assert.equal(window.cleanupCalls, 0)
+    assert.equal(window.urls.at(-1).url, initialURL)
+    window.active = true
+    window.mode = "video"
+    await h.layout()
+    assert.equal(bounds.width, 360, "automatic room layout must not enlarge the small window")
+    const move = [...h.captureIPC.entries()].find(([channel]) => channel.endsWith(":move"))![1]
+    const initialSmall = { ...bounds }
+    move(event, { phase: "start", x: 100, y: 100 })
+    move(event, { phase: "move", x: 0, y: -50 })
+    assert.equal(bounds.x, initialSmall.x - 100)
+    assert.equal(bounds.y, initialSmall.y - 150)
+    move(event, { phase: "end", x: 0, y: -50 })
+    await assert.rejects(
+      async () => move({ ...event, senderFrame: {} }, { phase: "start", x: 0, y: 0 }),
+      /无效/,
+    )
+    await assert.rejects(async () => move(event, { phase: "move", x: NaN, y: 0 }), /无效/)
+    await setMini(event, false)
+    assert.equal(ratios.at(-1), 0)
+    assert.deepEqual(JSON.parse(JSON.stringify(bounds)), {
+      x: -1120,
+      y: 80,
+      width: 900,
+      height: 620,
+    })
+    assert.equal(alwaysOnTop, false)
+    assert.deepEqual(limits.at(-1), [360, 320])
+    await assert.rejects(async () => setMini({ ...event, senderFrame: {} }, true), /无效/)
+    await assert.rejects(async () => setMini(event, "mini"), /无效/)
+  } finally {
+    h.manager.closeAll()
+  }
+  assert.equal(h.captureIPC.size, 0)
 })

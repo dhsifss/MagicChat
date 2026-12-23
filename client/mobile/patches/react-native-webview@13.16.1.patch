@@ -1,5 +1,5 @@
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
-index 07f73fd00a083ebf5a03bffaa7bbadbd1f648505..fe3e1e67a9911f8c3fa1f14230eabd28395d55f2 100644
+index 07f73fd00a083ebf5a03bffaa7bbadbd1f648505..3e6cceb9541be3d05304e6f0ce82f719ade2980c 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebChromeClient.java
 @@ -145,6 +145,18 @@ public class RNCWebChromeClient extends WebChromeClient implements LifecycleEven
@@ -22,7 +22,7 @@ index 07f73fd00a083ebf5a03bffaa7bbadbd1f648505..fe3e1e67a9911f8c3fa1f14230eabd28
  
          ArrayList<String> requestedAndroidPermissions = new ArrayList<>();
 diff --git a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
-index 80c68034b193a47bedb56ca527352de9548e8ac6..ddf83aac07df4f5a79e4c34376bec08d039166e9 100644
+index 80c68034b193a47bedb56ca527352de9548e8ac6..8576bed045939101e27bc7682a399d95b4a9d3a7 100644
 --- a/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 +++ b/android/src/main/java/com/reactnativecommunity/webview/RNCWebView.java
 @@ -21,6 +21,7 @@ import androidx.webkit.JavaScriptReplyProxy;
@@ -42,7 +42,19 @@ index 80c68034b193a47bedb56ca527352de9548e8ac6..ddf83aac07df4f5a79e4c34376bec08d
      protected static final String JAVASCRIPT_INTERFACE = "ReactNativeWebView";
      protected @Nullable
      RNCWebViewBridge fallbackBridge;
-@@ -310,7 +313,7 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -253,7 +256,10 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+             this.bridgeListener = new WebViewCompat.WebMessageListener() {
+               @Override
+               public void onPostMessage(@NonNull WebView view, @NonNull WebMessageCompat message, @NonNull Uri sourceOrigin, boolean isMainFrame, @NonNull JavaScriptReplyProxy replyProxy) {
+-                RNCWebView.this.onMessage(message.getData(), sourceOrigin.toString());
++                // sourceOrigin contains no path. Main-frame hosts need the full
++                // document URL to validate routes; never give a subframe that URL.
++                RNCWebView.this.onMessage(message.getData(),
++                    isMainFrame ? view.getUrl() : sourceOrigin.toString());
+               }
+             };
+             WebViewCompat.addWebMessageListener(
+@@ -310,7 +316,7 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
  
      public void callInjectedJavaScriptBeforeContentLoaded() {
          if (getSettings().getJavaScriptEnabled() &&
@@ -51,7 +63,7 @@ index 80c68034b193a47bedb56ca527352de9548e8ac6..ddf83aac07df4f5a79e4c34376bec08d
                  !TextUtils.isEmpty(injectedJSBeforeContentLoaded)) {
              evaluateJavascriptWithFallback("(function() {\n" + injectedJSBeforeContentLoaded + ";\n})();");
              injectJavascriptObject();  // re-inject the Javascript object in case it has been overwritten.
-@@ -410,6 +413,10 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
+@@ -410,6 +416,10 @@ public class RNCWebView extends WebView implements LifecycleEventListener {
      }
  
      protected void cleanupCallbacksAndDestroy() {
@@ -123,7 +135,7 @@ index f83033b3597a425da159555233bacce250ccfce0..eb2f4022e72006a0364fde4eb6480b57
  
      fun setInjectedJavaScriptObject(viewWrapper: RNCWebViewWrapper, value: String?) {
 diff --git a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
-index 4709e2822499067cef3a4ce571991b96f844e085..7061a9d3d788167564d2215f5cef1254dd78efbe 100644
+index 4709e2822499067cef3a4ce571991b96f844e085..d85304db2f6cb79483e2db2de3d79e280e7fb835 100644
 --- a/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 +++ b/android/src/newarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 @@ -424,7 +424,9 @@ public class RNCWebViewManager extends ViewGroupManager<RNCWebViewWrapper>
@@ -138,7 +150,7 @@ index 4709e2822499067cef3a4ce571991b96f844e085..7061a9d3d788167564d2215f5cef1254
      @Override
      public void setFraudulentWebsiteWarningEnabled(RNCWebViewWrapper view, boolean value) {}
 diff --git a/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java b/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
-index 974337f41ce01a5102eeafa6e54fbb3b949c48d7..e826f6114c1cac92812dfcb3f4b200100626e655 100644
+index 974337f41ce01a5102eeafa6e54fbb3b949c48d7..da3d7e97ef21072a44163a4d5c01981dcdc8da35 100644
 --- a/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 +++ b/android/src/oldarch/com/reactnativecommunity/webview/RNCWebViewManager.java
 @@ -327,6 +327,11 @@ public class RNCWebViewManager extends ViewGroupManager<RNCWebViewWrapper> {

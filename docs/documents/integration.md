@@ -2,7 +2,7 @@
 
 MagicChat 的文档模块打开独立部署的 MagicDoc 工作台。文档的创建、目录、正文、归属和权限由 MagicDoc 管理；MagicChat 提供入口、OIDC 身份、用户及群关系和聊天通知。项目内已移除文档入口，不再通过打开工作台自动创建项目或绑定文档。
 
-MagicDoc 源码位于 [chaitin/MagicDoc](https://github.com/chaitin/MagicDoc)。局域网测试地址为 `http://10.10.4.141:18084/`；这只是测试部署地址，不代表接口版本或已完成权限验收。本仓库不部署 MagicDoc、不保留其子模块。
+MagicDoc 源码位于 [chaitin/MagicDoc](https://github.com/chaitin/MagicDoc)。本仓库不部署 MagicDoc、不保留其子模块。服务地址由部署方配置，接口能力及权限行为须单独验收。
 
 ## 配置文档模块
 
@@ -22,7 +22,7 @@ MagicDoc 源码位于 [chaitin/MagicDoc](https://github.com/chaitin/MagicDoc)。
 
 ```dotenv
 MAGICDOC_ENABLED=true
-MAGICDOC_URL=http://10.10.4.141:18084
+MAGICDOC_URL=https://docs.example.com
 ```
 
 `MAGICDOC_URL` 是唯一的文档服务地址，无需再配置单独的客户端地址。
@@ -60,7 +60,7 @@ MagicChat 已实现核心集成接口、批量通知。部署的 MagicDoc 是否
 
 升级启动只执行数据库结构迁移，存量迁移需运行[独立迁移命令](../../tools/document-migration/MIGRATION.md)，依次完成冻结、导出、检查、导入、核验和完成确认。该说明统一维护权限映射、部署要求、内容限制及故障恢复步骤。正式部署仍需备份、完成旧会话刷盘并使用真实账号验收权限。
 
-独立附件及 Office 二进制在线导入未交付，遇到此类数据会阻塞，不能以当前正文迁移成功代替全量文件迁移。旧项目绑定及 `native-rich` 修复接口不作为本次迁移入口。[离线转换工具](../../tools/document-migration/README.md) 单独提供本地 Markdown/DOCX 导出，未包含在 Go 发行镜像中。
+富文档及 Markdown 的图片、附件均先通过 MagicDoc 管理上传 API 保存，再将返回的稳定 href 回填原文位置，按版本更新正文；Markdown 保持原类型。支持 WebP/AVIF 原件，Office/PDF 原文件通过二进制上传及下载摘要核验。图片、附件以接口返回上传成功并通过响应校验为成功依据，后续核对上传回执和正文链接，不要求媒体读取接口。目标需支持 Markdown 资源上传 API，接口限制和来源范围见迁移说明。旧项目绑定及 `native-rich` 修复接口不作为本次迁移入口。[离线转换工具](../../tools/document-migration/README.md) 单独提供本地 Markdown/DOCX 导出，未包含在 Go 发行镜像中。
 
 ## 验证与发布
 

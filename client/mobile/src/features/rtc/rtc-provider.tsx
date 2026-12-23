@@ -20,7 +20,7 @@ import {
   type ReactNode,
 } from "react";
 import { Alert, AppState, Keyboard, View } from "react-native";
-import { Phone } from "lucide-react-native";
+import { Phone, PictureInPicture2 } from "lucide-react-native";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { CompactIconButton } from "@/components/buttons/compact-icon-button";
 import { XGUIButton, useXGUITheme } from "@/xgui";
@@ -35,6 +35,7 @@ import {
   createRTCDeviceID,
   getRTCRingDeviceID,
 } from "@/infrastructure/rtc/device-id";
+import { FloatingMeetingSurface } from "./floating-meeting-surface";
 import { MeetingPage } from "./meeting-page";
 import { participantMatches } from "@/domain/rtc/participant";
 import type { AuthenticatedTarget } from "@/core/server-target";
@@ -319,6 +320,11 @@ function CallHost({
     !runtime.settings &&
     (owns || !invitation || dismissedInvitation === invitationKey)
   );
+  const floating =
+    hidden &&
+    owns &&
+    session?.media_mode === "video" &&
+    session.status !== "ended";
   const available = !!(
     runtime.origin &&
     state.enabled &&
@@ -352,35 +358,53 @@ function CallHost({
         pointerEvents="box-none"
         style={{ position: "absolute", inset: 0, zIndex: 1000 }}
       >
-        {hidden && (
-          <View style={{ position: "absolute", top: 80, left: 8 }}>
-            <XGUIButton size="mini" onPress={controller.restore}>
-              返回通话
-            </XGUIButton>
-          </View>
-        )}
-        <View
-          accessibilityViewIsModal={!hidden}
+        <FloatingMeetingSurface
+          mini={!!floating}
+          dock={hidden && !floating}
+          textColor={colors.textPrimary}
+          hidden={hidden && !floating}
+          backgroundColor={colors.background0}
+          onRestore={controller.restore}
           onAccessibilityEscape={dismiss}
-          pointerEvents={hidden ? "none" : "auto"}
-          style={{
-            flex: 1,
-            display: hidden ? "none" : "flex",
-            paddingTop: 50,
-            backgroundColor: colors.background0,
-          }}
         >
-          <View
-            style={{
-              flexDirection: "row",
-              justifyContent: "flex-end",
-              padding: 8,
-            }}
-          >
-            <XGUIButton size="mini" variant="secondary" onPress={dismiss}>
-              {owns ? "最小化" : "关闭"}
-            </XGUIButton>
-          </View>
+          {!floating &&
+            owns &&
+            session?.media_mode === "video" &&
+            !runtime.settings && (
+              <View
+                style={{
+                  position: "absolute",
+                  top: 8,
+                  right: 8,
+                  zIndex: 1,
+                  padding: 2,
+                  borderRadius: 8,
+                  backgroundColor: colors.background0,
+                }}
+              >
+                <CompactIconButton
+                  icon={PictureInPicture2}
+                  accessibilityLabel="画中画"
+                  buttonSize={36}
+                  iconColor={colors.textPrimary}
+                  onPress={dismiss}
+                />
+              </View>
+            )}
+          {!floating &&
+            (!owns || session?.media_mode !== "video" || runtime.settings) && (
+              <View
+                style={{
+                  flexDirection: "row",
+                  justifyContent: "flex-end",
+                  padding: 8,
+                }}
+              >
+                <XGUIButton size="mini" variant="secondary" onPress={dismiss}>
+                  {owns && !runtime.settings ? "最小化" : "关闭"}
+                </XGUIButton>
+              </View>
+            )}
           <MeetingPage
             key={runtime.scope + ":" + runtime.origin + ":" + runtime.settings}
             origin={runtime.origin}
@@ -389,9 +413,10 @@ function CallHost({
             request={runtime.request}
             session={session ?? undefined}
             settings={runtime.settings}
-            visible={!hidden}
+            visible={!hidden || !!floating}
+            mini={!!floating}
           />
-        </View>
+        </FloatingMeetingSurface>
       </View>
     </XGUIOverlay>
   );

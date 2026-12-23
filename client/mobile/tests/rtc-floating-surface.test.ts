@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import test from "node:test";
+import ts from "typescript";
+const code = ts.transpileModule(
+  readFileSync(
+    new URL(
+      "../src/features/rtc/floating-meeting-surface.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+  {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  },
+).outputText;
+test("native small video distinguishes tap from drag, hides controls, and stays reachable after rotation", () => {
+  const keyboard = new Map<string, (event?: any) => void>();
+  const states: any[] = [],
+    refs: any[] = [],
+    effects: any[] = [],
+    timers = new Map<number, () => void>();
+  let si = 0,
+    ri = 0,
+    ei = 0,
+    dirty = false,
+    responder: any,
+    timerID = 0;
+  let pending: (() => void)[] = [];
+  let viewport = { width: 390, height: 844 },
+    insets = { left: 0, right: 0, top: 44, bottom: 34 };
+  const exports: any = {};
+  runInNewContext(code, {
+    exports,
+    setTimeout: (fn: () => void) => {
+      timers.set(++timerID, fn);
+      return timerID;
+    },
+    clearTimeout: (id: number) => timers.delete(id),
+    require(name: string) {
+      if (name === "react")
+        return {
+          useState(value: any) {
+            const i = si++;
+            if (!(i in states)) states[i] = value;
+            return [
+              states[i],
+              (v: any) => {
+                states[i] = typeof v === "function" ? v(states[i]) : v;
+                dirty = true;
+              },
+            ];
+          },
+          useRef(value: any) {
+            return (refs[ri++] ??= { current: value });
+          },
+          useMemo: (fn: any) => fn(),
+          useEffect(fn: any, deps: any[]) {
+            const i = ei++,
+              previous = effects[i];
+            if (
+              !previous ||
+              deps.some((d, j) => !Object.is(d, previous.deps[j]))
+            ) {
+              pending.push(() => {
+                previous?.cleanup?.();
+                effects[i] = { deps, cleanup: fn() };
+              });
+            }
+          },
+        };
+      if (name === "react/jsx-runtime")
+        return {
+          jsx: (type: any, props: any) => ({ type, props }),
+          jsxs: (type: any, props: any) => ({ type, props }),
+        };
+      if (name === "react-native")
+        return {
+          View: "View",
+          Pressable: "Pressable",
+          Keyboard: {
+            addListener: (name: string, fn: (event?: any) => void) => {
+              keyboard.set(name, fn);
+              return {
+                remove() {
+                  keyboard.delete(name);
+                },
+              };
+            },
+          },
+          StyleSheet: { absoluteFill: { position: "absolute", inset: 0 } },
+          useWindowDimensions: () => viewport,
+          PanResponder: {
+            create: (config: any) => {
+              responder = config;
+              return { panHandlers: config };
+            },
+          },
+        };
+      if (name === "react-native-safe-area-context")
+        return { useSafeAreaInsets: () => insets };
+      if (name === "lucide-react-native")
+        return { Maximize2: "Maximize", Phone: "Phone" };
+      if (name === "@/components/mi-sans-text") return { Text: "Text" };
+      throw new Error(name);
+    },
+  });
+  const child = { originalMeetingPage: true };
+  let mini = true,
+    dock = false,
+    restored = 0,
+    tree: any;
+  const nodes = (n: any): any[] =>
+    Array.isArray(n)
+      ? n.flatMap(nodes)
+      : !n || typeof n !== "object"
+        ? []
+        : [n, ...nodes(n.props?.children)];
+  const render = () => {
+    for (let i = 0; i < 10; i++) {
+      si = ri = ei = 0;
+      dirty = false;
+      pending = [];
+      tree = exports.FloatingMeetingSurface({
+        mini,
+        dock,
+        hidden: false,
+        children: child,
+        backgroundColor: "white",
+        onRestore: () => restored++,
+        onAccessibilityEscape() {},
+      });
+      pending.forEach((effect) => effect());
+      if (!dirty) return;
+    }
+  };
+  const tap = () => {
+    nodes(tree)
+      .find(
+        (n) =>
+          n.type === "Pressable" &&
+          ["返回通话", "显示视频小窗控制"].includes(
+            n.props?.accessibilityLabel,
+          ),
+      )
+      .props.onPress();
+    render();
+  };
+  render();
+  assert.equal(tree.props.style.height, 180);
+  const restingTop = tree.props.style.top;
+  keyboard.get("keyboardDidShow")!({ endCoordinates: { screenY: 400 } });
+  render();
+  assert.ok(
+    tree.props.style.top + tree.props.style.height <= 392,
+    "the window must stay above the keyboard",
+  );
+  keyboard.get("keyboardDidHide")!();
+  render();
+  assert.equal(
+    tree.props.style.top,
+    restingTop,
+    "keyboard dismissal restores the previous position",
+  );
+  assert.equal(
+    nodes(tree).some((n) => n.props?.accessibilityLabel === "返回完整会议"),
+    false,
+  );
+  tap();
+  assert.ok(
+    nodes(tree).find((n) => n.props?.accessibilityLabel === "返回完整会议"),
+  );
+  for (const fn of timers.values()) fn();
+  render();
+  assert.equal(
+    nodes(tree).some((n) => n.props?.accessibilityLabel === "返回完整会议"),
+    false,
+  );
+  assert.equal(responder.onStartShouldSetPanResponder(), false);
+  assert.equal(
+    responder.onMoveShouldSetPanResponder({}, { dx: 2, dy: 1 }),
+    false,
+  );
+  assert.equal(
+    responder.onMoveShouldSetPanResponder({}, { dx: 20, dy: 0 }),
+    true,
+  );
+  responder.onPanResponderGrant();
+  responder.onPanResponderMove({}, { dx: 10000, dy: 10000 });
+  responder.onPanResponderRelease();
+  render();
+  assert.equal(tree.props.style.left, 62);
+  assert.equal(tree.props.style.top, 622);
+  assert.equal(
+    nodes(tree).some((n) => n.props?.accessibilityLabel === "返回完整会议"),
+    false,
+    "dragging must not reveal or activate return",
+  );
+  assert.equal(restored, 0);
+  assert.equal(tree.props.children[0].props.children, child);
+  viewport = { width: 844, height: 390 };
+  insets = { left: 44, right: 44, top: 0, bottom: 21 };
+  render();
+  assert.ok(tree.props.style.left >= 52);
+  assert.ok(tree.props.style.top + tree.props.style.height <= 361);
+  tap();
+  nodes(tree)
+    .find((n) => n.props?.accessibilityLabel === "返回完整会议")
+    .props.onPress();
+  assert.equal(restored, 1);
+  mini = false;
+  render();
+  assert.equal(tree.props.children[0].props.children, child);
+  assert.equal(tree.props.style.flex, 1);
+  dock = true;
+  render();
+  assert.equal(tree.props.style.height, 48);
+  assert.equal(tree.props.children[0].props.style.display, "none");
+  assert.equal(tree.props.children[0].props.children, child);
+  tap();
+  assert.equal(restored, 2, "audio dock returns in one tap");
+  effects.forEach((effect) => effect?.cleanup?.());
+});

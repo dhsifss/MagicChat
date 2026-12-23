@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  writeFile,
+  rm,
+  open,
+  mkdir,
+  stat,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -11,6 +19,8 @@ import * as Y from "yjs";
 import MarkdownIt from "markdown-it";
 import type { RichNode } from "./docx-converter.js";
 import { markdownStructure } from "./markdown-equivalence.js";
+import { richSnapshotMarkdown } from "./rich-markdown.js";
+import { rewriteDocumentReferences, resourceIDs } from "./references.js";
 import {
   AdminClient,
   checkPackage,
@@ -119,6 +129,55 @@ test("export decodes a real Yjs snapshot and detects artifact/source tampering",
   await assert.rejects(loadPackage(root), /checksum/);
 });
 
+test("CLI rejects oversized source files before decoding or creating a package", async (t) => {
+  const root = await fixture(t),
+    input = source();
+  const current = join(root, "source.json");
+  await exportPackage(input, root);
+  const file = await open(current, "w");
+  // Sparse disk data reproduces the encoded size of a 400 MiB attachment.
+  await file.truncate(Math.ceil((400 * 1024 * 1024) / 3) * 4);
+  await file.close();
+  const { client, methods } = await adminFixture(t, input);
+  for (const command of [
+    "resource-ids",
+    "image-ids",
+    "export",
+    "check",
+    "verify",
+    "import-check",
+    "import",
+    "finalize-check",
+  ]) {
+    const output = command === "export" ? join(root, "new-package") : root;
+    const result = await runFaultCLI([
+      command,
+      "--package",
+      output,
+      "--source",
+      current,
+      "--admin-url",
+      client.base,
+    ]).done;
+    assert.notEqual(result.code, 0, command);
+    assert.match(
+      result.stderr,
+      /Source JSON exceeds 256 MiB encoded limit/,
+      command,
+    );
+    assert.equal(result.stderr.includes("ERR_STRING_TOO_LONG"), false);
+    if (command === "export")
+      await assert.rejects(readFile(join(output, "source.json")), {
+        code: "ENOENT",
+      });
+  }
+  assert.equal(
+    methods.length,
+    0,
+    "oversized source must not cause target requests",
+  );
+});
+
 test("import receipt check validates local source and target without remote requests or a registry", async (t) => {
   const root = await fixture(t),
     input = source();
@@ -165,13 +224,13 @@ test("preflight blocks source failures, binary imports, references and personal 
     id: randomUUID(),
     markdown: undefined,
     file: Buffer.from("DOCX").toString("base64"),
-    format: "docx",
+    format: "odt",
     blockers: ["office_session_not_sealed"],
   } as any);
   await exportPackage(input, root);
   const codes = (await checkPackage(root)).map((p) => p.code);
   assert.ok(codes.includes("internal_reference_resolution_required"));
-  assert.ok(codes.includes("admin_binary_import_unavailable"));
+  assert.ok(codes.includes("unsupported_binary_format"));
   assert.ok(codes.includes("personal_creator_conflict"));
   assert.ok(codes.includes("office_session_not_sealed"));
 });
@@ -234,6 +293,7 @@ async function adminFixture(
   const resources = new Map<string, any>(),
     keys = new Map<string, { body: string; resource: any }>();
   const methods: string[] = [];
+  const uploads = new Map<string, any>();
   let dropped = false;
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://localhost");
@@ -261,16 +321,55 @@ async function adminFixture(
     };
     if (fail()) return;
     if (req.method === "POST") {
-      let body = "";
-      for await (const chunk of req) body += chunk;
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const bytes = Buffer.concat(chunks);
+      let b: any,
+        upload: { name: string; mime: string; bytes: Buffer } | undefined;
+      let body = bytes.toString();
+      if (req.headers["content-type"]?.startsWith("multipart/")) {
+        const form = await new Response(bytes, {
+          headers: { "content-type": req.headers["content-type"] },
+        }).formData();
+        b = {};
+        for (const [key, value] of form) {
+          if (typeof value === "string") b[key] = value;
+          else
+            upload = {
+              name: value.name,
+              mime: value.type,
+              bytes: Buffer.from(await value.arrayBuffer()),
+            };
+        }
+        body = JSON.stringify([
+          b,
+          upload!.name,
+          upload!.mime,
+          digest(upload!.bytes),
+        ]);
+      } else b = JSON.parse(body);
       const key = String(req.headers["idempotency-key"]),
         previous = keys.get(key);
       if (previous) {
         respond(previous.body === body ? 200 : 409, previous.resource);
         return;
       }
-      const b = JSON.parse(body),
-        id = randomUUID().replaceAll("-", "");
+      const id = randomUUID().replaceAll("-", "");
+      if (/^documents\/[^/]+\/(images|attachments)$/.test(route)) {
+        const result = {
+          id,
+          name: upload!.name,
+          size: upload!.bytes.length,
+          href: `/studio/api/${route}/${id}`,
+          url: `https://docs.invalid/studio/api/${route}/${id}`,
+          version: 0,
+        };
+        uploads.set(id, { ...result, bytes: upload!.bytes });
+        keys.set(key, { body, resource: result });
+        if (fail(true)) return;
+        respond(201, result);
+        return;
+      }
       const parent = resources.get(b.folder_id);
       const resource = {
         id,
@@ -281,12 +380,23 @@ async function adminFixture(
         parent_id: b.type === "knowledge_base" ? null : b.folder_id,
         type:
           b.type ??
-          (route === "folders"
-            ? "folder"
-            : route === "documents"
-              ? "rich"
-              : "markdown"),
+          (route === "documents/upload"
+            ? (
+                {
+                  docx: "word",
+                  xlsx: "sheet",
+                  pptx: "slide",
+                  pdf: "pdf",
+                  vsdx: "diagram",
+                } as Record<string, string>
+              )[upload!.name.split(".").pop()!]
+            : route === "folders"
+              ? "folder"
+              : route === "documents"
+                ? "rich"
+                : "markdown"),
         value: b.markdown,
+        bytes: upload?.bytes,
         web_url: `https://docs.invalid/studio/docs/${id}`,
       };
       resources.set(id, resource);
@@ -363,6 +473,11 @@ async function adminFixture(
       respond(404, {});
       return;
     }
+    if (op === "download") {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end(resource.bytes);
+      return;
+    }
     respond(
       200,
       op === "content"
@@ -385,6 +500,7 @@ async function adminFixture(
   return {
     client: new AdminClient(`http://127.0.0.1:${address.port}`),
     resources,
+    uploads,
     methods,
   };
 }
@@ -1183,4 +1299,1044 @@ test("lost document admin grant response resumes and verifies the exact group ro
   assert.deepEqual(partial.document_grants, {});
   await stagePackage(root, client, true);
   assertPublished(input, resources);
+});
+
+function resourceSource() {
+  const input = linkedSource(),
+    d = input.documents[1]!;
+  const image = randomUUID(),
+    file = randomUUID();
+  const y = new Y.Doc();
+  const picture = new Y.XmlElement("documentImage");
+  picture.setAttribute("fileId", image);
+  picture.setAttribute("alt", "原图");
+  const paragraph = new Y.XmlElement("paragraph"),
+    text = new Y.XmlText();
+  text.insert(0, "报告.bin", { link: { href: `attachment:${file}` } });
+  paragraph.insert(0, [text]);
+  y.getXmlFragment("body").insert(0, [picture, paragraph]);
+  y.getXmlFragment("body").insert(1, [picture.clone()]);
+  const bytes = Y.encodeStateAsUpdate(y);
+  y.destroy();
+  delete d.markdown;
+  d.state = Buffer.from(bytes).toString("base64");
+  d.source_state_sha256 = digest(bytes);
+  d.engine = "yjs";
+  d.document_type = "document";
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  const attachment = Buffer.from("binary attachment\x00\xff", "latin1");
+  input.assets = {
+    [image]: {
+      mime: "image/png",
+      data: png.toString("base64"),
+      sha256: digest(png),
+    },
+    [file]: {
+      mime: "application/octet-stream",
+      data: attachment.toString("base64"),
+      sha256: digest(attachment),
+    },
+  };
+  return { input, image, file, png, attachment };
+}
+
+test("managed rich external images and mail links pass preflight and staging", async (t) => {
+  const { input, image, png } = resourceSource();
+  const d = input.documents[1]!;
+  const y = new Y.Doc();
+  const picture = new Y.XmlElement("documentImage");
+  picture.setAttribute(
+    "externalUrl",
+    `https://files.example/objects/temporary-files/standard/2026/12/20/${image}?signature=example`,
+  );
+  const paragraph = new Y.XmlElement("paragraph"),
+    text = new Y.XmlText();
+  text.insert(0, "联系作者", { link: { href: "mailto:alice@example.md" } });
+  paragraph.insert(0, [text]);
+  y.getXmlFragment("body").insert(0, [picture, paragraph]);
+  const bytes = Y.encodeStateAsUpdate(y);
+  y.destroy();
+  d.state = Buffer.from(bytes).toString("base64");
+  d.source_state_sha256 = digest(bytes);
+  const root = await fixture(t);
+  await exportPackage(input, root);
+  assert.deepEqual(await checkPackage(root), []);
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  await stagePackage(root, client);
+  assert.equal(uploads.size, 1);
+  assert.deepEqual([...uploads.values()][0].bytes, png);
+  const imported = [...resources.values()].find((r) => r.title === d.title)!;
+  assert.ok(imported.value.includes("mailto:alice@example.md"));
+  assert.ok(imported.value.includes([...uploads.values()][0].href));
+  await verifyStaged(root, client);
+});
+
+test("Markdown linked images and reference-style attachments migrate with bytes and filenames intact", async (t) => {
+  for (const linkedImage of [true, false])
+    await t.test(
+      linkedImage ? "linked image" : "reference attachment",
+      async (child) => {
+        const { input, image, file, png, attachment } = resourceSource();
+        const d = input.documents[1]!;
+        delete d.state;
+        delete d.source_state_sha256;
+        d.engine = "";
+        d.document_type = "markdown";
+        d.markdown = linkedImage
+          ? `[![Preview](attachment:${image})](attachment:${file})`
+          : `[report.pdf][report]\n\n[report]: attachment:${file}`;
+        const root = await fixture(child);
+        await exportPackage(input, root);
+        assert.deepEqual(await checkPackage(root), []);
+        const { client, resources, uploads } = await adminFixture(
+          child,
+          input,
+          {
+            method: "NEVER",
+            route: /never/,
+            remaining: 0,
+          },
+        );
+        await stagePackage(root, client);
+        const imported = [...resources.values()].find(
+          (r) => r.title === d.title,
+        )!;
+        const report = [...uploads.values()].find((r) =>
+          r.href.includes("/attachments/"),
+        )!;
+        assert.deepEqual(report.bytes, attachment);
+        if (linkedImage) {
+          const picture = [...uploads.values()].find((r) =>
+            r.href.includes("/images/"),
+          )!;
+          assert.deepEqual(picture.bytes, png);
+          assert.equal(
+            imported.value,
+            `[![Preview](${picture.href})](${report.href})`,
+          );
+        } else {
+          assert.equal(report.name, "report.pdf");
+          assert.equal(
+            imported.value,
+            `[report.pdf][report]\n\n[report]: ${report.href}`,
+          );
+        }
+        await verifyStaged(root, client);
+      },
+    );
+});
+
+test("attachment autolinks and indented multiline labels remain clickable after staging and verification", async (t) => {
+  const input = source(),
+    root = await fixture(t);
+  const url = "https://files.example/report.pdf",
+    data = Buffer.from("attachment bytes");
+  input.documents[1]!.markdown = `<${url}>\n\n[report.pdf\n   ](${url})`;
+  input.assets = {
+    [url]: {
+      mime: "application/pdf",
+      data: data.toString("base64"),
+      sha256: digest(data),
+    },
+  };
+  await exportPackage(input, root);
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  await stagePackage(root, client, true);
+  const remote = [...resources.values()].find(
+    (r) => r.title === input.documents[1]!.title,
+  )!;
+  const upload = [...uploads.values()][0]!;
+  assert.ok(
+    new MarkdownIt().render(remote.value).includes(`href="${upload.href}"`),
+  );
+  assert.equal(
+    new MarkdownIt()
+      .parseInline(remote.value, {})
+      .flatMap((t) => t.children ?? [])
+      .filter(
+        (t) => t.type === "link_open" && t.attrGet("href") === upload.href,
+      ).length,
+    2,
+  );
+  assert.deepEqual(upload.bytes, data);
+  await verifyStaged(root, client);
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 1);
+});
+
+test("offline resource URLs without recognized suffixes upload and rewrite through finalize", async (t) => {
+  for (const rich of [false, true])
+    await t.test(`rich=${rich}`, async (child) => {
+      const input = source(),
+        root = await fixture(child);
+      const urls = [
+        "https://files.example/download?token=expiring",
+        "https://files.example/report.bin",
+      ];
+      const data = Buffer.from("offline attachment bytes");
+      input.assets = Object.fromEntries(
+        urls.map((url) => [
+          url,
+          {
+            mime: "application/octet-stream",
+            data: data.toString("base64"),
+            sha256: digest(data),
+          },
+        ]),
+      );
+      const d = input.documents[1]!;
+      if (rich) {
+        const y = new Y.Doc();
+        for (const url of urls) {
+          const paragraph = new Y.XmlElement("paragraph"),
+            text = new Y.XmlText();
+          text.insert(0, "report.bin", { link: { href: url } });
+          paragraph.insert(0, [text]);
+          y.getXmlFragment("body").push([paragraph]);
+        }
+        const bytes = Y.encodeStateAsUpdate(y);
+        y.destroy();
+        delete d.markdown;
+        d.document_type = "document";
+        d.engine = "yjs";
+        d.state = Buffer.from(bytes).toString("base64");
+        d.source_state_sha256 = digest(bytes);
+      } else
+        d.markdown = `[download](${urls[0]})\n\n[report.bin][ref]\n\n[ref]: ${urls[1]}`;
+      await exportPackage(input, root);
+      assert.deepEqual(await checkPackage(root), []);
+      const { client, resources, uploads } = await adminFixture(child, input, {
+        method: "NEVER",
+        route: /never/,
+        remaining: 0,
+      });
+      await stagePackage(root, client, true);
+      assert.equal(uploads.size, 2);
+      const remote = [...resources.values()].find((r) => r.title === d.title)!;
+      for (const url of urls) assert.equal(remote.value.includes(url), false);
+      for (const upload of uploads.values()) {
+        assert.deepEqual(upload.bytes, data);
+        assert.ok(
+          new MarkdownIt()
+            .render(remote.value)
+            .includes(`href="${upload.href}"`),
+        );
+      }
+      await verifyStaged(root, client);
+      await stagePackage(root, client, true);
+      assert.equal(uploads.size, 2);
+      const final = await runFaultCLI([
+        "finalize-check",
+        "--package",
+        root,
+        "--source",
+        join(root, "source.json"),
+        "--admin-url",
+        client.base,
+      ]).done;
+      assert.equal(final.code, 0, final.stderr);
+    });
+});
+
+test("relative offline resources and code-span image labels survive discovery, import and finalize", async (t) => {
+  const { input, image, png } = resourceSource(),
+    root = await fixture(t);
+  const d = input.documents[1]!;
+  delete d.state;
+  delete d.source_state_sha256;
+  d.engine = "";
+  d.document_type = "markdown";
+  d.markdown =
+    "![`a]b`](attachment:" +
+    image +
+    ")\n\n![``a]b`c``](images/x.png)\n\n[report.bin](../files/report.bin)";
+  const attachment = Buffer.from("relative attachment");
+  input.assets!["images/x.png"] = {
+    mime: "image/png",
+    data: png.toString("base64"),
+    sha256: digest(png),
+  };
+  input.assets!["../files/report.bin"] = {
+    mime: "application/octet-stream",
+    data: attachment.toString("base64"),
+    sha256: digest(attachment),
+  };
+  assert.deepEqual(await resourceIDs(input), [image]);
+  await exportPackage(input, root);
+  assert.deepEqual(await checkPackage(root), []);
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 3);
+  const remote = [...resources.values()].find((r) => r.title === d.title)!;
+  const tokens = new MarkdownIt()
+    .parseInline(remote.value, {})
+    .flatMap((t) => t.children ?? []);
+  assert.equal(tokens.filter((t) => t.type === "image").length, 2);
+  for (const upload of uploads.values()) {
+    assert.ok(remote.value.includes(upload.href));
+    assert.deepEqual(
+      upload.bytes,
+      upload.href.includes("/images/") ? png : attachment,
+    );
+  }
+  assert.ok(remote.value.includes("![`a]b`]("));
+  assert.ok(remote.value.includes("![``a]b`c``]("));
+  await verifyStaged(root, client);
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 3);
+  const final = await runFaultCLI([
+    "finalize-check",
+    "--package",
+    root,
+    "--source",
+    join(root, "source.json"),
+    "--admin-url",
+    client.base,
+  ]).done;
+  assert.equal(final.code, 0, final.stderr);
+});
+
+test("resource planning parses the validated source package once per operation across documents", async (t) => {
+  const { input } = resourceSource();
+  const template = input.documents[2]!;
+  for (let i = 0; i < 8; i++)
+    input.documents.push({
+      ...template,
+      id: randomUUID(),
+      title: `plain-${i}`,
+      markdown: `body ${i}`,
+    });
+  const root = await fixture(t);
+  await exportPackage(input, root);
+  const packaged = await readFile(join(root, "source.json"), "utf8");
+  const { client } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  const parse = JSON.parse;
+  let sourceParses = 0;
+  t.mock.method(JSON, "parse", (text: string, ...args: any[]) => {
+    if (text === packaged) sourceParses++;
+    return parse(text, ...args);
+  });
+  assert.deepEqual(await checkPackage(root), []);
+  assert.equal(sourceParses, 1);
+  await stagePackage(root, client);
+  assert.equal(
+    sourceParses,
+    2,
+    "staging shares assets across preflight, uploads and verification",
+  );
+  await verifyStaged(root, client);
+  assert.equal(
+    sourceParses,
+    3,
+    "a separate verification reloads and validates the package",
+  );
+  await writeFile(
+    join(root, "source.json"),
+    JSON.stringify({ ...input, evidence: { changed: true } }),
+  );
+  await assert.rejects(
+    checkPackage(root),
+    /checksum/,
+    "operations must not reuse a stale validated package",
+  );
+});
+
+test("uploads exact image/file bytes once per document and replaces repeated references with stable hrefs", async (t) => {
+  const { input, image, file, png, attachment } = resourceSource(),
+    root = await fixture(t);
+  await exportPackage(input, root);
+  assert.deepEqual(await checkPackage(root), []);
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 2);
+  const imported = [...resources.values()].find(
+    (r) => r.title === input.documents[1]!.title,
+  )!;
+  assert.ok(!imported.value.includes("attachment:"));
+  assert.ok(!imported.value.includes("data:image"));
+  const uploadedImage = [...uploads.values()].find((r) =>
+    r.href.includes("/images/"),
+  );
+  const uploadedFile = [...uploads.values()].find((r) =>
+    r.href.includes("/attachments/"),
+  );
+  assert.deepEqual(uploadedImage.bytes, png);
+  assert.deepEqual(uploadedFile.bytes, attachment);
+  assert.equal(imported.value.split(uploadedImage.href).length - 1, 2);
+  assert.ok(imported.value.includes(uploadedFile.href));
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 2);
+  await verifyStaged(root, client);
+  const registry = JSON.parse(
+    await readFile(join(root, "registry.json"), "utf8"),
+  );
+  assert.ok(registry.uploads[input.documents[1]!.id][image]);
+  assert.ok(registry.uploads[input.documents[1]!.id][file]);
+  imported.value = "用户已编辑";
+  await assert.rejects(stagePackage(root, client, true), /content conflict/);
+  assert.equal(imported.value, "用户已编辑");
+});
+
+test("successful media uploads need no remote byte reads during import, verification or finalize", async (t) => {
+  const { input } = resourceSource(),
+    root = await fixture(t);
+  await exportPackage(input, root);
+  const fault: Fault = {
+    method: "GET",
+    route: /^documents\/[^/]+\/(images|attachments)\//,
+    remaining: 1,
+    status: 405,
+  };
+  const { client, uploads } = await adminFixture(t, input, fault);
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 2);
+  // Upload receipts and saved content define success, without reading back media.
+  uploads.clear();
+  await verifyStaged(root, client);
+  const final = await runFaultCLI([
+    "finalize-check",
+    "--package",
+    root,
+    "--source",
+    join(root, "source.json"),
+    "--admin-url",
+    client.base,
+  ]).done;
+  assert.equal(final.code, 0, final.stderr);
+  assert.equal(fault.remaining, 1, "media read endpoints are never requested");
+
+  const registryPath = join(root, "registry.json");
+  const registry = JSON.parse(await readFile(registryPath, "utf8"));
+  delete registry.uploads[input.documents[1]!.id];
+  await writeFile(registryPath, JSON.stringify(registry));
+  await assert.rejects(
+    verifyStaged(root, client),
+    /Missing or invalid resource upload receipt/,
+  );
+});
+
+test("legacy inline-image creation receipts resume and receive permission upgrades without rewriting content", async (t) => {
+  for (const type of ["markdown", "document"])
+    for (const status of ["staged_unpublished", "imported"])
+      for (const linked of [
+        false,
+        true,
+        "lost-backfill",
+        "lost-creation",
+        "lost-registry",
+      ] as const)
+        await t.test(`${type}: ${status}, links=${linked}`, async (child) => {
+          const root = await fixture(child),
+            input = source();
+          const p = input.projects[0]!,
+            d = input.documents[1]!,
+            other = input.documents[2]!;
+          const hasLinks = linked === true || linked === "lost-backfill";
+          const lostCreation =
+            linked === "lost-creation" || linked === "lost-registry";
+          input.projects = [p];
+          input.documents = hasLinks ? [d, other] : [d];
+          d.parent_id = null;
+          other.project_id = p.id;
+          const png = Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+            "base64",
+          );
+          const image = randomUUID();
+          input.assets = {
+            [image]: {
+              mime: "image/png",
+              data: png.toString("base64"),
+              sha256: digest(png),
+            },
+          };
+          d.document_type = type;
+          let inline: string;
+          if (type === "document") {
+            const y = new Y.Doc(),
+              picture = new Y.XmlElement("documentImage");
+            picture.setAttribute("fileId", image);
+            picture.setAttribute("alt", "原图");
+            y.getXmlFragment("body").insert(0, [picture]);
+            const state = Y.encodeStateAsUpdate(y);
+            y.destroy();
+            delete d.markdown;
+            d.state = Buffer.from(state).toString("base64");
+            d.source_state_sha256 = digest(state);
+            inline = richSnapshotMarkdown(
+              { state: d.state, source_state_sha256: d.source_state_sha256 },
+              input.assets,
+            ).toString();
+          } else
+            inline = `![原图](data:image/png;base64,${png.toString("base64")})\n`;
+          if (hasLinks) inline += `\n[个人](/documents/markdown/${other.id})\n`;
+          if (type === "markdown") d.markdown = inline;
+          const manifest = await exportPackage(input, root);
+          delete manifest.resource_workflow;
+          // Reproduce the old exporter's inline artifact and immutable digest.
+          const entry = manifest.documents.find((e) => e.id === d.id)!;
+          await writeFile(join(root, entry.artifact!), inline);
+          entry.sha256 = digest(inline);
+          await writeFile(
+            join(root, "manifest.json"),
+            JSON.stringify(manifest),
+          );
+          const { client, resources, uploads, methods } = await adminFixture(
+            child,
+            input,
+            {
+              method: "NEVER",
+              route: /never/,
+              remaining: 0,
+            },
+          );
+          const mappings: Record<string, any> = {};
+          const create = async (
+            identity: string,
+            endpoint: string,
+            body: any,
+          ) => {
+            const result = await client.request(
+              "POST",
+              endpoint,
+              body,
+              digest(`${input.instance}|${identity}|${client.base}`),
+            );
+            mappings[identity] = {
+              id: result.id,
+              owner_sub: result.owner_sub,
+              creator_sub: result.creator_sub,
+              request_sha256: digest(JSON.stringify(body)),
+              web_url: result.web_url,
+            };
+            return result;
+          };
+          const kb = await create(`project:${p.id}`, "folders", {
+            type: "knowledge_base",
+            title: p.title,
+            owner_sub: p.owner_sub,
+          });
+          for (const doc of input.documents)
+            await create(
+              `document:${doc.id}`,
+              doc.document_type === "document" ? "documents" : "markdown",
+              {
+                owner_sub: doc.creator_sub,
+                title: doc.title,
+                folder_id: kb.id,
+                markdown: doc === d ? (hasLinks ? "" : inline) : doc.markdown,
+              },
+            );
+          const expected = rewriteDocumentReferences(
+            inline,
+            Object.fromEntries(
+              input.documents.map((doc) => [
+                doc.id,
+                mappings[`document:${doc.id}`].web_url,
+              ]),
+            ),
+          );
+          if (hasLinks) {
+            const receipt = mappings[`document:${d.id}`];
+            await client.request("PUT", `documents/${receipt.id}/content`, {
+              version: 0,
+              content: { format: "markdown", value: expected },
+            });
+            if (linked !== "lost-backfill")
+              receipt.content_sha256 = digest(expected);
+          }
+          const registry: any = {
+            version: 1,
+            instance: input.instance,
+            target: client.base,
+            status,
+            resources: { ...mappings },
+          };
+          if (status === "imported") {
+            const body = {
+              permission_mode: "restricted",
+              grants: p.groups.map((id) => ({
+                principal_type: "group",
+                principal_id: id,
+                role: "editor",
+              })),
+            };
+            await client.request("PUT", `folders/${kb.id}/permissions`, body);
+            registry.grants = { [p.id]: digest(JSON.stringify(body)) };
+          }
+          if (lostCreation) delete registry.resources["document:" + d.id];
+          if (linked !== "lost-registry") {
+            await writeFile(
+              join(root, "registry.json"),
+              JSON.stringify(registry),
+            );
+          }
+          if (!lostCreation) await verifyStaged(root, client);
+          const posts = methods.filter((m) => m === "POST").length;
+          const puts = methods.filter((m) => m === "PUT").length;
+          await stagePackage(root, client, false);
+          assert.equal(methods.filter((m) => m === "PUT").length, puts);
+          await stagePackage(root, client, true);
+          assert.equal(
+            methods.filter((m) => m === "POST").length,
+            posts + (linked === "lost-registry" ? 2 : lostCreation ? 1 : 0),
+          );
+          assert.equal(
+            uploads.size,
+            0,
+            "legacy inline images do not switch to a new upload plan",
+          );
+          const receipt = mappings[`document:${d.id}`],
+            remote = resources.get(receipt.id)!;
+          assert.equal(remote.value, expected);
+          assert.deepEqual(remote.permissions, {
+            permission_mode: "inherit",
+            grants: p.groups.map((id) => ({
+              principal_type: "group",
+              principal_id: id,
+              role: "admin",
+            })),
+          });
+          const resumed = JSON.parse(
+            await readFile(join(root, "registry.json"), "utf8"),
+          );
+          assert.equal(
+            resumed.resources[`document:${d.id}`].request_sha256,
+            receipt.request_sha256,
+          );
+          await verifyStaged(root, client);
+          const final = await runFaultCLI([
+            "finalize-check",
+            "--package",
+            root,
+            "--source",
+            join(root, "source.json"),
+            "--admin-url",
+            client.base,
+          ]).done;
+          assert.equal(final.code, 0, final.stderr);
+          remote.value = expected.replace(
+            png.toString("base64"),
+            Buffer.from("corrupt image").toString("base64"),
+          );
+          await assert.rejects(verifyStaged(root, client), /content conflict/);
+        });
+});
+
+test("missing receipts also recover empty creations from marked and unmarked upload packages", async (t) => {
+  for (const marked of [true, false])
+    await t.test(`marked=${marked}`, async (child) => {
+      const input = source(),
+        root = await fixture(child);
+      const project = input.projects[1]!,
+        d = input.documents[2]!;
+      input.projects = [project];
+      input.documents = [d];
+      const png = Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==",
+        "base64",
+      );
+      d.markdown = `![image](data:image/png;base64,${png.toString("base64")})`;
+      const manifest = await exportPackage(input, root);
+      if (!marked) {
+        delete manifest.resource_workflow;
+        await writeFile(join(root, "manifest.json"), JSON.stringify(manifest));
+      }
+      const { client, resources, uploads } = await adminFixture(child, input, {
+        method: "NEVER",
+        route: /never/,
+        remaining: 0,
+      });
+      const created = await client.request(
+        "POST",
+        "markdown",
+        {
+          owner_sub: d.creator_sub,
+          title: d.title,
+          folder_id: "default",
+          markdown: "",
+        },
+        digest(`${input.instance}|document:${d.id}|${client.base}`),
+      );
+      await stagePackage(root, client, true);
+      assert.equal(resources.size, 1);
+      assert.equal(uploads.size, 1);
+      const registry = JSON.parse(
+        await readFile(join(root, "registry.json"), "utf8"),
+      );
+      assert.equal(registry.resources[`document:${d.id}`].id, created.id);
+      assert.equal(
+        registry.resources[`document:${d.id}`].request_sha256,
+        digest(
+          JSON.stringify({
+            owner_sub: d.creator_sub,
+            title: d.title,
+            folder_id: "default",
+            markdown: "",
+          }),
+        ),
+      );
+      assert.ok(
+        resources.get(created.id).value.includes([...uploads.values()][0].href),
+      );
+      await verifyStaged(root, client);
+      await stagePackage(root, client, true);
+      assert.equal(resources.size, 1);
+    });
+});
+
+test("binary Markdown discovery hydrates its exclusive image and attachment references before export", async (t) => {
+  const { input, image, file, png, attachment } = resourceSource(),
+    root = await fixture(t);
+  const incoming = join(root, "..", "incoming");
+  await mkdir(join(incoming, "blobs"), { recursive: true });
+  input.binary_storage = "files-v1";
+  const d = input.documents[1]!,
+    inert = randomUUID();
+  delete d.state;
+  delete d.source_state_sha256;
+  delete d.markdown;
+  d.engine = "";
+  d.document_type = "markdown";
+  d.format = "md";
+  const markdown =
+    "![`a]b`](attachment:" +
+    image +
+    ")\n\n[report.bin][report]\n\n[report]: attachment:" +
+    file +
+    "\n\n`![inert](attachment:" +
+    inert +
+    ")`";
+  const bytes = Buffer.from(markdown);
+  d.binary = {
+    path: "blobs/" + digest(bytes),
+    size: bytes.length,
+    sha256: digest(bytes),
+  };
+  await writeFile(join(incoming, d.binary.path), bytes, { mode: 0o600 });
+  // This is the Go discovery phase, before it hydrates any temporary resources.
+  const assets = input.assets!;
+  delete input.assets;
+  const sourcePath = join(incoming, "source.json");
+  await writeFile(sourcePath, JSON.stringify(input), { mode: 0o600 });
+  const discovery = await runFaultCLI([
+    "resource-ids",
+    "--source",
+    sourcePath,
+    "--package",
+    root,
+  ]).done;
+  assert.equal(discovery.code, 0, discovery.stderr);
+  assert.deepEqual(JSON.parse(discovery.stdout), [image, file].sort());
+  assert.deepEqual(await resourceIDs(input, incoming), [image, file].sort());
+  await assert.rejects(resourceIDs(input), /Source file directory required/);
+  input.assets = {};
+  for (const id of [image, file]) {
+    const asset = assets[id]!;
+    assert.ok(asset.data);
+    const data = Buffer.from(asset.data, "base64"),
+      ref = {
+        path: "blobs/" + asset.sha256,
+        size: data.length,
+        sha256: asset.sha256,
+      };
+    await writeFile(join(incoming, ref.path), data, { mode: 0o600 });
+    input.assets[id] = { mime: asset.mime, sha256: asset.sha256, file: ref };
+  }
+  await exportPackage(input, root, incoming);
+  assert.deepEqual(await checkPackage(root), []);
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "NEVER",
+    route: /never/,
+    remaining: 0,
+  });
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 2);
+  const remote = [...resources.values()].find((r) => r.title === d.title)!;
+  assert.equal(remote.type, "markdown");
+  for (const upload of uploads.values()) {
+    assert.deepEqual(
+      upload.bytes,
+      upload.href.includes("/images/") ? png : attachment,
+    );
+    assert.ok(remote.value.includes(upload.href));
+  }
+  assert.ok(remote.value.includes("`![inert](attachment:" + inert + ")`"));
+  await verifyStaged(root, client);
+  const final = await runFaultCLI([
+    "finalize-check",
+    "--source",
+    join(root, "source.json"),
+    "--package",
+    root,
+    "--admin-url",
+    client.base,
+  ]).done;
+  assert.equal(final.code, 0, final.stderr);
+  for (const binary of [
+    { ...d.binary, path: "../outside" },
+    { ...d.binary, size: d.binary.size + 1 },
+    { ...d.binary, sha256: "c".repeat(64) },
+    { ...d.binary, path: "missing" },
+    { ...d.binary, size: 400 * 1024 * 1024 },
+  ]) {
+    await assert.rejects(
+      resourceIDs({ ...input, documents: [{ ...d, binary }] }, incoming),
+    );
+  }
+  await writeFile(join(incoming, d.binary.path), "corrupt");
+  await assert.rejects(resourceIDs(input, incoming), /mismatch/);
+});
+
+test("file-backed rich images, attachments and Office files preserve types and resume receipts", async (t) => {
+  const { input, image, file, png, attachment } = resourceSource(),
+    root = await fixture(t);
+  const incoming = join(root, "..", "incoming");
+  await mkdir(join(incoming, "blobs"), { recursive: true });
+  input.binary_storage = "files-v1";
+  for (const [key, asset] of Object.entries(input.assets!)) {
+    assert.ok(asset.data);
+    const bytes = Buffer.from(asset.data, "base64"),
+      ref = {
+        path: "blobs/" + asset.sha256,
+        size: bytes.length,
+        sha256: asset.sha256,
+      };
+    await writeFile(join(incoming, ref.path), bytes, { mode: 0o600 });
+    input.assets![key] = { mime: asset.mime, sha256: asset.sha256, file: ref };
+  }
+  const office = input.documents[2]!,
+    officeBytes = Buffer.from("Office original bytes");
+  delete office.markdown;
+  office.document_type = "document";
+  office.format = "docx";
+  office.binary = {
+    path: "blobs/" + digest(officeBytes),
+    size: officeBytes.length,
+    sha256: digest(officeBytes),
+  };
+  await writeFile(join(incoming, office.binary.path), officeBytes, {
+    mode: 0o600,
+  });
+  await exportPackage(input, root, incoming);
+  const saved = await readFile(join(root, "source.json"), "utf8");
+  assert.equal(saved.includes('"data":'), false);
+  assert.equal(JSON.parse(saved).binary_storage, "files-v1");
+  const { client, resources, uploads } = await adminFixture(t, input, {
+    method: "POST",
+    route: /images$/,
+    remaining: 1,
+    after: true,
+  });
+  await assert.rejects(stagePackage(root, client, true));
+  await stagePackage(root, client, true);
+  assert.equal(uploads.size, 2);
+  assert.deepEqual(
+    [...uploads.values()].find((r) => r.href.includes("/images/")).bytes,
+    png,
+  );
+  assert.deepEqual(
+    [...uploads.values()].find((r) => r.href.includes("/attachments/")).bytes,
+    attachment,
+  );
+  const officeTarget = [...resources.values()].find((r) => r.type === "word")!;
+  assert.deepEqual(officeTarget.bytes, officeBytes);
+  await verifyStaged(root, client);
+  const manifest = await loadPackage(root),
+    entry = manifest.documents.find((d) => d.id === office.id)!;
+  assert.equal(entry.artifact, office.binary.path);
+  assert.equal((await stat(join(root, entry.artifact!))).mode & 0o777, 0o600);
+  const before = JSON.parse(
+    await readFile(join(root, "registry.json"), "utf8"),
+  );
+  await stagePackage(root, client, true);
+  assert.equal(await readFile(join(root, "source.json"), "utf8"), saved);
+  assert.deepEqual(
+    JSON.parse(await readFile(join(root, "registry.json"), "utf8")),
+    before,
+  );
+  assert.ok(before.uploads[input.documents[1]!.id][image]);
+  assert.ok(before.uploads[input.documents[1]!.id][file]);
+  for (const command of ["import-check", "finalize-check"]) {
+    const result = await runFaultCLI([
+      command,
+      "--package",
+      root,
+      "--source",
+      join(root, "source.json"),
+      "--admin-url",
+      client.base,
+    ]).done;
+    assert.equal(result.code, 0, result.stderr);
+  }
+});
+
+test("lost media upload and content acknowledgements resume without duplicate uploads", async (t) => {
+  for (const phase of ["images", "attachments", "content"])
+    await t.test(phase, async (child) => {
+      const { input } = resourceSource(),
+        root = await fixture(child);
+      await exportPackage(input, root);
+      const { client, uploads } = await adminFixture(child, input, {
+        method: phase === "content" ? "PUT" : "POST",
+        route: new RegExp(`/${phase}$`),
+        remaining: 1,
+        after: true,
+      });
+      await assert.rejects(stagePackage(root, client, true));
+      assert.equal((await stagePackage(root, client, true)).status, "imported");
+      assert.equal(uploads.size, 2);
+      await verifyStaged(root, client);
+    });
+});
+
+test("preflight refuses missing or unpackaged external resources before any target writes", async (t) => {
+  for (const scenario of ["missing", "external"])
+    await t.test(scenario, async (child) => {
+      const { input, image } = resourceSource(),
+        root = await fixture(child);
+      if (scenario === "missing") delete input.assets![image];
+      if (scenario === "external")
+        input.documents[2]!.markdown = "![外图](https://old.invalid/image.png)";
+      await exportPackage(input, root);
+      const { client, resources, uploads } = await adminFixture(child, input);
+      await assert.rejects(
+        stagePackage(root, client, true),
+        /Preflight blocked/,
+      );
+      assert.equal(resources.size, 0);
+      assert.equal(uploads.size, 0);
+    });
+});
+
+test("original Office files are uploaded as binary and downloaded for byte verification", async (t) => {
+  const input = source(),
+    root = await fixture(t),
+    d = input.documents[1]!;
+  delete d.markdown;
+  d.file = Buffer.from("original office bytes\x00\xff", "latin1").toString(
+    "base64",
+  );
+  d.format = "docx";
+  d.document_type = "document";
+  await exportPackage(input, root);
+  assert.deepEqual(await checkPackage(root), []);
+  const { client, resources } = await adminFixture(t, input, {
+    method: "POST",
+    route: /^documents\/upload$/,
+    remaining: 1,
+    after: true,
+  });
+  await assert.rejects(stagePackage(root, client, true));
+  await stagePackage(root, client, true);
+  const uploaded = [...resources.values()].find((r) => r.type === "word");
+  assert.equal(uploaded.title, d.title + ".docx");
+  assert.deepEqual(uploaded.bytes, Buffer.from(d.file, "base64"));
+  await stagePackage(root, client, true);
+  assert.equal(resources.size, 4);
+  uploaded.bytes = Buffer.from("changed");
+  await assert.rejects(verifyStaged(root, client), /binary content conflict/);
+});
+
+test("Markdown creation, resource upload and versioned content backfill resume with exact bytes", async (t) => {
+  for (const phase of ["create", "images", "attachments", "content"]) {
+    await t.test(phase, async (child) => {
+      const { input, image, file, png, attachment } = resourceSource(),
+        root = await fixture(child);
+      const doc = input.documents[1]!;
+      delete doc.state;
+      delete doc.source_state_sha256;
+      doc.document_type = "markdown";
+      doc.engine = "";
+      doc.markdown = `# 原文\n\n![图](attachment:${image})\n\n[报告.bin](attachment:${file})\n\n[个人](/documents/markdown/${input.documents[2]!.id})\n\n![重复图](attachment:${image})\n`;
+      await exportPackage(input, root);
+      assert.deepEqual(await checkPackage(root), []);
+      const { client, resources, uploads } = await adminFixture(child, input, {
+        method: phase === "content" ? "PUT" : "POST",
+        route: phase === "create" ? /^markdown$/ : new RegExp(`/${phase}$`),
+        remaining: 1,
+        after: true,
+      });
+      await assert.rejects(stagePackage(root, client, true));
+      assert.equal((await stagePackage(root, client, true)).status, "imported");
+      const imported = [...resources.values()].find(
+        (r) => r.title === doc.title,
+      )!;
+      assert.equal(imported.type, "markdown");
+      assert.equal(imported.version, 1);
+      assert.equal(uploads.size, 2);
+      const picture = [...uploads.values()].find((r) =>
+        r.href.includes("/images/"),
+      )!;
+      const report = [...uploads.values()].find((r) =>
+        r.href.includes("/attachments/"),
+      )!;
+      assert.deepEqual(picture.bytes, png);
+      assert.deepEqual(report.bytes, attachment);
+      const personal = [...resources.values()].find(
+        (r) => r.title === input.documents[2]!.title,
+      )!;
+      assert.equal(
+        imported.value,
+        `# 原文\n\n![图](${picture.href})\n\n[报告.bin](${report.href})\n\n[个人](${personal.web_url})\n\n![重复图](${picture.href})\n`,
+      );
+      await verifyStaged(root, client);
+      await stagePackage(root, client, true);
+      assert.equal(uploads.size, 2);
+      assert.equal(imported.version, 1);
+      imported.value = "远端新编辑";
+      imported.version++;
+      await assert.rejects(
+        stagePackage(root, client, true),
+        /content conflict/,
+      );
+      assert.equal(imported.value, "远端新编辑");
+    });
+  }
+});
+
+test("modern image formats pass migration preflight without changing original bytes", async (t) => {
+  for (const mime of ["image/webp", "image/avif"])
+    await t.test(mime, async (child) => {
+      const { input, image, png } = resourceSource(),
+        root = await fixture(child);
+      // This test covers the migration adapter; actual format decoding is covered
+      // by the real MagicDoc integration with generated WebP and AVIF fixtures.
+      input.assets![image]!.mime = mime;
+      await exportPackage(input, root);
+      assert.deepEqual(await checkPackage(root), []);
+      const { client, uploads } = await adminFixture(child, input, {
+        method: "NEVER",
+        route: /never/,
+        remaining: 0,
+      });
+      await stagePackage(root, client, true);
+      assert.deepEqual(
+        [...uploads.values()].find((r) => r.href.includes("/images/"))!.bytes,
+        png,
+      );
+    });
 });

@@ -66,6 +66,7 @@ function harness(screenShare = false) {
       ...patch,
     });
   return {
+    controller,
     state,
     calls,
     messages,
@@ -97,6 +98,7 @@ test("source, channel, protocol, command and duplicate IDs cannot bypass the bri
   const h = harness();
   const raw = h.raw("toggleMicrophone");
   await h.bridge.receive(raw, "https://evil.test/embed/native");
+  await h.bridge.receive(raw, "https://meet.test");
   await h.bridge.receive(raw, "https://meet.test/auth/callback");
   await h.bridge.receive(
     h.raw("toggleMicrophone", [], { channel: "other" }),
@@ -112,6 +114,25 @@ test("source, channel, protocol, command and duplicate IDs cannot bypass the bri
   assert.equal(h.calls.length, 1);
   await h.receive("constructor");
   assert.match(h.messages.at(-1).error, /不受支持/);
+});
+
+test("a native document boundary restarts IDs and discards old asynchronous replies", async () => {
+  const h = harness();
+  const pending = Promise.withResolvers<void>();
+  h.controller.toggleMicrophone = () => pending.promise;
+  const old = h.raw("toggleMicrophone");
+  const received = h.bridge.receive(old, "https://meet.test/embed/native");
+  h.bridge.beginDocument();
+  await h.bridge.receive(
+    h.raw("ready", [], { id: "1" }),
+    "https://meet.test/embed/native",
+  );
+  assert.ok(h.messages.some((m) => m.kind === "result" && m.id === "1"));
+  const count = h.messages.filter((m) => m.kind === "result").length;
+  pending.resolve();
+  await received;
+  assert.equal(h.messages.filter((m) => m.kind === "result").length, count);
+  h.bridge.close();
 });
 test("pending invitations are selected by the host and page supplied session objects are ignored", async () => {
   const h = harness();

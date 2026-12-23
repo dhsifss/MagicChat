@@ -18,6 +18,7 @@ type MeetingPageProps = {
   session?: RTCSession;
   settings?: boolean;
   visible?: boolean;
+  mini?: boolean;
 };
 export function MeetingPage(props: MeetingPageProps) {
   const [attempt, setAttempt] = useState(0);
@@ -37,12 +38,14 @@ function NativeMeetingPage({
   session,
   settings = false,
   visible = true,
+  mini = false,
   retry,
 }: MeetingPageProps & { retry: () => void }) {
   const view = useRef<WebView>(null);
   const [channel] = useState(() => Crypto.randomUUID());
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
+  const [documentGeneration, setDocumentGeneration] = useState(0);
   const [presenting, setPresenting] = useState(false);
   const bridge = useRef<ReturnType<typeof createMeetingPageBridge> | null>(
     null,
@@ -81,7 +84,7 @@ function NativeMeetingPage({
       20000,
     );
     return () => clearTimeout(timer);
-  }, [ready]);
+  }, [ready, documentGeneration]);
   const uri = origin + "/embed/native" + (settings ? "?settings=1" : "");
   const owns =
     controller.getSnapshot().mediaActive ||
@@ -91,17 +94,24 @@ function NativeMeetingPage({
     <View style={{ flex: 1 }}>
       {owns && session?.media_mode === "video" && (
         <ScrollView
-          style={{ flexGrow: 0, maxHeight: presenting ? "65%" : "40%" }}
+          style={
+            mini
+              ? { flex: 1 }
+              : { flexGrow: 0, maxHeight: presenting ? "65%" : "40%" }
+          }
+          scrollEnabled={!mini}
+          contentContainerStyle={mini ? { flexGrow: 1 } : undefined}
         >
           <RTCMediaView
             media={media}
             session={session}
             onSharingChange={setPresenting}
             visible={visible}
+            mini={mini}
           />
         </ScrollView>
       )}
-      {error && (
+      {error && !mini && (
         <View>
           <Text accessibilityRole="alert">{error}</Text>
           <XGUIButton size="mini" onPress={retry}>
@@ -154,6 +164,12 @@ function NativeMeetingPage({
             event.nativeEvent.url,
           );
         }}
+        onLoadStart={() => {
+          bridge.current?.beginDocument();
+          setReady(false);
+          setError("");
+          setDocumentGeneration((value) => value + 1);
+        }}
         onLoadEnd={() => bridge.current?.publish()}
         onError={(event) =>
           setError(event.nativeEvent.description || "会议页面加载失败")
@@ -167,7 +183,11 @@ function NativeMeetingPage({
         onContentProcessDidTerminate={() => {
           setError("会议页面已停止，可最小化后重新打开；原生通话仍在运行");
         }}
-        style={{ flex: 1 }}
+        style={mini ? { height: 0, flex: 0, opacity: 0 } : { flex: 1 }}
+        containerStyle={
+          mini ? { height: 0, flex: 0, overflow: "hidden" } : undefined
+        }
+        pointerEvents={mini ? "none" : "auto"}
       />
     </View>
   );

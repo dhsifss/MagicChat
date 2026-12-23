@@ -299,9 +299,9 @@ try {
     await closed()
     console.log("PASS caller names render as text in the sandboxed window")
     for (const [action, label] of [
-      ["accept", "接听"],
-      ["reject", "拒绝"],
-      ["open", "在即应中打开"],
+      ["accept", "接听通话"],
+      ["reject", "拒绝通话"],
+      ["open", "查看详情"],
     ]) {
       const incoming = call(`RTC ${action}`)
       await show(incoming)

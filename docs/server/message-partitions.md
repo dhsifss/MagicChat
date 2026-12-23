@@ -44,7 +44,7 @@ Do not modify `created_at`, `conversation_id`, `seq`, sender identity, or the cl
 From `server/`, run the PostgreSQL migration regression with a disposable test database:
 
 ```sh
-POSTGRES_TEST_DSN="postgres://user:password@localhost:5432/testdb?sslmode=disable" go test ./internal/store -run '^TestPostgresMessagePartitionsRouteRetainAndDownMigrate$' -count=1
+POSTGRES_TEST_DSN="$ISOLATED_POSTGRES_DSN" go test ./internal/store -run '^TestPostgresMessagePartitionsRouteRetainAndDownMigrate$' -count=1
 ```
 
 The test uses an isolated schema and checks migration 14 → 15 → 14, retained legacy messages, 32 hash partitions per year, current-year routing, registry updates, and preservation of both messages on rollback. Its conversation fixture explicitly selects columns available at migration 14 so later model fields, such as `announcement`, cannot break setup.

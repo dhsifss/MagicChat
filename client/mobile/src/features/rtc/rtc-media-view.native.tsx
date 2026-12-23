@@ -47,11 +47,13 @@ function NativeVideoTile({
   name,
   style,
   onFocus,
+  mini = false,
 }: {
   tile: RTCVideoTile<Participant>;
   name: string;
   style?: StyleProp<ViewStyle>;
   onFocus?: () => void;
+  mini?: boolean;
 }) {
   const publication = tilePublication(tile);
   const label = tile.source === "screen_share" ? `${name}的屏幕` : name;
@@ -62,7 +64,11 @@ function NativeVideoTile({
       accessibilityLabel={onFocus ? `放大${label}` : label}
       onPress={onFocus}
       style={[
-        { backgroundColor: "#202020", borderRadius: 8, overflow: "hidden" },
+        {
+          backgroundColor: "#202020",
+          borderRadius: mini ? 0 : 8,
+          overflow: "hidden",
+        },
         style,
       ]}
     >
@@ -74,7 +80,7 @@ function NativeVideoTile({
             source: publication.source,
           }}
           style={{ flex: 1 }}
-          objectFit="contain"
+          objectFit={mini && tile.source === "camera" ? "cover" : "contain"}
         />
       ) : (
         <View
@@ -87,20 +93,22 @@ function NativeVideoTile({
           </Text>
         </View>
       )}
-      <Text
-        numberOfLines={1}
-        style={{
-          position: "absolute",
-          bottom: 4,
-          left: 4,
-          right: 4,
-          color: "white",
-          backgroundColor: "#191919dd",
-          padding: 4,
-        }}
-      >
-        {label}
-      </Text>
+      {!mini && (
+        <Text
+          numberOfLines={1}
+          style={{
+            position: "absolute",
+            bottom: 4,
+            left: 4,
+            right: 4,
+            color: "white",
+            backgroundColor: "#191919dd",
+            padding: 4,
+          }}
+        >
+          {label}
+        </Text>
+      )}
     </Pressable>
   );
 }
@@ -110,11 +118,13 @@ export function RTCMediaView({
   session,
   onSharingChange,
   visible = true,
+  mini = false,
 }: {
   media: MobileRTCMedia;
   session?: RTCSession;
   onSharingChange?: (sharing: boolean) => void;
   visible?: boolean;
+  mini?: boolean;
 }) {
   useSyncExternalStore(media.subscribe, media.getSnapshot);
   const { width } = useWindowDimensions();
@@ -173,7 +183,18 @@ export function RTCMediaView({
   useEffect(() => {
     onSharingChange?.(!!layout.share);
   }, [layout.share?.key, onSharingChange]);
-  const targets = JSON.stringify([...pendingShares, ...layout.targets]);
+  const mainTarget =
+    layout.targets.find((target) => target.quality === 2) ?? layout.targets[0];
+  const mainTile =
+    layout.focus ??
+    layout.grid.find(
+      (tile) => tile.participant.identity === mainTarget?.identity,
+    ) ??
+    layout.grid[0];
+  const targets = JSON.stringify([
+    ...pendingShares,
+    ...(mini ? (mainTarget ? [mainTarget] : []) : layout.targets),
+  ]);
   const mainCamera = layout.targets.find(
     (target) => target.quality === 2,
   )?.identity;
@@ -203,13 +224,20 @@ export function RTCMediaView({
       key={tile.key}
       tile={tile}
       name={nameFor(tile)}
+      mini={mini}
       style={style}
       onFocus={onFocus}
     />
   );
   return (
-    <View style={{ gap: 8, padding: 8 }}>
-      {intended.shares.length > 1 && (
+    <View
+      style={
+        mini
+          ? { width: "100%", aspectRatio: aspect, backgroundColor: "#202020" }
+          : { gap: 8, padding: 8 }
+      }
+    >
+      {!mini && intended.shares.length > 1 && (
         <ScrollView
           horizontal
           contentContainerStyle={{ gap: 8 }}
@@ -233,37 +261,43 @@ export function RTCMediaView({
           ))}
         </ScrollView>
       )}
-      {layout.share ? (
-        <View style={{ flexDirection: "row", gap: 8 }}>
-          {layout.focus?.source === "camera" && (
+      {!mini &&
+        (layout.share ? (
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            {layout.focus?.source === "camera" && (
+              <XGUIButton
+                size="mini"
+                variant="secondary"
+                onPress={() => updateView({ pinnedCamera: undefined })}
+              >
+                返回共享
+              </XGUIButton>
+            )}
             <XGUIButton
               size="mini"
               variant="secondary"
-              onPress={() => updateView({ pinnedCamera: undefined })}
+              onPress={() =>
+                updateView({ peopleHidden: !current.peopleHidden })
+              }
             >
-              返回共享
+              {current.peopleHidden ? "显示人物栏" : "隐藏人物栏"}
             </XGUIButton>
-          )}
+          </View>
+        ) : (
           <XGUIButton
             size="mini"
             variant="secondary"
-            onPress={() => updateView({ peopleHidden: !current.peopleHidden })}
+            onPress={() =>
+              updateView({ speakerView: !current.speakerView, page: 0 })
+            }
           >
-            {current.peopleHidden ? "显示人物栏" : "隐藏人物栏"}
+            {current.speakerView ? "宫格视图" : "发言人视图"}
           </XGUIButton>
-        </View>
-      ) : (
-        <XGUIButton
-          size="mini"
-          variant="secondary"
-          onPress={() =>
-            updateView({ speakerView: !current.speakerView, page: 0 })
-          }
-        >
-          {current.speakerView ? "宫格视图" : "发言人视图"}
-        </XGUIButton>
+        ))}
+      {mini && !mainTile && (
+        <Text style={{ color: "white", padding: 12 }}>等待视频画面…</Text>
       )}
-      {waitingForShare && (
+      {waitingForShare && !mini && (
         <Text accessibilityLiveRegion="polite">正在加载共享画面…</Text>
       )}
       <View
@@ -274,7 +308,8 @@ export function RTCMediaView({
           flexDirection: "row",
           flexWrap: "wrap",
           gap,
-          ...(wide && layout.thumbnails.length > 0
+          ...(mini ? { flex: 1 } : {}),
+          ...(wide && !mini && layout.thumbnails.length > 0
             ? {
                 minHeight:
                   layout.thumbnails.length * (wideThumbnail / aspect + gap) -
@@ -284,14 +319,20 @@ export function RTCMediaView({
         }}
       >
         {/* A visible track keeps the same native surface as its size and position change. */}
-        {(layout.focus
-          ? [layout.focus, ...layout.thumbnails]
-          : [...layout.grid].sort(
-              (a, b) =>
-                Number(b.participant.identity === mainCamera) -
-                Number(a.participant.identity === mainCamera),
-            )
+        {(mini
+          ? mainTile
+            ? [mainTile]
+            : []
+          : layout.focus
+            ? [layout.focus, ...layout.thumbnails]
+            : [...layout.grid].sort(
+                (a, b) =>
+                  Number(b.participant.identity === mainCamera) -
+                  Number(a.participant.identity === mainCamera),
+              )
         ).map((tile, index) => {
+          if (mini)
+            return renderTile(tile, { width: "100%", aspectRatio: aspect });
           if (!layout.share)
             return renderTile(tile, {
               width:
@@ -339,7 +380,7 @@ export function RTCMediaView({
           );
         })}
       </View>
-      {layout.pages > 1 && !(layout.share && current.peopleHidden) && (
+      {!mini && layout.pages > 1 && !(layout.share && current.peopleHidden) && (
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
           <XGUIButton
             size="mini"
