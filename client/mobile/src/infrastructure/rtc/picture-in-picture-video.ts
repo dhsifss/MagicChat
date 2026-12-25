@@ -1,6 +1,6 @@
 import { RemoteVideoTrack, type ElementInfo, type Track } from "livekit-client";
 
-/** Android PiP remains visible even when the Activity's viewport is hidden. */
+/** LiveKit pauses even visible elements in the background unless marked as PiP. */
 export function observePictureInPictureVideo(
   track: Track | undefined,
   size: { width: number; height: number },

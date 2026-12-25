@@ -99,6 +99,7 @@ function harness(count = 15, os = "android") {
         };
       if (name === "react/jsx-runtime")
         return { jsx, jsxs: jsx, Fragment: "Fragment" };
+      if (name === "react-native-safe-area-context") return { useSafeAreaInsets: () => ({ top: 50, left: 0, bottom: 20 }) };
       if (name === "react-native")
         return {
           View: "View",
@@ -117,7 +118,7 @@ function harness(count = 15, os = "android") {
         },
       };
       if (name === "@livekit/react-native-webrtc") return { RTCPIPView: "RTCPIPView", startIOSPIP() {} };
-      if (name === "./speaking-indicator") return { SpeakingIndicator: "SpeakingIndicator" };
+      if (name === "./speaking-indicator") return { SpeakingIndicator: "SpeakingIndicator", measuredAudioLevel: (p: any) => p.isSpeaking ? p.audioLevel : 0 };
       if (name === "./system-picture-in-picture") return { registerIOSPictureInPicture: () => () => {} };
       if (name === "@/domain/rtc/video-stage") return { rtcVideoStage };
       if (name === "@/domain/rtc/video-layout")
@@ -188,8 +189,12 @@ function harness(count = 15, os = "android") {
   render();
   return {
     peers,
-    audio() {
-      Object.assign(props.session, { media_mode: "audio", members: peers.map((peer) => ({ principal_id: peer.identity, name: peer.identity, avatar: "https://example.com/" + peer.identity + ".png" })), connections: peers.map((peer) => ({ identity: peer.identity, principal_id: peer.identity })) });
+    speaker(index: number) {
+      Object.assign(media.room, { activeSpeakers: [peers[index]] });
+      render();
+    },
+    audio(mode = "audio") {
+      Object.assign(props.session, { media_mode: mode, members: peers.map((peer) => ({ principal_id: peer.identity, name: peer.identity, avatar: "https://example.com/" + peer.identity + ".png" })), connections: peers.map((peer) => ({ identity: peer.identity, principal_id: peer.identity })) });
       render();
     },
     visibility(visible: boolean) {
@@ -284,6 +289,18 @@ test("native UI renders both tracks, preserves the presenter across pages, and r
   assert.ok(h.subscriptions.at(-1)!.every((t: any) => t.source === "camera"));
   h.unmount();
   assert.equal(h.subscriptions.at(-1)!.length, 0);
+});
+
+for (const os of ["ios", "android"]) test(os + " muted camera placeholders cover retained video with the same opaque background", () => {
+  const h = harness(2, os);
+  for (const peer of h.peers) peer.videoTrackPublications.get("camera")!.isMuted = true;
+  h.render();
+  const placeholders = h.nodes().filter(node => node.type === "View" &&
+    node.props.style?.flex === 1 && node.props.style?.alignItems === "center" &&
+    node.props.style?.backgroundColor === "#2b2b2b");
+  assert.equal(placeholders.length, 2);
+  assert.equal(h.nodes().filter(node => node.type === "VideoTrack").length, os === "ios" ? 1 : 0);
+  h.unmount();
 });
 
 test("keeps the cameras visible while subscribing to an incoming screen share", () => {
@@ -507,8 +524,7 @@ test("small camera video keeps the same main remote participant and drops other 
   assert.equal(h.subscriptions.at(-1)!.length, 1);
   assert.deepEqual(h.subscriptions.at(-1)![0], main);
   assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 1);
-  assert.equal(h.nodes().find((n) => n.type === "VideoTrack").props.objectFit, "contain",
-    "picture-in-picture preserves the complete source frame");
+  assert.equal(h.nodes().find((n) => n.type === "VideoTrack").props.objectFit, "cover");
   h.mini(false);
   assert.deepEqual(h.subscriptions.at(-1), before);
   h.unmount();
@@ -533,18 +549,41 @@ test("view controls hide without consuming video space and the icon indicates th
   h.unmount();
 });
 
-test("full screen and system PiP fill the stage without percentage-height layout feedback", () => {
+for (const os of ["android", "ios"]) test(os + " full screen keeps gallery, avatars and speaker; only PiP selects one tile", () => {
+  const h = harness(3, os);
+  h.audio("video");
+  h.peers[0].videoTrackPublications.get("camera")!.isMuted = true;
+  h.fullScreen(true);
+  assert.ok(h.nodes().some(n => n.type === "Image" && n.props.accessibilityLabel === "p0的头像"));
+  const videos = () => h.nodes().filter(n => n.type === "VideoTrack" && n.props.trackRef);
+  assert.equal(videos().length, 2);
+  assert.ok(videos().every(n => n.props.objectFit === "cover"));
+  h.speaker(2);
+  h.mini(true);
+  assert.equal(videos()[0].props.trackRef.participant, h.peers[2]);
+  assert.equal(h.subscriptions.at(-1)![0].identity, "p2");
+  h.peers[2].videoTrackPublications.get("screen")!.isMuted = false;
+  h.render();
+  assert.equal(videos()[0].props.objectFit, "contain");
+  for (const peer of h.peers) for (const pub of peer.videoTrackPublications.values()) pub.isMuted = true;
+  h.render();
+  assert.ok(h.nodes().some(n => n.type === "Image" && n.props.accessibilityLabel === "p2的头像"));
+  h.unmount();
+});
+
+test("full screen retains share and thumbnails; PiP fills its measured stage", () => {
   const h = harness();
+  const count = h.nodes().filter((node) => node.type === "VideoTrack").length;
   h.fullScreen(true);
   for (const mini of [false, true]) {
     h.mini(mini);
-    assert.equal(h.nodes().filter((node) => node.type === "VideoTrack").length, 1);
+    assert.equal(h.nodes().filter((node) => node.type === "VideoTrack").length, mini ? 1 : count);
     const stage = h.nodes().find((node) => node.props.accessibilityLabel === "发言人和参会成员");
     assert.ok(stage);
     const tile = h.nodes().find((node) => node.type === "Pressable" && Array.isArray(node.props.style) && node.props.style[1]?.position === "absolute");
     assert.equal(tile.props.style[1].position, "absolute");
-    assert.equal(tile.props.style[1].inset, 0);
-    assert.equal(tile.props.style[1].height, undefined);
+    if (mini) assert.equal(tile.props.style[1].inset, 0);
+    else assert.ok(tile.props.style[1].height > 0);
     assert.equal(tile.props.style[1].aspectRatio, undefined);
   }
   h.unmount();
@@ -590,9 +629,12 @@ for (const os of ["ios", "android"]) test(`${os} audio mini keeps names, avatars
   assert.ok(nodes.some(n => n.type === "Text" && typeof n.props.children === "string" && /^p[0-3]$/.test(n.props.children)));
   const pip = nodes.filter(n => n.type === "VideoTrack" && n.props.iosPIP);
   assert.equal(pip.length, os === "ios" ? 1 : 0);
-  if (pip.length) assert.equal(pip[0].props.trackRef, undefined, "audio PiP has no camera track");
-  if (pip.length) assert.ok(pip[0].props.iosPIP.audioFallback.name);
-  if (pip.length) assert.equal(pip[0].props.iosPIP.fallbackView, undefined, "AVKit must not reparent a Fabric child");
+  if (pip.length) {
+    assert.equal(pip[0].props.trackRef, undefined, "audio PiP has no camera track");
+    assert.ok(pip[0].props.iosPIP.audioFallback.name);
+    assert.equal(pip[0].props.iosPIP.stopAutomatically, false);
+    assert.equal(pip[0].props.iosPIP.fallbackView, undefined, "AVKit must not reparent a Fabric child");
+  }
   h.unmount();
 });
 
@@ -600,6 +642,9 @@ test("iOS keeps the same PiP source position through camera mute, unsubscribe an
   const h = harness(1, "ios");
   h.mini(true);
   const source = () => h.nodes().find(n => n.type === "VideoTrack" && n.props.iosPIP);
+  assert.equal(source().props.iosPIP.stopAutomatically, false,
+    "returning to chat must retain the system window for the next trip home");
+  assert.equal(source().props.iosPIP.fallbackView, undefined, "AVKit must not reparent a Fabric child");
   function sourcePath(node: any, path = "root"): string | undefined {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -626,12 +671,13 @@ test("iOS keeps the same PiP source position through camera mute, unsubscribe an
     assert.equal(!!source().props.trackRef, mode === "restored");
     assert.equal(source().props.iosPIP.audioFallback.name, "p0");
     assert.equal(source().props.iosPIP.startAutomatically, true);
+    assert.ok(source().props.iosPIP.meetingScope);
   }
   h.unmount();
 });
 
-test("Android keeps only the system PiP's primary video visible and releases it on exit, hiding or track changes", () => {
-  const h = harness(3);
+for (const os of ["android", "ios"]) test(os + " keeps only the system PiP's primary video visible and releases it on exit, hiding or track changes", () => {
+  const h = harness(3, os);
   const active = () => h.pipObservations.filter((observation) => !observation.stopped);
   h.mini(true);
   assert.equal(active().length, 0, "inline PiP follows normal viewport visibility");
@@ -657,20 +703,34 @@ test("Android keeps only the system PiP's primary video visible and releases it 
   assert.ok(h.pipObservations.every((observation) => observation.stopped));
 });
 
-test("iOS keeps its existing AVKit visibility handling without Android's observer", () => {
-  const h = harness(3, "ios");
+test("iOS video PiP without cameras distinguishes an open silent mic from a muted participant", () => {
+  const h = harness(2, "ios");
+  const local = { source: "microphone", isMuted: false, audioTrack: {} };
+  Object.assign(h.peers[0], { isLocal: true, isMicrophoneEnabled: true });
+  h.peers[0].audioTrackPublications.set("mic", local);
+  h.peers[1].audioTrackPublications.set("mic", { source: "microphone", isMuted: true });
+  for (const peer of h.peers) peer.videoTrackPublications.clear();
   h.mini(true);
-  h.systemPiP(true);
-  assert.equal(h.pipObservations.length, 0);
-  assert.ok(h.nodes().some((n) => n.type === "VideoTrack" && n.props.iosPIP?.enabled));
+  const card = () => h.nodes().find(n => n.type === "VideoTrack" && n.props.iosPIP).props.iosPIP.audioFallback;
+  assert.equal(card().name, "p0（我）");
+  assert.equal(card().level, 0);
+  assert.equal(card().muted, false);
+  Object.assign(h.peers[0], { isSpeaking: true, audioLevel: 0.35 });
+  h.render();
+  assert.equal(card().level, 0.35);
+  local.isMuted = true;
+  h.render();
+  assert.equal(card().name, "p1");
+  assert.equal(card().muted, true);
+  assert.equal(card().level, 0);
   h.unmount();
 });
 
-test("iOS PiP clears retained audio samples when muted, unavailable or hidden", () => {
+test("iOS video PiP without cameras clears retained audio samples when muted, unavailable or hidden", () => {
   const h = harness(1, "ios");
   const mic = { source: "microphone", isMuted: false, audioTrack: {} };
   h.peers[0].audioTrackPublications.set("mic", mic);
-  h.audio();
+  h.peers[0].videoTrackPublications.clear();
   h.mini(true);
   const level = () => h.nodes().find((n) => n.type === "VideoTrack" && n.props.iosPIP).props.iosPIP.audioFallback.level;
   h.volume(0.64);

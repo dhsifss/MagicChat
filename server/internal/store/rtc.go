@@ -10,6 +10,7 @@ type RTCNotification struct {
 	InvitationID string `gorm:"type:uuid;index"`
 	UserID       string `gorm:"type:uuid;index"`
 	Event        string
+	IsCall       bool
 	CreatedAt    time.Time
 	ExpiresAt    time.Time
 }

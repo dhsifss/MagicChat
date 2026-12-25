@@ -41,6 +41,17 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
   const screenPlans: (() => Promise<void>)[] = []
   const audioPlans: (() => Promise<void>)[] = []
   const audioElements: any[] = []
+  const audioConfigurations: any[] = []
+  const appleConfigurations: any[] = []
+  const automaticPolicies: any[] = []
+  const configurationPlans: (() => Promise<void>)[] = []
+  let automaticPolicy: any
+  let currentAudioConfiguration: any
+  let outputOverride = "default"
+  let headset = false
+  let recording = false
+  let voiceProcessing = true
+  const copy = (value: any) => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
   const cameraCalls: { room: Room; enabled: boolean }[] = []
   class Room {
     options: any
@@ -116,15 +127,42 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
       if (name === "expo-crypto") return {}
       if (name === "@livekit/react-native-webrtc")
         return {
-          mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+          permissions: { request: async ({ name }: { name: string }) => { events.push(name); return true } },
+          mediaDevices: {
+            enumerateDevices: async () => ["front", "environment"].map(facing => ({ kind: "videoinput", deviceId: facing, facing })),
+            getUserMedia: async () => { events.push("capture"); return { getTracks: () => [] } },
+          },
         }
       if (name === "@livekit/react-native")
         return {
           registerGlobals() {},
+          AudioEngineMuteMode: { VoiceProcessing: 0, RestartEngine: 1 },
+          AudioDeviceModule: {
+            getMuteMode: () => 0,
+            setMuteMode: async (mode: number) => { events.push("mute:" + mode) },
+            isRecording: () => recording,
+            isVoiceProcessingEnabled: () => voiceProcessing,
+            setAutomaticAudioSessionConfiguration(policy: any) {
+              automaticPolicy = copy(policy)
+              automaticPolicies.push(automaticPolicy)
+            },
+          },
+          setupIOSAudioManagement(_speaker: boolean, policy: any) {
+            automaticPolicy = policy ? copy({ ...policy, deactivateOnStop: policy.deactivateOnStop ?? true }) : undefined
+            automaticPolicies.push(automaticPolicy)
+            events.push(policy ? "playout:" + policy.playout.audioCategory : "default-policy")
+          },
           AndroidAudioTypePresets: { communication: {} },
           AudioSession: {
-            configureAudio: async () => {
+            configureAudio: async (config: any) => {
+              audioConfigurations.push(copy(config))
               events.push("configure")
+            },
+            setAppleAudioConfiguration: async (config: any) => {
+              appleConfigurations.push(copy(config))
+              events.push(config.audioCategory + ":" + config.audioMode)
+              await configurationPlans.shift()?.()
+              currentAudioConfiguration = copy(config)
             },
             startAudioSession: async () => {
               events.push("start")
@@ -132,10 +170,10 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
             stopAudioSession: async () => {
               events.push("stop")
             },
-            selectAudioOutput: async (id: string) => { events.push("route:" + id) },
+            selectAudioOutput: async (id: string) => { events.push("route:" + id); outputOverride = id },
           },
         }
-      if (name === "livekit-client") return { Room, RoomEvent: eventNames, Track: { Source: { ScreenShareAudio: "screen_share_audio" } } }
+      if (name === "livekit-client") return { Room, RoomEvent: eventNames, Track: { Source: { Camera: "camera", ScreenShareAudio: "screen_share_audio" } } }
       throw new Error(name)
     },
   })
@@ -157,6 +195,26 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
     cameraCalls,
     audioPlans,
     audioElements,
+    audioConfigurations,
+    appleConfigurations,
+    automaticPolicies,
+    configurationPlans,
+    headset(connected: boolean) { headset = connected },
+    // Model the SDK's native default/force_speaker semantics. A default route
+    // goes to the receiver/headset only when the session permits that route.
+    audioRoute() {
+      if (outputOverride === "force_speaker") return "speaker"
+      if (headset) return "headset"
+      return currentAudioConfiguration?.audioCategoryOptions?.includes("defaultToSpeaker") ||
+        currentAudioConfiguration?.audioMode === "videoChat" ? "speaker" : "earpiece"
+    },
+    engineState(input: boolean, processing = true) {
+      recording = input
+      voiceProcessing = processing
+      if (automaticPolicy) currentAudioConfiguration = copy(input
+        ? processing ? automaticPolicy.recording : automaticPolicy.recordingWithoutVoiceProcessing
+        : automaticPolicy.playout)
+    },
     events,
     result,
   }
@@ -169,11 +227,17 @@ for (const platform of ["native"] as const) {
       const h = await harness("native", { requestDesktopAudioDockPermissionAsync: async () => { requested = true; return allowed } })
       await h.media.requestPermissions(false)
       assert.equal(requested, true)
+      assert.deepEqual(h.events, ["microphone"], "Android permission checks do not open a second capture session")
+      await h.media.requestPermissions(true)
+      assert.deepEqual(h.events, ["microphone", "microphone", "camera"])
     }
   })
   test("iOS meeting permissions never request Android's desktop overlay permission", async () => {
     const h = await harness("native", { requestDesktopAudioDockPermissionAsync: () => assert.fail("Android-only permission") }, "ios")
     await h.media.requestPermissions(false)
+    assert.deepEqual(h.events, ["microphone"])
+    await h.media.requestPermissions(true)
+    assert.deepEqual(h.events, ["microphone", "microphone", "camera"])
   })
   test(platform + ": microphone uses the speech budget", async () => {
     const h = await harness(platform)
@@ -181,6 +245,56 @@ for (const platform of ["native"] as const) {
     await h.media.microphone(true)
     assert.ok(h.events.includes(JSON.stringify({microphone: true, publish: rtcMicrophonePublishOptions()})))
     await h.media.disconnect()
+  })
+  test("iOS prepares AVKit audio before activating muted video meetings, not calls", async () => {
+    for (const kind of ["meeting", "call"]) {
+      const h = await harness(platform, null, "ios")
+      await h.media.connect({ ...h.result, snapshot: { ...h.result.snapshot, kind, media_mode: "video" } }, () => {})
+      assert.deepEqual(h.events, kind === "meeting" ? ["configure", "playout:playAndRecord", "mute:1", "playAndRecord:videoChat", "start"] : ["configure", "start"])
+      const publish = h.rooms[0].options.publishDefaults
+      assert.equal(publish.videoCodec, kind === "meeting" ? "vp8" : "h264")
+      assert.deepEqual(publish.videoEncoding, rtcCameraPublishOptions().videoEncoding)
+      await h.media.disconnect()
+      assert.equal(h.events.includes("default-policy"), kind === "meeting")
+      assert.equal(h.events.includes("mute:0"), kind === "meeting")
+    }
+  })
+  test("iOS audio meetings keep AVKit eligible while muted without changing the video mute mode", async () => {
+    const h = await harness(platform, null, "ios")
+    await h.media.connect({ ...h.result, snapshot: { ...h.result.snapshot, kind: "meeting", media_mode: "audio" } }, () => {})
+    assert.deepEqual(h.events, ["configure", "playout:playAndRecord", "playAndRecord:voiceChat", "start"])
+    await h.media.disconnect()
+    assert.ok(h.events.includes("default-policy"))
+    assert.equal(h.events.some(event => event.startsWith("mute:")), false)
+  })
+  for (const os of ["ios", "android"]) test(os + ": flip only the active camera and keep the publication", async () => {
+    const h = await harness(platform, null, os)
+    await h.media.connect(h.result, () => {})
+    const calls: string[] = []
+    const source = (facingMode: string) => ({ readyState: "live", getSettings: () => ({ facingMode }) })
+    const track = {
+      mediaStreamTrack: source("user"),
+      async restartTrack(options: any) {
+        calls.push(options.facingMode)
+        assert.equal(options.deviceId, options.facingMode === "user" ? "front" : "environment")
+        assert.equal(options.resolution.frameRate, 15)
+        this.mediaStreamTrack = source(options.facingMode)
+      },
+    }
+    const publication = { videoTrack: track, isMuted: false }
+    Object.assign(h.rooms[0].localParticipant, {
+      isCameraEnabled: true, getTrackPublication: (kind: string) => kind === "camera" ? publication : undefined,
+    })
+    await Promise.all([h.media.switchCamera(), h.media.switchCamera()])
+    await h.media.switchCamera()
+    assert.deepEqual(calls, ["environment", "user"])
+    publication.isMuted = true
+    await h.media.switchCamera()
+    publication.isMuted = false
+    await Promise.all([h.media.switchCamera(), h.media.camera(false)])
+    await Promise.all([h.media.switchCamera(), h.media.disconnect()])
+    assert.deepEqual(calls, ["environment", "user"])
+    assert.deepEqual(h.cameraCalls.map(call => call.enabled), [false])
   })
   test(`${platform}: background camera shutdown waits for a pending enable and leaves capture off`, async () => {
     const h = await harness(platform)
@@ -325,11 +439,91 @@ for (const failure of ["unavailable", "rejected"] as const) {
   })
 }
 
+for (const mode of ["audio", "video"]) test(`iOS ${mode} meeting switches speaker and receiver across audio-engine changes`, async () => {
+  const h = await harness("native", null, "ios")
+  await h.media.connect({ ...h.result, snapshot: { ...h.result.snapshot, kind: "meeting", media_mode: mode } }, () => {})
+  for (const enabled of [false, true, false]) {
+    await h.media.speaker(enabled)
+    assert.equal(h.audioRoute(), enabled ? "speaker" : "earpiece", "the output override and session category must agree")
+    assert.equal(h.audioConfigurations.at(-1).ios.defaultOutput, enabled ? "speaker" : "earpiece")
+    const policy = h.automaticPolicies.at(-1)
+    assert.equal(policy.deactivateOnStop, true)
+    for (const config of [policy.recording, policy.recordingWithoutVoiceProcessing, policy.playout]) {
+      assert.equal(config.audioCategory, "playAndRecord", "retain duplex audio required by meeting PiP")
+      assert.equal(config.audioCategoryOptions.includes("defaultToSpeaker"), enabled)
+      assert.ok(config.audioCategoryOptions.includes("allowBluetooth"))
+      assert.ok(config.audioCategoryOptions.includes("allowBluetoothA2DP"))
+    }
+    assert.equal(policy.recording.audioMode, enabled ? "videoChat" : "voiceChat")
+    for (const [recording, processing] of [[false, true], [true, true], [true, false], [false, false]]) {
+      h.engineState(recording, processing)
+      assert.equal(h.audioRoute(), enabled ? "speaker" : "earpiece", "mute/unmute and playout changes retain the speaker choice")
+    }
+  }
+  h.headset(true)
+  await h.media.speaker(false)
+  assert.equal(h.audioRoute(), "headset", "speaker off keeps an available headset as the default route")
+  h.headset(false)
+  assert.equal(h.audioRoute(), "earpiece")
+  await h.media.disconnect()
+})
+
 test("native: successful Telecom route does not also override it through SDK", async () => {
   const h = await harness("native", { setSpeakerAsync: async () => true })
   await h.media.connect(h.result, () => {})
   await h.media.speaker(true)
   assert.equal(h.events.some(e => e.startsWith("route:")), false)
+  await h.media.disconnect()
+})
+
+for (const [recording, processing] of [[false, true], [true, true], [true, false]]) {
+  test(`iOS speaker-off applies receiver mode for recording=${recording}, voiceProcessing=${processing}`, async () => {
+    const h = await harness("native", null, "ios")
+    await h.media.connect({ ...h.result, snapshot: { ...h.result.snapshot, kind: "meeting", media_mode: "video" } }, () => {})
+    h.engineState(recording, processing)
+    await h.media.speaker(false)
+    assert.equal(h.appleConfigurations.at(-1).audioMode, recording && processing ? "voiceChat" : "default")
+    assert.equal(h.appleConfigurations.at(-1).audioCategoryOptions.includes("defaultToSpeaker"), false)
+    assert.equal(h.audioRoute(), "earpiece")
+    await h.media.disconnect()
+  })
+}
+
+test("iOS a pending audio configuration cannot override a newer speaker selection", async () => {
+  const h = await harness("native", null, "ios")
+  await h.media.connect({ ...h.result, snapshot: { ...h.result.snapshot, kind: "meeting", media_mode: "video" } }, () => {})
+  const gate = deferred()
+  h.configurationPlans.push(() => gate.promise)
+  const older = h.media.speaker(false)
+  await flush()
+  const newer = h.media.speaker(true)
+  await flush()
+  assert.equal(h.events.some(event => event.startsWith("route:")), false)
+  gate.resolve()
+  await Promise.all([older, newer])
+  assert.deepEqual(h.events.filter(event => event.startsWith("route:")), ["route:force_speaker"])
+  h.engineState(true)
+  assert.equal(h.audioRoute(), "speaker")
+  assert.equal(h.audioConfigurations.at(-1).ios.defaultOutput, "speaker")
+  await h.media.disconnect()
+})
+
+test("iOS a delayed meeting route change cannot alter a replacement call", async () => {
+  const h = await harness("native", null, "ios")
+  const result = { ...h.result, snapshot: { ...h.result.snapshot, kind: "meeting", media_mode: "video" } }
+  await h.media.connect(result, () => {})
+  const gate = deferred()
+  h.configurationPlans.push(() => gate.promise)
+  const routing = h.media.speaker(false)
+  await flush()
+  await h.media.disconnect()
+  const connecting = h.media.connect(result, () => {})
+  gate.resolve()
+  await Promise.all([routing, connecting])
+  assert.equal(h.events.some(event => event.startsWith("route:")), false)
+  assert.equal(h.audioConfigurations.at(-1).ios.defaultOutput, "speaker")
+  h.engineState(true)
+  assert.equal(h.audioRoute(), "speaker", "the new video meeting keeps its own default route")
   await h.media.disconnect()
 })
 

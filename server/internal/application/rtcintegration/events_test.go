@@ -36,6 +36,27 @@ func invitationEvent(session, id, user, inviter, status, event string, version i
 	payload, _ := json.Marshal(map[string]any{"session": Session{ID: session, Status: "open", Version: version}, "invitation": Invitation{ID: id, SessionID: session, UserID: user, InviterID: inviter, Status: status, ExpiresAt: now.Add(time.Minute)}, "invitation_version": version, "call_uuid": id})
 	return contracts.Event{Contract: contracts.NotificationVersion, ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(id+":"+event)).String(), IntegrationID: "meet", SessionID: session, Event: event, Version: version, CreatedAt: now, Payload: payload}
 }
+func TestInvitationPreservesCallKindForPush(t *testing.T) {
+	db := eventDB(t)
+	receiver := EventReceiver{DB: db, IntegrationID: "meet", WriteMessage: testNotificationWriter}
+	for _, kind := range []string{"call", "meeting", ""} {
+		event := invitationEvent(uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "pending", "rtc.invitation.created", 1)
+		var payload map[string]any
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["session"].(map[string]any)["kind"] = kind
+		event.Payload, _ = json.Marshal(payload)
+		if err := receiver.Receive(t.Context(), event); err != nil {
+			t.Fatal(err)
+		}
+		var n store.RTCNotification
+		if err := db.First(&n, "id=?", event.ID).Error; err != nil || n.IsCall != (kind == "call") {
+			t.Fatalf("kind=%q isCall=%v err=%v", kind, n.IsCall, err)
+		}
+	}
+}
+
 func TestCancelBeforeCreatePersistsTerminal(t *testing.T) {
 	db := eventDB(t)
 	receiver := EventReceiver{DB: db, IntegrationID: "meet", WriteMessage: testNotificationWriter}

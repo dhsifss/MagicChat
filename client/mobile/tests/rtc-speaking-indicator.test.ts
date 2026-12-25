@@ -4,7 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
-test("native volume animation follows measured levels without requiring a speaker change", () => {
+for (const os of ["ios", "android"]) test(os + " volume animation follows measured levels without requiring a speaker change", async () => {
   const effects: (() => void | (() => void))[] = [], values: number[] = [];
   let tick = () => {}, cleared = false, nativeVolume = 0;
   const code = ts.transpileModule(readFileSync(new URL("../src/features/rtc/speaking-indicator.tsx", import.meta.url), "utf8"), {
@@ -17,7 +17,7 @@ test("native volume animation follows measured levels without requiring a speake
       if (name === "@livekit/react-native") return { useTrackVolume: () => nativeVolume };
       if (name === "react") return { useEffect: (fn: () => void) => effects.push(fn), useState: (value: () => unknown) => [value()] };
       if (name === "react/jsx-runtime") return { jsx: (type: unknown, props: unknown) => ({ type, props }), jsxs: (type: unknown, props: unknown) => ({ type, props }) };
-      if (name === "react-native") return { View: "View", Animated: {
+      if (name === "react-native") return { Platform: { OS: os }, View: "View", Animated: {
         View: "AnimatedView", Value: class { interpolate() { return 0; } setValue(v: number) { values.push(v); } stopAnimation() {} },
         timing: (_value: unknown, options: { toValue: number }) => ({ start: () => values.push(options.toValue) }),
       } };
@@ -47,4 +47,36 @@ test("native volume animation follows measured levels without requiring a speake
   mic.isMuted = true; tick();
   assert.equal(values.at(-1), 0);
   stopNative?.();
+  // The iOS renderer may be registered but not delivering PCM yet.
+  mic.isMuted = false; participant.isSpeaking = true;
+  participant.audioLevel = 0.25; nativeVolume = 0;
+  exports.SpeakingIndicator({ participant });
+  const stopFallback = effects[2]();
+  assert.equal(values.at(-1), 0.5);
+  participant.isMicrophoneEnabled = false; tick();
+  assert.equal(values.at(-1), 0);
+  stopFallback?.();
+  participant.isMicrophoneEnabled = true;
+  participant.isSpeaking = false;
+  const sample: any = { type: "media-source", kind: "audio", audioLevel: 0.25, totalAudioEnergy: 0, totalSamplesDuration: 1 };
+  const stats = new Map([["mic", sample], ["other", { ...sample, trackIdentifier: "other", audioLevel: 1 }]]);
+  const track = { isLocal: true, mediaStreamTrack: { id: "local" }, getRTCStatsReport: async () => stats };
+  Object.assign(mic, { audioTrack: track });
+  exports.SpeakingIndicator({ participant });
+  const stopStats = effects[3]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(values.at(-1), 0.5);
+  delete sample.audioLevel;
+  sample.totalAudioEnergy = 1; sample.totalSamplesDuration = 2;
+  await tick();
+  assert.equal(values.at(-1), 1);
+  const pending = tick();
+  mic.isMuted = true;
+  await pending;
+  assert.equal(values.at(-1), 0);
+  mic.isMuted = false; sample.audioLevel = 1;
+  const late = tick();
+  stopStats?.();
+  await late;
+  assert.equal(values.at(-1), 0);
 });

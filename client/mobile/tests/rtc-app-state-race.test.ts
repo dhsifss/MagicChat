@@ -21,7 +21,7 @@ const code = ts.transpileModule(`(${effect.getText(source)})()`, {
 }).outputText;
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function harness() {
+function harness(os = "android") {
   let listener!: (state: string) => void;
   const calls: unknown[][] = [];
   const queries: ReturnType<typeof Promise.withResolvers<boolean>>[] = [];
@@ -29,10 +29,14 @@ function harness() {
     listener = fn; return { remove() {} };
   } };
   const cleanup = runInNewContext(code, {
+    Platform: { OS: os },
     AppState: app,
     runtime: { controller: { start: async () => {}, stop() {},
       setForeground: (...args: unknown[]) => calls.push(args) }, transport: { dispose() {} } },
     systemPictureInPictureActive: () => {
+      const query = Promise.withResolvers<boolean>(); queries.push(query); return query.promise;
+    },
+    enterSystemPictureInPicture: () => {
       const query = Promise.withResolvers<boolean>(); queries.push(query); return query.promise;
     },
   }) as () => void;
@@ -46,6 +50,25 @@ test("a late background PiP query cannot stop the camera after foreground activa
   h.queries[0].resolve(false);
   await flush();
   assert.deepEqual(h.calls, [[true, true], [true]]);
+  h.cleanup();
+});
+
+test("iOS starts system PiP on the actual background transition and waits before deciding camera visibility", async () => {
+  const h = harness("ios");
+  h.change("inactive");
+  assert.equal(h.queries.length, 0, "permission dialogs do not start PiP");
+  h.change("background");
+  assert.equal(h.queries.length, 1);
+  assert.equal(h.calls.length, 1, "capture stays available while AVKit is starting");
+  h.queries[0].resolve(true);
+  await flush();
+  assert.deepEqual(h.calls.at(-1), [true, false]);
+  h.change("active");
+  h.change("background");
+  h.change("active");
+  h.queries[1].resolve(false);
+  await flush();
+  assert.deepEqual(h.calls.at(-1), [true]);
   h.cleanup();
 });
 

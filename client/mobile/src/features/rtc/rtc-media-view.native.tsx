@@ -19,13 +19,14 @@ import {
   type ViewStyle,
 } from "react-native";
 import { VideoTrack, useTrackVolume } from "@livekit/react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { startIOSPIP, stopIOSPIP } from "@livekit/react-native-webrtc";
 import { registerIOSPictureInPicture } from "./system-picture-in-picture";
 import type { Participant } from "livekit-client";
 import { MobileRTCMedia } from "./rtc-media";
 import { Text } from "@/components/mi-sans-text";
 import { LayoutGrid, PanelsTopLeft } from "lucide-react-native";
-import { SpeakingIndicator } from "./speaking-indicator";
+import { measuredAudioLevel, SpeakingIndicator } from "./speaking-indicator";
 
 const initialView = {
   page: 0,
@@ -35,6 +36,10 @@ const initialView = {
   selectedShare: undefined as string | undefined,
   pinnedCamera: undefined as { shareKey: string; identity: string } | undefined,
 };
+
+function microphoneFor(participant: Participant) {
+  return [...(participant.audioTrackPublications?.values() ?? [])].find((p) => p.source === "microphone");
+}
 
 function tilePublication(tile: RTCVideoTile<Participant>) {
   for (const publication of tile.participant.videoTrackPublications.values())
@@ -47,6 +52,7 @@ function tilePublication(tile: RTCVideoTile<Participant>) {
 }
 
 const gap = 8;
+const videoTileBackground = "#2b2b2b";
 
 function NativeVideoTile({
   tile,
@@ -81,21 +87,42 @@ function NativeVideoTile({
       if (videoRef.current) stopIOSPIP(videoRef);
     });
   }, [pictureInPictureScope]);
+  // AVKit floats over chat as well as other apps. Keep it alive across app
+  // returns; only its close/expand controls or ending the call should stop it.
   const iosPIP = pictureInPictureScope && Platform.OS === "ios" ? {
-    enabled: true, startAutomatically: true, stopAutomatically: true,
-    preferredSize: { width: 16, height: 9 },
+    meetingScope: pictureInPictureScope,
+    enabled: true, startAutomatically: true, stopAutomatically: false,
   } : undefined;
-  const microphone = [...(tile.participant.audioTrackPublications?.values() ?? [])].find((p) => p.source === "microphone");
+  const microphone = microphoneFor(tile.participant);
+  // A missing subscription or a silent input does not mean the user muted.
+  const muted = microphone?.isMuted ?? (tile.participant.isMicrophoneEnabled === false);
   const publication = tilePublication(tile);
-  const volumeTrack = iosPIP && (audioOnly || !publication?.track) && visible && !microphone?.isMuted && tile.participant.isMicrophoneEnabled !== false ? microphone?.audioTrack : undefined;
+  const volumeTrack = iosPIP && (audioOnly || !publication?.track) && visible && !muted ? microphone?.audioTrack : undefined;
   const volume = useTrackVolume(volumeTrack);
+  const pipLevel = volumeTrack && Number.isFinite(volume) && volume > 0 ? Math.min(1, volume)
+    : visible && !muted ? measuredAudioLevel(tile.participant) : 0;
   const label = tile.source === "screen_share" ? `${name}的屏幕` : name;
-  const audioPIP = { ...iosPIP, preferredSize: { width: 320, height: 180 }, audioFallback: { name, avatar: avatar ?? "", level: volumeTrack && Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0 } };
+  const sharing = tile.source === "screen_share";
+  const objectFit = sharing ? "contain" : "cover";
+  const mirror = !sharing && !!publication?.isLocal && publication.track?.mediaStreamTrack.getSettings().facingMode === "user";
+  const dimensions = !audioOnly && publication?.track ? publication.dimensions : undefined;
+  const pipOptions = {
+    ...iosPIP,
+    preferredSize: dimensions?.width && dimensions.height ? dimensions
+      : !audioOnly && !sharing && publication?.track ? { width: 240, height: 240 } : { width: 320, height: 180 },
+    audioFallback: {
+      name: tile.participant.isLocal && !sharing ? label + "（我）" : label,
+      avatar: avatar ?? "", sharing, muted, level: pipLevel,
+    },
+  };
+  const image = avatar && avatar !== failedAvatar ? (
+    <Image source={{ uri: avatar }} resizeMode="cover" onError={() => setFailedAvatar(avatar)} accessibilityLabel={`${name}的头像`} style={{ position: "absolute", inset: 0 }} />
+  ) : null;
   const audioCard = (
         <View style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", gap: mini ? 8 : 12, padding: 12, backgroundColor: "#ffffff" }}>
           <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: "#e3f5f2", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
             <Text style={{ color: "#148579", fontSize: 16 }}>{name.slice(0, 2)}</Text>
-            {avatar && avatar !== failedAvatar && <Image source={{ uri: avatar }} onError={() => setFailedAvatar(avatar)} accessibilityLabel={`${name}的头像`} style={{ position: "absolute", inset: 0 }} />}
+            {image}
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: "100%" }}>
             <Text numberOfLines={1} style={{ flexShrink: 1, color: "#303030", fontSize: 14 }}>{name}</Text>
@@ -104,12 +131,13 @@ function NativeVideoTile({
         </View>
   );
   const videoPlaceholder = (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: videoTileBackground }}>
       {tile.source === "screen_share" ? (
         <Text style={{ color: "#f5f5f5" }}>正在加载共享画面…</Text>
       ) : (
-        <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#3b4348", alignItems: "center", justifyContent: "center" }}>
+        <View style={{ width: 48, height: 48, borderRadius: 24, overflow: "hidden", backgroundColor: "#3b4348", alignItems: "center", justifyContent: "center" }}>
           <Text style={{ color: "#f5f5f5", fontSize: 16 }}>{name.slice(0, 2)}</Text>
+          {image}
         </View>
       )}
     </View>
@@ -122,7 +150,7 @@ function NativeVideoTile({
       onPress={onFocus ?? onToggleControls}
       style={[
         {
-          backgroundColor: audioOnly ? "#ffffff" : mini ? "#202020" : "#2b2b2b",
+          backgroundColor: audioOnly ? "#ffffff" : mini ? "#202020" : videoTileBackground,
           borderWidth: mini ? 0 : 1,
           borderColor: audioOnly ? "#e8e8e8" : "#ffffff12",
           borderRadius: mini ? 0 : 10,
@@ -136,14 +164,15 @@ function NativeVideoTile({
           {/* Keep AVKit's source mounted when the track is muted or replaced. */}
           <VideoTrack
             ref={videoRef}
-            iosPIP={audioPIP}
+            iosPIP={pipOptions}
             trackRef={!audioOnly && publication?.track ? {
               participant: tile.participant,
               publication,
               source: publication.source,
             } : undefined}
             style={{ position: "absolute", inset: 0 }}
-            objectFit="contain"
+            objectFit={objectFit}
+            mirror={mirror}
           />
           {(audioOnly || !publication?.track) && <View pointerEvents="none" style={{ flex: 1 }}>{audioOnly ? audioCard : videoPlaceholder}</View>}
         </View>
@@ -161,7 +190,8 @@ function NativeVideoTile({
             source: publication.source,
           }}
           style={{ flex: 1 }}
-          objectFit="contain"
+          objectFit={objectFit}
+          mirror={mirror}
         />
       ) : videoPlaceholder}
       {!audioOnly && (
@@ -208,6 +238,7 @@ export function RTCMediaView({
 }) {
   useSyncExternalStore(media.subscribe, media.getSnapshot);
   const audioOnly = session?.media_mode === "audio";
+  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>();
   const [measuredWidth, setMeasuredWidth] = useState<number>();
@@ -258,26 +289,30 @@ export function RTCMediaView({
     : intended;
   const sharing = !!layout.share;
   useEffect(() => { onSharingChange?.(sharing); }, [sharing, onSharingChange]);
-  const mainTarget =
-    layout.targets.find((target) => target.quality === 2) ?? layout.targets[0];
-  const mainTile =
-    layout.focus ??
-    layout.grid.find(
-      (tile) => tile.participant.identity === mainTarget?.identity,
-    ) ??
-    layout.grid[0];
+  // Only a miniature is a single surface. Keep the gallery, pin and page
+  // unchanged when expanding the entire stage to full screen.
+  const compact = mini || systemPiP;
+  const remote = layout.grid.filter((tile) => tile.participant.identity !== options.localIdentity);
+  const speaker = (tile: RTCVideoTile<Participant>) => tile.participant.identity === options.activeSpeaker;
+  const openMic = (tile: RTCVideoTile<Participant>) => microphoneFor(tile.participant)?.isMuted === false;
+  const camera = (tile: RTCVideoTile<Participant>) => !audioOnly && !!tilePublication(tile);
+  const mainTile = layout.focus ??
+    (compact ? remote.find((tile) => speaker(tile) && camera(tile)) : undefined) ??
+    remote.find(camera) ?? layout.grid.find(camera) ??
+    layout.grid.find(speaker) ?? remote.find(openMic) ?? layout.grid.find(openMic) ?? remote[0] ?? layout.grid[0];
+  const mainTarget = layout.targets.find((target) => target.identity === mainTile?.participant.identity && target.source === mainTile.source);
   const pipTrack = mainTile ? tilePublication(mainTile)?.track : undefined;
   const pipWidth = stageSize?.width ?? contentWidth;
   const pipHeight = stageSize?.height ?? (pipWidth * 9) / 16;
   useEffect(() => {
-    if (Platform.OS !== "android" || !systemPiP || !visible || audioOnly) return;
+    if (!systemPiP || !visible || audioOnly) return;
     return observePictureInPictureVideo(pipTrack, { width: pipWidth, height: pipHeight });
   }, [systemPiP, visible, audioOnly, pipTrack, pipWidth, pipHeight]);
   const targets = JSON.stringify([
     ...pendingShares,
-    ...(mini ? (mainTarget ? [mainTarget] : []) : layout.targets),
+    ...(compact ? (mainTarget ? [{ ...mainTarget, quality: 2 }] : []) : layout.targets),
   ]);
-  const tiles = mini || fullScreen ? (mainTile ? [mainTile] : [])
+  const tiles = compact ? (mainTile ? [mainTile] : [])
     : layout.focus ? [layout.focus, ...layout.thumbnails] : layout.grid;
   const frames = rtcVideoStage(stageSize?.width ?? contentWidth, stageSize?.height ?? Math.max(120, (height ?? 800) * 0.6), tiles.length, !!layout.focus);
   useEffect(() => {
@@ -311,7 +346,7 @@ export function RTCMediaView({
       avatar={avatarsByIdentity.get(tile.participant.identity)}
       audioOnly={audioOnly}
       visible={visible}
-      mini={mini || fullScreen}
+      mini={compact || (fullScreen && tiles.length === 1)}
       pictureInPictureScope={tile.key === mainTile?.key ? pictureInPictureScope : undefined}
       style={style}
       onFocus={onFocus}
@@ -326,7 +361,7 @@ export function RTCMediaView({
       }
     >
 
-      {!mini && !fullScreen && intended.shares.length > 1 && (
+      {!compact && intended.shares.length > 1 && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -351,7 +386,7 @@ export function RTCMediaView({
           ))}
         </ScrollView>
       )}
-      {!audioOnly && !mini && !fullScreen &&
+      {!audioOnly && !compact &&
         (layout.share ? (
           <View style={{ flexDirection: "row", gap: 8 }}>
             {layout.focus?.source === "camera" && (
@@ -378,7 +413,7 @@ export function RTCMediaView({
             accessibilityRole="button"
             accessibilityLabel={current.speakerView ? "宫格视图" : "发言人视图"}
             onPress={() => updateView({ speakerView: !current.speakerView, page: 0, peoplePage: 0 })}
-            style={{ position: "absolute", top: 8, left: 8, zIndex: 3, width: 40, height: 40,
+            style={{ position: "absolute", top: 8 + (fullScreen ? insets.top : 0), left: 8 + insets.left, zIndex: 3, width: 40, height: 40,
               borderRadius: 20, backgroundColor: "#16161699", alignItems: "center", justifyContent: "center" }}>
             {current.speakerView ? <LayoutGrid size={21} color="white" /> : <PanelsTopLeft size={21} color="white" />}
           </Pressable>
@@ -406,14 +441,14 @@ export function RTCMediaView({
         style={{ position: "absolute", inset: 0, zIndex: 0 }}
       />}
         {tiles.map((tile, index) => renderTile(tile,
-          mini || fullScreen ? { position: "absolute", inset: 0 }
+          compact || tiles.length === 1 ? { position: "absolute", inset: 0 }
             : { position: "absolute", ...frames[index] },
           layout.share && index > 0 ? () => updateView({ pinnedCamera: tile.source === "screen_share" ? undefined : { shareKey: layout.share!.key, identity: tile.participant.identity } }) : undefined,
         ))}
         {mediaControls}
       </View>
-      {!mini && layout.pages > 1 && !(layout.share && current.peopleHidden) && (
-        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12 }}>
+      {!compact && layout.pages > 1 && !(layout.share && current.peopleHidden) && (
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12, paddingBottom: fullScreen ? insets.bottom : 0 }}>
           <XGUIButton
             size="mini"
             variant="secondary"

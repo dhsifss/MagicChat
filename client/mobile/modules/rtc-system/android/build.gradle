@@ -16,6 +16,7 @@ dependencies {
   implementation 'com.facebook.react:react-android'
   implementation 'androidx.activity:activity:1.11.0'
   androidTestImplementation project(':react-native-webview')
+  androidTestImplementation project(':livekit_react-native-webrtc')
   androidTestImplementation 'androidx.webkit:webkit:1.14.0'
   androidTestImplementation 'com.facebook.react:react-android'
   androidTestImplementation 'androidx.test:runner:1.6.2'

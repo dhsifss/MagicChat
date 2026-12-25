@@ -50,7 +50,7 @@ func TestPostgresRTCUpgradePreservesPushMigrationHistory(t *testing.T) {
 	now := time.Now().UTC()
 	user, session, invitation := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	notification := RTCNotification{ID: uuid.NewString(), SessionID: session, InvitationID: invitation, UserID: user, Event: "rtc.invitation.created", CreatedAt: now, ExpiresAt: now.Add(time.Minute)}
-	if err := db.Create(&notification).Error; err != nil {
+	if err := db.Omit("IsCall").Create(&notification).Error; err != nil {
 		t.Fatal(err)
 	}
 	// Seed only columns that existed in migration 73 before upgrading.
@@ -65,6 +65,10 @@ func TestPostgresRTCUpgradePreservesPushMigrationHistory(t *testing.T) {
 	}
 	if !db.Migrator().HasColumn(&AppSettings{}, "MeetingPublicURL") {
 		t.Fatal("meeting module configuration was not migrated")
+	}
+	var migrated RTCNotification
+	if err := db.First(&migrated, "id = ?", notification.ID).Error; err != nil || migrated.IsCall {
+		t.Fatalf("legacy notification must not trigger VoIP: isCall=%v err=%v", migrated.IsCall, err)
 	}
 	for _, table := range []string{"rtc_sessions", "rtc_rooms", "rtc_connections", "rtc_participants", "rtc_invitations", "rtc_user_leases", "rtc_targets", "rtc_preferences", "rtc_device_preferences", "rtc_idempotencies", "rtc_request_permits", "rtc_outboxes", "rtc_webhook_inboxes"} {
 		if db.Migrator().HasTable(table) {

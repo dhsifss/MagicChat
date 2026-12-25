@@ -6,13 +6,13 @@ settings:
 
 patchedDependencies:
   '@livekit/react-native-webrtc@150.2.0':
-    hash: 41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9
+    hash: 1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1
     path: patches/@livekit__react-native-webrtc@150.2.0.patch
   expo-audio@57.0.2:
     hash: 62c63ff4d2697e518e579da511a100bd0e49ef1bb5bd2788aaa3066b8fdfba51
     path: patches/expo-audio@57.0.2.patch
   livekit-client@2.25.0:
-    hash: eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0
+    hash: a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d
     path: patches/livekit-client@2.25.0.patch
   react-native-reanimated@4.5.0:
     hash: f0a28a0a572e2de06ad091fbd3d8e4dfdccc095d1147ca22afc7feaa49629df3
@@ -30,13 +30,13 @@ importers:
         version: 4.3.2
       '@livekit/react-native':
         specifier: 3.2.0
-        version: 3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
+        version: 3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
       '@livekit/react-native-expo-plugin':
         specifier: 1.2.0
-        version: 1.2.0(f553928f56a56023576f4ab5903d24f4)
+        version: 1.2.0(fd63cfe1c4335a35abd7bc37ca926ad6)
       '@livekit/react-native-webrtc':
         specifier: 150.2.0
-        version: 150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
+        version: 150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
       '@react-native-async-storage/async-storage':
         specifier: 2.2.0
         version: 2.2.0(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
@@ -138,7 +138,7 @@ importers:
         version: 57.0.3(expo@57.0.7)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)
       livekit-client:
         specifier: 2.25.0
-        version: 2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22)
+        version: 2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22)
       lucide-react-native:
         specifier: ^1.24.0
         version: 1.24.0(react-native-svg@15.15.4(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)
@@ -5441,21 +5441,21 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@livekit/components-core@0.12.17(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(tslib@2.8.1)':
+  '@livekit/components-core@0.12.17(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(tslib@2.8.1)':
     dependencies:
       '@floating-ui/dom': 1.8.0
-      livekit-client: 2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22)
+      livekit-client: 2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22)
       loglevel: 1.9.2
       rxjs: 7.8.2
       tslib: 2.8.1
 
-  '@livekit/components-react@2.9.26(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(tslib@2.8.1)':
+  '@livekit/components-react@2.9.26(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(tslib@2.8.1)':
     dependencies:
-      '@livekit/components-core': 0.12.17(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(tslib@2.8.1)
+      '@livekit/components-core': 0.12.17(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(tslib@2.8.1)
       clsx: 2.1.1
       events: 3.3.0
       jose: 6.2.18
-      livekit-client: 2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22)
+      livekit-client: 2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22)
       react: 19.2.3
       react-dom: 19.2.3(react@19.2.3)
       tslib: 2.8.1
@@ -5467,15 +5467,15 @@ snapshots:
     dependencies:
       '@bufbuild/protobuf': 1.10.1
 
-  '@livekit/react-native-expo-plugin@1.2.0(f553928f56a56023576f4ab5903d24f4)':
+  '@livekit/react-native-expo-plugin@1.2.0(fd63cfe1c4335a35abd7bc37ca926ad6)':
     dependencies:
-      '@livekit/react-native': 3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
-      '@livekit/react-native-webrtc': 150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
+      '@livekit/react-native': 3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
+      '@livekit/react-native-webrtc': 150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
       expo: 57.0.7(@babel/core@7.29.7)(@expo/dom-webview@57.0.1)(@expo/metro-runtime@57.0.19)(expo-router@57.0.7)(react-dom@19.2.3(react@19.2.3))(react-native-web@0.21.4(react-dom@19.2.3(react@19.2.3))(react@19.2.3))(react-native-webview@13.16.1(patch_hash=e8b1b7a85c57800bee045a620b49c4559c54f9dcdcbdbc767cfb7e74a7dd3f6f)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3))(react-native-worklets@0.10.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(typescript@6.0.3)
       react: 19.2.3
       react-native: 0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)
 
-  '@livekit/react-native-webrtc@150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))':
+  '@livekit/react-native-webrtc@150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))':
     dependencies:
       base64-js: 1.5.1
       debug: 4.3.4
@@ -5483,15 +5483,15 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@livekit/react-native@3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)':
+  '@livekit/react-native@3.2.0(@livekit/react-native-webrtc@150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3)))(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))(react@19.2.3)(tslib@2.8.1)':
     dependencies:
-      '@livekit/components-react': 2.9.26(livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
+      '@livekit/components-react': 2.9.26(livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22))(react-dom@19.2.3(react@19.2.3))(react@19.2.3)(tslib@2.8.1)
       '@livekit/mutex': 1.1.1
-      '@livekit/react-native-webrtc': 150.2.0(patch_hash=41604dd575f7737a9723eb3183abd49fb60700a0b4db3183f654567718e468c9)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
+      '@livekit/react-native-webrtc': 150.2.0(patch_hash=1254d3fbcde8e44cd7044aad61ba3181f29a9ce282b12162102f1e4b404e8fc1)(react-native@0.86.0(@babel/core@7.29.7)(@react-native/metro-config@0.86.0(@babel/core@7.29.7))(@types/react@19.2.17)(react@19.2.3))
       array.prototype.at: 1.2.0
       base64-js: 1.5.1
       events: 3.3.0
-      livekit-client: 2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22)
+      livekit-client: 2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22)
       loglevel: 1.9.2
       promise.allsettled: 1.0.7
       react: 19.2.3
@@ -8022,7 +8022,7 @@ snapshots:
     dependencies:
       uc.micro: 2.1.0
 
-  livekit-client@2.25.0(patch_hash=eed9b1180adbf8a6dcd305a893bd3d2cd6e719c7ae91a3334bc0f462f89291b0)(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.25.0(patch_hash=a18dfbebc8cd80640d449d6bfc313721d38b516567cee40712970ca207e6fd3d)(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
       '@livekit/protocol': 1.53.0

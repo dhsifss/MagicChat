@@ -333,7 +333,9 @@ class RTCSystemModule : Module() {
         AsyncFunction("configurePictureInPictureAsync") { scope: String, enabled: Boolean, audio: Boolean ->
             pictureInPicture.configure(appContext.currentActivity, scope, enabled, audio)
         }.runOnQueue(Queues.MAIN)
-        AsyncFunction("enterPictureInPictureAsync") { scope: String -> pictureInPicture.enter(scope) }.runOnQueue(Queues.MAIN)
+        AsyncFunction("enterPictureInPictureAsync") { scope: String, promise: Promise ->
+            pictureInPicture.enter(scope) { promise.resolve(it) }
+        }.runOnQueue(Queues.MAIN)
         AsyncFunction("isPictureInPictureAsync") { pictureInPicture.active() }.runOnQueue(Queues.MAIN)
         AsyncFunction("requestDesktopAudioDockPermissionAsync") { promise: Promise ->
             pictureInPicture.requestCompactPermission(appContext.currentActivity) { promise.resolve(it) }

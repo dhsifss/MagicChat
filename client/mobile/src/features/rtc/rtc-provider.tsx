@@ -20,11 +20,12 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Alert, AppState, Keyboard, Pressable, StatusBar, View } from "react-native";
+import { Alert, AppState, Keyboard, Platform, Pressable, StatusBar, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text } from "@/components/mi-sans-text";
 import { activeAccountMeeting, meetingTakenOver } from "../../../../shared/meeting-presence";
-import { Phone, Video, ChevronRight, PictureInPicture2, Maximize2, Minimize2 } from "lucide-react-native";
-import { configureSystemPictureInPicture, subscribeSystemPictureInPicture, systemPictureInPictureActive } from "./system-picture-in-picture";
+import { Phone, Video, ChevronRight, PictureInPicture2, Maximize2, Minimize2, SwitchCamera } from "lucide-react-native";
+import { configureSystemPictureInPicture, enterSystemPictureInPicture, subscribeSystemPictureInPicture, systemPictureInPictureActive } from "./system-picture-in-picture";
 import { useAuth, useAuthenticatedSession } from "@/providers/auth-provider";
 import { CompactIconButton } from "@/components/buttons/compact-icon-button";
 import { AppHeader } from "@/components/navigation/app-header";
@@ -224,7 +225,9 @@ function ReadyMobileRTCProvider({
     const subscription = AppState.addEventListener("change", (state) => {
       const revision = ++transition;
       if (state === "active") runtime.controller.setForeground(true);
-      else if (state === "background") void systemPictureInPictureActive().then((pip) => {
+      else if (state === "background") void (Platform.OS === "ios"
+        ? enterSystemPictureInPicture(runtime.scope)
+        : systemPictureInPictureActive(runtime.scope)).catch(() => false).then((pip) => {
         if (revision === transition && AppState.currentState === "background")
           runtime.controller.setForeground(pip, !pip);
       });
@@ -326,6 +329,7 @@ function CallHost({
 }: { onVisibilityChange?: (visible: boolean) => void } = {}) {
   const runtime = useContext(Context)!;
   const { controller, media } = runtime;
+  const insets = useSafeAreaInsets();
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
@@ -365,6 +369,11 @@ function CallHost({
   const [audioMini, setAudioMini] = useState(false);
   const [fullScreen, setFullScreen] = useState(false);
   const [fullScreenControls, setFullScreenControls] = useState(false);
+  const [switchingCamera, setSwitchingCamera] = useState(false);
+  const presentationState = useRef({ fullScreen, fullScreenControls, audioMini });
+  useLayoutEffect(() => {
+    presentationState.current = { fullScreen, fullScreenControls, audioMini };
+  }, [fullScreen, fullScreenControls, audioMini]);
   const ownedConnection = useRef<string | null>(null);
   useEffect(() => {
     const ownedSession = state.selected;
@@ -409,6 +418,10 @@ function CallHost({
   }, [runtime.scope, pictureInPictureCall, session?.media_mode]);
   useEffect(() => {
     let restoreRequested = false;
+    let startingPresentation: (typeof presentationState.current & {
+      sessionId: string;
+      minimized: boolean;
+    }) | undefined;
     const restoreFullScreen = () => {
       restoreRequested = true;
       setFullScreen(true);
@@ -416,24 +429,54 @@ function CallHost({
       controller.restore();
       controller.setForeground(true);
     };
-    const stop = subscribeSystemPictureInPicture(runtime.scope, (active, restore, presentation) => {
-      setSystemPiP(active);
-      if (active) {
+    const stop = subscribeSystemPictureInPicture(runtime.scope, (active, restore, presentation, starting) => {
+      const presenting = active || !!starting;
+      if (Platform.OS === "ios" && starting && !active && !startingPresentation) {
+        const current = controller.getSnapshot();
+        if (current.selected && current.selected.status !== "ended") {
+          startingPresentation = {
+            ...presentationState.current,
+            sessionId: current.selected.id,
+            minimized: current.minimized,
+          };
+        }
+      }
+      setSystemPiP(presenting);
+      if (presenting) {
+        if (active) startingPresentation = undefined;
         restoreRequested = false;
-        // Prepare the full-screen surface while the system still owns its
-        // PiP window. Expansion must not reveal the application's inline UI.
-        setFullScreen(true);
+        // Android puts the Activity itself in PiP. AVKit owns a separate
+        // window, so leave the underlying conversation interactive on iOS.
+        setFullScreen(Platform.OS !== "ios");
+        controller.minimize();
         setFullScreenControls(false);
         controller.setForeground(true);
       } else if (presentation === "compact") {
+        startingPresentation = undefined;
         restoreRequested = true;
         setFullScreen(false);
         setFullScreenControls(false);
         setAudioMini(false);
         controller.minimize();
         controller.setForeground(AppState.currentState === "active", AppState.currentState !== "active");
-      } else if (restore === true || (restore === undefined && AppState.currentState === "active")) {
+      } else if (restore === true) {
+        startingPresentation = undefined;
         restoreFullScreen();
+      } else if (startingPresentation) {
+        // A failed automatic start has no manual promise to restore its UI.
+        // Only roll back while the same live meeting still owns the source.
+        const previous = startingPresentation;
+        startingPresentation = undefined;
+        restoreRequested = true;
+        const current = controller.getSnapshot().selected;
+        if (current?.id === previous.sessionId && current.status !== "ended") {
+          setFullScreen(previous.fullScreen);
+          setFullScreenControls(previous.fullScreenControls);
+          setAudioMini(previous.audioMini);
+          if (previous.minimized) controller.minimize();
+          else controller.restore();
+          if (AppState.currentState !== "active") controller.setForeground(false, true);
+        }
       } else if (!restoreRequested) {
         // Android also omits restore when PiP is closed in the background.
         // No further AppState event is guaranteed to stop the hidden camera.
@@ -457,6 +500,7 @@ function CallHost({
     (owns || !invitation || dismissedInvitation === invitationKey)
   );
   const floating =
+    Platform.OS !== "ios" &&
     hidden &&
     owns &&
     !!session &&
@@ -468,7 +512,8 @@ function CallHost({
     (runtime.moduleEnabled || owns)
   );
   const presented = !!(session || runtime.moduleOpen);
-  const visible = available && presented && (!hidden || systemPiP);
+  const detachedPiP = systemPiP && Platform.OS === "ios";
+  const visible = available && presented && !detachedPiP && (!hidden || systemPiP);
   useLayoutEffect(() => {
     if (visible) Keyboard.dismiss();
   }, [visible]);
@@ -477,11 +522,42 @@ function CallHost({
     return () => onVisibilityChange?.(false);
   }, [visible, onVisibilityChange]);
   if (!available) return null;
+  const minimizeMeeting = () => {
+    if (!session) return;
+    setFullScreenControls(false);
+    const currentSession = () => {
+      const current = controller.getSnapshot().selected;
+      return current?.id === session.id && current.status !== "ended";
+    };
+    const minimize = () => {
+      if (!currentSession()) return;
+      setAudioMini(session.media_mode === "audio");
+      setFullScreen(false);
+      controller.minimize();
+    };
+    if (Platform.OS === "ios") {
+      // Start while the scene and source are visible, then reveal chat in the
+      // same update that hides the source. AVKit owns the only iOS window.
+      void enterSystemPictureInPicture(runtime.scope).catch(() => false).then((started) => {
+        if (!currentSession()) return;
+        if (!started) {
+          setSystemPiP(false);
+          setFullScreen(false);
+          controller.restore();
+          Alert.alert("无法开启画中画", "系统暂时无法开启画中画，请稍后重试。");
+          return;
+        }
+        setSystemPiP(true);
+        minimize();
+      });
+    } else minimize();
+  };
   const dismiss = () => {
     if (fullScreen) { setFullScreen(false); return; }
     setFullScreen(false);
     setAudioMini(false);
     if (runtime.settings) runtime.setSettings(false);
+    else if (Platform.OS === "ios" && owns && session?.status !== "ended") minimizeMeeting();
     else if (owns || invitation) {
       if (!owns && invitation) setDismissedInvitation(invitationKey);
       controller.minimize();
@@ -501,17 +577,17 @@ function CallHost({
         pointerEvents="box-none"
         style={{ position: "absolute", inset: 0, zIndex: 1000 }}
       >
-        {(fullScreen || systemPiP) && <StatusBar hidden />}
+        {!detachedPiP && (fullScreen || systemPiP) && <StatusBar hidden />}
         <FloatingMeetingSurface
           mini={!!floating && !systemPiP}
-          dock={presented && hidden && !floating && !systemPiP}
+          dock={Platform.OS !== "ios" && presented && hidden && !floating && !systemPiP}
           textColor={colors.textPrimary}
-          hidden={!presented || (hidden && !floating && !systemPiP)}
+          hidden={detachedPiP || !presented || (hidden && !floating && !systemPiP)}
           systemPiP={systemPiP}
           fullScreen={fullScreen}
           backgroundColor={colors.background0}
           onRestore={controller.restore}
-          onCompact={session?.media_mode === "audio" ? () => { setFullScreen(false); setAudioMini(false); controller.minimize(); } : undefined}
+          onCompact={Platform.OS !== "ios" && session?.media_mode === "audio" ? () => { setFullScreen(false); setAudioMini(false); controller.minimize(); } : undefined}
           onAccessibilityEscape={dismiss}
         >
           {!hidden && !fullScreen && !floating && !systemPiP && (runtime.settings || !owns || session?.media_mode !== "video") && (
@@ -543,8 +619,8 @@ function CallHost({
               <View
                 style={{
                   position: "absolute",
-                  top: 8,
-                  right: 8,
+                  top: 8 + (fullScreen ? insets.top : 0),
+                  right: 8 + insets.right,
                   zIndex: 2,
                   flexDirection: "row",
                   padding: 2,
@@ -552,6 +628,24 @@ function CallHost({
                   backgroundColor: "#16161699",
                 }}
               >
+                {session.media_mode === "video" && state.mediaActive && state.camera && (
+                  <CompactIconButton
+                    icon={SwitchCamera}
+                    accessibilityLabel="翻转摄像头"
+                    buttonSize={36}
+                    iconColor="white"
+                    disabled={state.busy || state.recovering}
+                    loading={switchingCamera}
+                    onPress={() => {
+                      setSwitchingCamera(true);
+                      void media.switchCamera().catch(() => {
+                        const now = controller.getSnapshot();
+                        if (now.selected?.id === session.id && now.camera && now.mediaActive)
+                          Alert.alert("无法翻转摄像头", "请检查另一侧镜头是否可用，或关闭摄像头后重新打开。");
+                      }).finally(() => setSwitchingCamera(false));
+                    }}
+                  />
+                )}
                 <CompactIconButton
                   icon={fullScreen ? Minimize2 : Maximize2}
                   accessibilityLabel={fullScreen ? "退出全屏" : session?.media_mode === "audio" ? "全屏会议" : "全屏视频"}
@@ -564,7 +658,7 @@ function CallHost({
                   accessibilityLabel="画中画"
                   buttonSize={36}
                   iconColor="white"
-                  onPress={() => { setFullScreenControls(false); setAudioMini(session?.media_mode === "audio"); setFullScreen(false); controller.minimize(); }}
+                  onPress={minimizeMeeting}
                 />
               </View>
             )}

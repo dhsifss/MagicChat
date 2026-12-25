@@ -63,7 +63,7 @@ for (const scenario of [
   "disabled-incoming",
   "disabled-active",
 ])
-  test(`mobile incoming controls with ${scenario} selection`, async () => {
+  test(`mobile incoming controls with ${scenario} selection`, async (t) => {
     const skew =
       scenario === "clock-ahead"
         ? 60000
@@ -145,6 +145,7 @@ for (const scenario of [
       error: "",
       syncError: "",
       busy: false,
+      camera: false,
       recovering: scenario.includes("recovering"),
       mediaActive: scenario.endsWith("active"),
     };
@@ -191,7 +192,9 @@ for (const scenario of [
       cleanup?: (() => void) | void;
     }[] = [];
     const visibility: boolean[] = [];
+    let flips = 0;
     const media = {
+      switchCamera: async () => { flips++; },
       subscribe: () => () => {},
       getSnapshot: () => ({}),
       needsAudioGesture: () => audioBlocked,
@@ -203,11 +206,16 @@ for (const scenario of [
       },
     };
     const exports: any = {};
-    const owned = { current: null };
+    const refs: { current: unknown }[] = [];
+    let refIndex = 0;
     let dismissedInvitation: unknown = null;
     const presentationStates: unknown[] = [];
-    let pipListener = (_active: boolean, _restore?: boolean, _presentation?: "compact" | "fullScreen") => {};
+    let pipListener = (_active: boolean, _restore?: boolean, _presentation?: "compact" | "fullScreen", _starting?: boolean) => {};
     let appState = "active";
+    let systemStarts = 0;
+    let systemStartResult = false;
+    let systemStartGate: Promise<boolean> | undefined;
+    let platform = "ios";
     let effectIndex = 0;
     const effects: { deps: unknown[]; cleanup?: () => void }[] = [];
     runInNewContext(source, {
@@ -238,13 +246,14 @@ for (const scenario of [
           };
         if (name === "./system-picture-in-picture") return {
           configureSystemPictureInPicture: async () => false,
-          enterSystemPictureInPicture: async () => true,
+          enterSystemPictureInPicture: async () => { systemStarts++; return systemStartGate ?? systemStartResult; },
           subscribeSystemPictureInPicture: (_scope: string, listener: typeof pipListener) => { pipListener = listener; return () => {}; },
         };
         if (name.endsWith("/meeting-presence")) return { meetingTakenOver };
+        if (name === "react-native-safe-area-context") return { useSafeAreaInsets: () => ({ top: 50, right: 12 }) };
         if (name === "react")
           return {
-            useRef: () => owned,
+            useRef: (initial: unknown) => refs[refIndex++] ??= { current: initial },
             createContext: () => ({}),
             useContext: () => ({
               origin: "https://meet.test",
@@ -293,6 +302,7 @@ for (const scenario of [
         if (name === "react-native")
           return {
             Modal: "Modal",
+            Platform: { get OS() { return platform; } },
             AppState: { get currentState() { return appState; } },
             Keyboard: {
               dismiss() {
@@ -331,6 +341,7 @@ for (const scenario of [
       layoutEffectIndex = 0;
       effectIndex = 0;
       stateIndex = 0;
+      refIndex = 0;
       return exports.CallHost({ onVisibilityChange });
     };
     const tree = render();
@@ -378,7 +389,7 @@ for (const scenario of [
     const page = nodes.find((node) => node.type === "MeetingPage");
     if (scenario === "minimized-blocked") {
       assert.equal(page.props.visible, true, "ongoing audio stays measured for system PiP while its dock allows navigation");
-      assert.equal(nodes.find((node) => node.type === "FloatingMeetingSurface").props.dock, true);
+      assert.equal(nodes.find((node) => node.type === "FloatingMeetingSurface").props.dock, false, "iOS has no application call bar");
       state.minimized = false;
       render();
       assert.equal(keyboardDismissals, 1);
@@ -429,11 +440,16 @@ for (const scenario of [
     assert.equal(accepted.length, 0);
     assert.equal(rejected.length, 0);
     tree.props.onRequestClose();
-    if (owns || !passive) assert.equal(state.minimized, true);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (owns) {
+      assert.equal(render().props.modal, true, "failed system PiP keeps the meeting accessible");
+      assert.equal(alerts.at(-1)?.[0], "无法开启画中画");
+    } else if (!passive) assert.equal(state.minimized, true);
     else assert.equal(closes, 1);
     assert.equal(leaves, 0, "hiding a page never disconnects native media");
     if (scenario === "active") {
       selected.media_mode = "video";
+      controller.minimize();
       const small = render();
       const nodes: any[] = [];
       const visit = (node: any) => {
@@ -453,10 +469,12 @@ for (const scenario of [
         "chat remains interactive during small video playback",
       );
       const surface = nodes.find((n) => n.type === "FloatingMeetingSurface");
+      assert.equal(surface.props.onSystemPiP, undefined, "inline controls never background the conversation");
       const smallPage = nodes.find((n) => n.type === "MeetingPage");
-      assert.equal(surface.props.mini, true);
-      assert.equal(surface.props.hidden, false);
-      assert.equal(smallPage.props.visible, true);
+      assert.equal(surface.props.mini, false);
+      assert.equal(surface.props.dock, false, "iOS reserves miniature video for AVKit without an application call bar");
+      assert.equal(surface.props.hidden, true);
+      assert.equal(smallPage.props.visible, false);
       assert.equal(smallPage.props.mini, true);
       assert.equal(smallPage.props.media, media);
       surface.props.onRestore();
@@ -476,6 +494,14 @@ for (const scenario of [
       nodes.length = 0;
       visit(render());
       assert.equal(nodes.find((n) => n.type === "MeetingPage").props.controlsVisible, true);
+      assert.equal(nodes.some(n => n.props?.accessibilityLabel === "翻转摄像头"), false);
+      state.camera = true;
+      nodes.length = 0;
+      visit(render());
+      nodes.find(n => n.props?.accessibilityLabel === "翻转摄像头").props.onPress();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(flips, 1);
+      state.camera = false;
       const page = nodes.find((n) => n.type === "MeetingPage");
       const pictureInPicture = nodes.find(
         (n) =>
@@ -486,26 +512,57 @@ for (const scenario of [
         pictureInPicture,
         "native video calls retain an on-screen minimization control",
       );
+      systemStartResult = true;
+      const nativeStart = Promise.withResolvers<boolean>();
+      systemStartGate = nativeStart.promise;
       pictureInPicture.props.onPress();
+      pipListener(false, false, undefined, true);
+      nodes.length = 0;
+      const starting = render();
+      visit(starting);
+      assert.equal(starting.props.modal, false, "chat appears as soon as AVKit accepts the animation, before didStart");
+      assert.equal(state.minimized, true);
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.mini, false);
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.dock, false);
+      nativeStart.resolve(true);
       await new Promise<void>((resolve) => setImmediate(resolve));
+      systemStartGate = undefined;
       nodes.length = 0;
       visit(render());
       assert.equal(state.minimized, true);
       assert.equal(
-        nodes.find((n) => n.type === "FloatingMeetingSurface").props.mini,
+        nodes.find((n) => n.type === "FloatingMeetingSurface").props.systemPiP,
         true,
+        "iOS reveals only the system PiP window",
       );
       const floatingPage = nodes.find((n) => n.type === "MeetingPage");
       assert.equal(floatingPage.props.mini, true);
       assert.equal(floatingPage.props.media, page.props.media);
       assert.equal(floatingPage.props.controller, page.props.controller);
       assert.equal(nodes.some((n) => n.type === "CompactIconButton"), false);
-      nodes.find((n) => n.type === "FloatingMeetingSurface").props.onRestore();
+      pipListener(false, true);
       nodes.length = 0;
       visit(render());
       assert.equal(state.minimized, false);
       assert.equal(nodes.find((n) => n.type === "MeetingPage").props.mini, false);
       assert.equal(nodes.some((n) => n.props?.accessibilityLabel === "画中画"), false);
+      const failedStart = Promise.withResolvers<boolean>();
+      systemStartGate = failedStart.promise;
+      nodes.find(n => n.type === "MeetingPage").props.onToggleControls();
+      nodes.length = 0;
+      visit(render());
+      nodes.find(n => n.props?.accessibilityLabel === "画中画").props.onPress();
+      pipListener(false, false, undefined, true);
+      assert.equal(render().props.modal, false);
+      failedStart.resolve(false);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      systemStartGate = undefined;
+      nodes.length = 0;
+      const failed = render();
+      visit(failed);
+      assert.equal(failed.props.modal, true, "a failed animation restores the meeting instead of leaving an invisible call");
+      assert.equal(state.minimized, false);
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.systemPiP, false);
       controller.minimize();
       appState = "background";
       pipListener(true);
@@ -514,8 +571,24 @@ for (const scenario of [
       assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.systemPiP, true);
       assert.equal(nodes.find((n) => n.type === "MeetingPage").props.systemPiP, true);
       assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.mini, false);
-      assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.fullScreen, true, "prepare full-screen before the system starts expanding");
+      assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.hidden, true, "AVKit must not obscure chat");
+      assert.equal(render().props.modal, false);
       assert.equal(nodes.some((n) => n.type === "CompactIconButton"), false);
+      appState = "active";
+      nodes.length = 0;
+      visit(render());
+      assert.equal(state.minimized, true, "opening the app preserves the minimized conversation");
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, true, "system media stays compact until AVKit stops");
+      pipListener(false, false, "compact");
+      nodes.length = 0;
+      visit(render());
+      assert.equal(render().props.modal, false);
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, false);
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.dock, false, "iOS never recreates an application call bar");
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.media, page.props.media);
+      appState = "background";
+      pipListener(true);
+      render();
       pipListener(false, true);
       nodes.length = 0;
       const expanding = render();
@@ -532,6 +605,9 @@ for (const scenario of [
       nodes.length = 0;
       visit(render());
       assert.ok(nodes.find((n) => n.props?.accessibilityLabel === "退出全屏"));
+      const controls = nodes.find(n => n.type === "MeetingPage").props.mediaControls;
+      assert.equal(controls.props.style.top, 58);
+      assert.equal(controls.props.style.right, 20);
       assert.ok(nodes.find((n) => n.props?.accessibilityLabel === "画中画"));
       nodes.find((n) => n.type === "MeetingPage").props.onToggleControls();
       nodes.length = 0;
@@ -546,6 +622,125 @@ for (const scenario of [
       visit(restored);
       assert.equal(state.minimized, false);
       assert.equal(nodes.find((n) => n.type === "MeetingPage").props.fullScreen, true, "system expansion restores full-screen video");
+      for (const mode of ["audio", "video"] as const) {
+        for (const fullScreen of [false, true]) {
+          for (const failureState of ["background", "active"]) {
+            await t.test(`iOS automatic ${mode} PiP failure restores ${fullScreen ? "full-screen" : "normal"} presentation while ${failureState}`, () => {
+              selected.media_mode = mode;
+              appState = "active";
+              pipListener(false, true);
+              render();
+              if (!fullScreen) {
+                render().props.onRequestClose();
+                render();
+              }
+              const starts = systemStarts;
+              appState = "background";
+              pipListener(false, false, undefined, true);
+              assert.equal(render().props.modal, false);
+              assert.equal(state.minimized, true);
+              // Repeated willStart events must not replace the original UI
+              // snapshot with the already-minimized transition state.
+              pipListener(false, false, undefined, true);
+              render();
+              appState = failureState;
+              pipListener(false, false);
+              nodes.length = 0;
+              const failed = render();
+              visit(failed);
+              assert.equal(failed.props.modal, true, "automatic failure restores the meeting without a manual start promise");
+              assert.equal(state.minimized, false);
+              const surface = nodes.find(n => n.type === "FloatingMeetingSurface");
+              assert.equal(surface.props.fullScreen, fullScreen);
+              assert.equal(surface.props.systemPiP, false);
+              assert.equal(surface.props.mini, false);
+              assert.equal(surface.props.dock, false);
+              if (failureState === "background")
+                assert.deepEqual(foregroundChanges.at(-1), [false, true], "restoring UI does not restart background camera capture");
+              appState = "active";
+              assert.equal(render().props.modal, true, "returning to the app keeps the restored meeting visible");
+              pipListener(false, false);
+              nodes.length = 0;
+              visit(render());
+              assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, fullScreen,
+                "a later stop event does not overwrite the restored presentation");
+              assert.equal(systemStarts, starts, "exercise native automatic startup without the manual recovery path");
+            });
+          }
+        }
+      }
+      await t.test("iOS closing a successfully started automatic PiP does not restore the meeting", () => {
+        appState = "active";
+        pipListener(false, true);
+        render();
+        appState = "background";
+        pipListener(false, false, undefined, true);
+        render();
+        pipListener(true);
+        render();
+        pipListener(false, false);
+        assert.equal(state.minimized, true);
+        appState = "active";
+        assert.equal(render().props.modal, false, "a user close after didStart is not a startup failure");
+      });
+      await t.test("iOS automatic PiP failure cannot restore a replaced meeting", () => {
+        pipListener(false, true);
+        render();
+        appState = "background";
+        pipListener(false, false, undefined, true);
+        render();
+        state.selected = { ...selected, id: "replacement-meeting" };
+        pipListener(false, false);
+        nodes.length = 0;
+        visit(render());
+        assert.equal(state.minimized, true);
+        assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, false);
+        state.selected = selected;
+        appState = "active";
+      });
+      selected.media_mode = "video";
+      pipListener(false, true);
+      render();
+      selected.kind = "meeting";
+      systemStartResult = true;
+      for (const os of ["android", "ios"]) {
+        const previousStarts = systemStarts;
+        platform = os;
+        nodes.length = 0;
+        visit(render());
+        nodes.find(n => n.type === "MeetingPage").props.onToggleControls();
+        nodes.length = 0;
+        visit(render());
+        nodes.find(n => n.props?.accessibilityLabel === "画中画").props.onPress();
+        assert.equal(systemStarts - previousStarts, os === "ios" ? 1 : 0,
+          "iOS starts AVKit before backgrounding; Android keeps its Activity in chat");
+        if (os === "ios") {
+          nodes.length = 0;
+          visit(render());
+          assert.equal(state.minimized, false, "the source remains visible until AVKit starts");
+          assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.mini, false);
+        }
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(state.minimized, true, "meeting PiP reveals the underlying chat immediately");
+        nodes.length = 0;
+        visit(render());
+        assert.equal(render().props.modal, false);
+        const surface = nodes.find(n => n.type === "FloatingMeetingSurface");
+        assert.equal(surface.props.mini, os === "android");
+        assert.equal(surface.props.dock, false, "a system window never has a second return bar");
+        assert.equal(surface.props.hidden, os === "ios");
+        assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, os === "ios");
+        assert.equal(nodes.find(n => n.type === "MeetingPage").props.systemPiP, os === "ios");
+        if (os === "ios") pipListener(false, true);
+        controller.restore();
+        render();
+      }
+      platform = "ios";
+      pipListener(true);
+      assert.equal(render().props.modal, false);
+      pipListener(false, true);
+      render();
+      selected.kind = "call";
       restored.props.onRequestClose();
       nodes.length = 0;
       visit(render());
@@ -558,7 +753,7 @@ for (const scenario of [
       pipListener(false, false);
       nodes.length = 0;
       visit(render());
-      assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.mini, true, "automatic PiP stop preserves inline minimization without a restore request");
+      assert.equal(nodes.find((n) => n.type === "FloatingMeetingSurface").props.dock, false, "closing system PiP does not create an application call bar");
       assert.equal(nodes.find((n) => n.type === "MeetingPage").props.fullScreen, false);
       for (const restore of [undefined, false]) {
         appState = "background";
@@ -580,8 +775,23 @@ for (const scenario of [
       pipListener(false);
       nodes.length = 0;
       visit(render());
-      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, true, "Android expansion restores full-screen after foreground activation");
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, false, "iOS needs an explicit expansion intent");
+      assert.equal(state.minimized, true);
+      platform = "android";
+      pipListener(true);
+      render();
+      pipListener(false);
+      nodes.length = 0;
+      visit(render());
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, false, "Android app return also preserves the inline window");
+      assert.equal(state.minimized, true);
+      assert.equal(render().props.modal, false);
+      pipListener(false, true, "fullScreen");
+      nodes.length = 0;
+      visit(render());
+      assert.equal(nodes.find(n => n.type === "MeetingPage").props.fullScreen, true, "explicit full-screen intent still expands");
       assert.deepEqual(foregroundChanges.at(-1), [true, undefined]);
+      platform = "ios";
       render().props.onRequestClose();
       selected.media_mode = "audio";
       controller.restore();
@@ -594,9 +804,11 @@ for (const scenario of [
       visit(render());
       assert.ok(nodes.find(n => n.props?.accessibilityLabel === "全屏会议"));
       nodes.find(n => n.props?.accessibilityLabel === "画中画").props.onPress();
+      await new Promise<void>(resolve => setImmediate(resolve));
       nodes.length = 0;
       visit(render());
-      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.mini, true, "audio PiP action selects the larger inline window");
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.mini, false);
+      assert.equal(nodes.find(n => n.type === "FloatingMeetingSurface").props.systemPiP, true, "audio uses the same single AVKit window");
       appState = "background";
       pipListener(true);
       render();
@@ -605,7 +817,8 @@ for (const scenario of [
       nodes.length = 0;
       visit(render());
       const audioDock = nodes.find(n => n.type === "FloatingMeetingSurface");
-      assert.equal(audioDock.props.dock, true, "system compact action returns to original audio dock");
+      assert.equal(audioDock.props.dock, false, "iOS audio meetings do not have an application call bar");
+      assert.equal(audioDock.props.onCompact, undefined, "iOS exposes no collapse-to-bar control");
       assert.equal(audioDock.props.fullScreen, false);
       assert.equal(state.minimized, true);
       assert.equal(nodes.some(n => n.props?.accessibilityLabel === "画中画"), false);

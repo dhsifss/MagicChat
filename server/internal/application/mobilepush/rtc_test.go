@@ -75,7 +75,7 @@ func rtcPushFixture(t *testing.T) (*Service, store.RTCNotification, *fakeGateway
 	if err := db.Create(&store.RTCIntegrationTarget{IntegrationID: "meet", SessionID: sessionID, ConversationID: c.ID, InviterID: a.ID, TargetType: "user", TargetID: b.ID}).Error; err != nil {
 		t.Fatal(err)
 	}
-	n := store.RTCNotification{ID: uuid.NewString(), SessionID: sessionID, InvitationID: invitationID, UserID: b.ID, Event: "rtc.invitation.created", CreatedAt: time.Now().UTC(), ExpiresAt: expiry}
+	n := store.RTCNotification{ID: uuid.NewString(), SessionID: sessionID, InvitationID: invitationID, UserID: b.ID, Event: "rtc.invitation.created", IsCall: true, CreatedAt: time.Now().UTC(), ExpiresAt: expiry}
 	if err := db.Create(&n).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +110,9 @@ func TestRTCNotificationDispatchImmediateAndIdempotent(t *testing.T) {
 
 func TestSharedMeetingPushResolvesTheSelectedUsersOwnConversation(t *testing.T) {
 	s, n, gateway := rtcPushFixture(t)
+	if err := s.db.Model(&n).Update("is_call", false).Error; err != nil {
+		t.Fatal(err)
+	}
 	authority := pushMirror(t, s, n)
 	conversationID := authority.ConversationID
 	if _, err := s.DispatchRTCBatch(t.Context(), 10); err != nil {
@@ -117,6 +120,9 @@ func TestSharedMeetingPushResolvesTheSelectedUsersOwnConversation(t *testing.T) 
 	}
 	if len(gateway.calls) != 1 {
 		t.Fatalf("deliveries=%d", len(gateway.calls))
+	}
+	if gateway.calls[0].Notification.PreferVoIP {
+		t.Fatal("meeting invitation must use an ordinary notification")
 	}
 	route, err := s.ResolveRoute(t.Context(), n.UserID, gateway.calls[0].Notification.RouteToken)
 	if err != nil {

@@ -649,6 +649,7 @@ async function harness(
         if (
           [
             "expo-router",
+            "react-native-safe-area-context",
             "lucide-react-native",
             "@/components/buttons/compact-icon-button",
             "@/components/mi-sans-text",
@@ -871,7 +872,7 @@ test("persisted system answer restores login, rotates credentials, resolves rout
 
 for (const meetingStatus of ["open", "active"] as const) {
   for (const answerVia of ["native", "app"] as const) {
-    test(`${meetingStatus} meeting ${answerVia} answer preserves its native UUID while join is pending`, async (t) => {
+    test(`iOS ${meetingStatus} meeting ${answerVia} answer releases legacy PushKit without a new system call`, async (t) => {
       const h = await harness(t, { meetingStatus, platform: "ios" });
       const held = h.holdJoin();
       if (answerVia === "app") h.changeEvent({ action: "incoming" });
@@ -892,24 +893,15 @@ for (const meetingStatus of ["open", "active"] as const) {
         meetingStatus,
       );
       assert.equal(app.controller.getSnapshot().mediaActive, false);
-      assert.equal(
-        h.syncs.some((s) => s[3] === "ended"),
-        false,
-        "accepted meeting must not end the native call",
-      );
-      assert.equal(h.syncs.at(-1)?.[3], "connecting");
-      assert.equal(h.syncs.at(-1)?.[6], h.invitation);
+      assert.deepEqual(h.ended, [h.invitation]);
+      assert.deepEqual(h.syncs, [], "no CallKit dialing while joining");
       held.release();
       await acceptance;
       await until(
         () => h.events.includes("media-connect"),
         "meeting media connects",
       );
-      assert.equal(h.syncs.at(-1)?.[3], "connected");
-      assert.ok(
-        h.syncs.every((s) => s[6] === h.invitation),
-        "answer retains the incoming UUID throughout joining",
-      );
+      assert.deepEqual(h.syncs, [], "meeting media does not create an outgoing call");
     });
   }
 }
@@ -964,8 +956,8 @@ for (const meetingStatus of [undefined, "active"] as const) {
   });
 }
 
-test("system hangup cancels an accepted meeting while the native answer awaits join credentials", async (t) => {
-  const h = await harness(t, { meetingStatus: "active", platform: "ios" });
+test("Android system hangup cancels an accepted meeting while the native answer awaits join credentials", async (t) => {
+  const h = await harness(t, { meetingStatus: "active", platform: "android" });
   const held = h.holdJoin();
   const app = h.mount();
   await until(() => h.count("/join") === 1, "accepted meeting join in flight");

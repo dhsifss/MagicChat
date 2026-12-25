@@ -169,7 +169,13 @@ func (s *Service) dispatchRTC(ctx context.Context, job store.RTCNotificationDeli
 	digest := s.cipher.BlindIndex("rtc\x00" + n.InvitationID)
 	sendCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	err = s.gateway.Send(sendCtx, grant.GatewayGrantID, sendToken, job.ID, NotificationRequest{PreferVoIP: n.Event == "rtc.invitation.created", CallUUID: n.InvitationID, CallExpiresAt: n.ExpiresAt.UnixMilli(), EventID: n.ID, Event: n.Event, RouteToken: token, CollapseKey: hex.EncodeToString(digest[:16]), TTLSeconds: ttl})
+	// PushKit requires an immediate CallKit report, before the client can
+	// resolve the opaque route. Meetings must use ordinary notifications.
+	err = s.gateway.Send(sendCtx, grant.GatewayGrantID, sendToken, job.ID, NotificationRequest{
+		PreferVoIP: n.IsCall && n.Event == "rtc.invitation.created",
+		CallUUID:   n.InvitationID, CallExpiresAt: n.ExpiresAt.UnixMilli(), EventID: n.ID,
+		Event: n.Event, RouteToken: token, CollapseKey: hex.EncodeToString(digest[:16]), TTLSeconds: ttl,
+	})
 	if err == nil {
 		return s.finishRTC(ctx, job, "sent", "", time.Time{})
 	}

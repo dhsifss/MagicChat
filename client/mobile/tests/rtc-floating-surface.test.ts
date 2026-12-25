@@ -178,9 +178,15 @@ test("native small video distinguishes tap from drag, hides controls, and stays 
     false,
   );
   tap();
+  assert.equal(nodes(tree).some(n => n.props?.accessibilityLabel === "开启系统画中画"), false);
+  assert.equal(restored, 0);
   assert.ok(
     nodes(tree).find((n) => n.props?.accessibilityLabel === "返回完整会议"),
   );
+  tap();
+  assert.equal(nodes(tree).some(n => n.props?.accessibilityLabel === "返回完整会议"), false, "a second tap hides the controls");
+  assert.equal(restored, 0, "tapping the inline window never expands it");
+  tap();
   for (const fn of timers.values()) fn();
   render();
   assert.equal(

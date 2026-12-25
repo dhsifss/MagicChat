@@ -32,7 +32,7 @@ const session = (id: string, actions: string[] = []) => ({
   invitations: [] as any[],
 })
 
-function harness(resolvePush?: (event: any) => Promise<string | null>) {
+function harness(resolvePush?: (event: any) => Promise<string | null>, os = "android") {
   let listener: ((event: any) => void) | undefined
   let subscriber: (() => void) | undefined
   let pending: any = null
@@ -140,7 +140,7 @@ function harness(resolvePush?: (event: any) => Promise<string | null>) {
         return { requireOptionalNativeModule: () => native }
       if (name === "react-native")
         return {
-          Platform: { OS: "android" },
+          Platform: { OS: os },
           AppState: { addEventListener: () => ({ remove() {} }) },
         }
       if (name.endsWith("/rtc"))
@@ -190,6 +190,39 @@ function harness(resolvePush?: (event: any) => Promise<string | null>) {
     },
   }
 }
+
+test("iOS meetings never ring, dial, or accept stale CallKit controls; direct calls still sync", async () => {
+  const h = harness(undefined, "ios")
+  const selected = h.state.selected
+  selected.kind = "meeting"
+  selected.media_mode = "video"
+  h.state.mediaActive = false
+  selected.allowed_actions = ["accept", "reject"]
+  selected.invitations[0].status = "pending"
+  const stop = h.start()
+  h.controller.isJoining = () => true
+  h.update()
+  h.controller.isJoining = () => false
+  h.state.mediaActive = true
+  selected.allowed_actions = []
+  selected.invitations[0].status = "accepted"
+  h.update()
+  h.event("end")
+  h.event("mute")
+  await settle()
+  assert.deepEqual(h.syncs, [])
+  assert.deepEqual(h.calls, [])
+  selected.kind = "call"
+  h.update()
+  assert.equal(h.syncs.at(-1)?.[3], "connected")
+  selected.kind = "meeting"
+  h.update()
+  assert.equal(h.syncs.at(-1)?.[3], "ended")
+  await settle()
+  h.update()
+  assert.equal(h.syncs.length, 2)
+  stop()
+})
 
 for (const skew of [-60000, 60000]) {
   test(`server clock skew ${skew} preserves native incoming UUID, local deadline and answer`, async () => {

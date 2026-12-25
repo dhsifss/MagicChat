@@ -3,6 +3,9 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.CAMERA" />
   <application>
+    <activity android:name="cloud.baizhi.rtc.RTCMediaFixtureActivity" android:exported="false"
+      android:supportsPictureInPicture="true" android:resizeableActivity="true"
+      android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation" />
     <activity android:name="cloud.baizhi.rtc.RTCServiceFixtureActivity" android:exported="false" />
     <activity android:name="cloud.baizhi.rtc.RTCFixtureActivity" android:exported="true">
       <intent-filter>

@@ -13,12 +13,15 @@ import android.provider.Settings
 import android.graphics.drawable.Icon
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Rect
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.core.app.PictureInPictureModeChangedInfo
 import androidx.core.util.Consumer
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
 
 /** Video uses system PiP; audio can additionally use a small desktop dock. */
 internal class RTCPictureInPicture(private val emit: (Map<String, Any>) -> Unit) {
@@ -30,6 +33,16 @@ internal class RTCPictureInPicture(private val emit: (Map<String, Any>) -> Unit)
     private var desktopDock: RTCDesktopAudioDock? = null
     private var permissionResult: ((Boolean) -> Unit)? = null
     private var permissionHost: Activity? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val pendingEntries = mutableListOf<(Boolean) -> Unit>()
+    private var entryTimeout: Runnable? = null
+    private fun finishEntry(started: Boolean) {
+        entryTimeout?.let(main::removeCallbacks)
+        entryTimeout = null
+        val pending = pendingEntries.toList()
+        pendingEntries.clear()
+        pending.forEach { it(started) }
+    }
     private val compactReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.getStringExtra("meetingPiPScope") == scope) compact()
@@ -40,15 +53,22 @@ internal class RTCPictureInPicture(private val emit: (Map<String, Any>) -> Unit)
         if (!info.isInPictureInPictureMode) {
             if (!enabled) event["restore"] = false
             requestedPresentation?.let { event["presentation"] = it }
+            if (enabled && requestedPresentation == null &&
+                activity?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true) {
+                event["restore"] = true
+                event["presentation"] = "fullScreen"
+            }
             requestedPresentation = null
         }
         emit(event)
+        if (info.isInPictureInPictureMode) finishEntry(enabled)
     }
 
     fun configure(current: Activity?, owner: String, allow: Boolean, audioOnly: Boolean = false): Boolean {
         if (!allow && owner != scope) return false
         val host = current as? ComponentActivity ?: return false
         if (Build.VERSION.SDK_INT < 26 || !host.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        if (activity !== host || scope != owner || !allow) finishEntry(false)
         if (activity !== host) {
             activity?.let {
                 it.removeOnPictureInPictureModeChangedListener(listener)
@@ -149,10 +169,25 @@ internal class RTCPictureInPicture(private val emit: (Map<String, Any>) -> Unit)
         activity?.setPictureInPictureParams(params())
     }
 
-    fun enter(owner: String): Boolean {
+    private fun requestEntry(owner: String): Boolean {
         val host = activity ?: return false
         if (!enabled || owner != scope || host.isFinishing || host.isDestroyed) return false
-        return host.isInPictureInPictureMode || host.enterPictureInPictureMode(params())
+        return host.isInPictureInPictureMode || runCatching { host.enterPictureInPictureMode(params()) }.getOrDefault(false)
+    }
+
+    fun enter(owner: String, done: (Boolean) -> Unit) {
+        val host = activity
+        if (host == null || !enabled || owner != scope || host.isFinishing || host.isDestroyed) { done(false); return }
+        if (pendingEntries.isNotEmpty()) { pendingEntries.add(done); return }
+        if (active()) { done(true); return }
+        pendingEntries.add(done)
+        val timeout = Runnable { finishEntry(enabled && scope == owner && active()) }
+        entryTimeout = timeout
+        main.postDelayed(timeout, 5000)
+        // Android's Boolean is admission, not completion. Keep the promise
+        // pending until the Activity's actual PiP callback arrives.
+        val accepted = requestEntry(owner)
+        if (!accepted && !active()) finishEntry(false)
     }
 
     fun onUserLeave() {
@@ -161,15 +196,17 @@ internal class RTCPictureInPicture(private val emit: (Map<String, Any>) -> Unit)
         // Prepare the existing video surface before Android's shrink animation,
         // rather than briefly exposing the meeting page during the transition.
         emit(mapOf("scope" to scope, "active" to true))
-        if (Build.VERSION.SDK_INT < 31) enter(scope)
+        if (Build.VERSION.SDK_INT < 31) requestEntry(scope)
+        val owner = scope
         activity?.window?.decorView?.postDelayed({
-            if (enabled && !active()) emit(mapOf("scope" to scope, "active" to false, "restore" to false))
-        }, 600)
+            if (enabled && scope == owner && !active()) emit(mapOf("scope" to owner, "active" to false, "restore" to false))
+        }, 5000)
     }
 
     fun active() = activity?.isInPictureInPictureMode == true
 
     fun close() {
+        finishEntry(false)
         permissionResult?.invoke(false)
         permissionResult = null
         permissionHost = null

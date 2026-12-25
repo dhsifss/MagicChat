@@ -1,5 +1,5 @@
 diff --git a/dist/livekit-client.esm.mjs b/dist/livekit-client.esm.mjs
-index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..d3fd8fa91191f95da6d8a40a5fe4ecb08377fd93 100644
+index d68ab78..3609b95 100644
 --- a/dist/livekit-client.esm.mjs
 +++ b/dist/livekit-client.esm.mjs
 @@ -17738,6 +17738,8 @@ class SignalClient {
@@ -40,7 +40,23 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..d3fd8fa91191f95da6d8a40a5fe4ecb0
          }
          if (error instanceof ConnectionError && error.reason === ConnectionErrorReason.NotAllowed) {
            throw new UnexpectedConnectionState('could not reconnect, token might be expired');
-@@ -23938,7 +23943,7 @@ class LocalTrack extends Track {
+@@ -23893,6 +23898,15 @@ class LocalTrack extends Track {
+         if (!constraints) {
+           constraints = this._constraints;
+         }
++        // Preserve the native capturer/session shared by inline video and PiP.
++        if ((getReactNativeOs() === 'ios' || getReactNativeOs() === 'android') && this.source === Track.Source.Camera &&
++            this._mediaStreamTrack.readyState === 'live' && !this.processor) {
++          yield this._mediaStreamTrack.applyConstraints(constraints);
++          this._constraints = constraints;
++          this.pendingDeviceChange = false;
++          this.emit(TrackEvent.Restarted, this);
++          return this;
++        }
+         const _constraints = constraints,
+           deviceId = _constraints.deviceId,
+           facingMode = _constraints.facingMode,
+@@ -23938,7 +23952,7 @@ class LocalTrack extends Track {
              // we already captured the audio track with the constraints, so we only need to apply the video constraints
              yield newTrack.applyConstraints(otherConstraints);
            }
@@ -50,7 +66,7 @@ index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..d3fd8fa91191f95da6d8a40a5fe4ecb0
            yield this.setMediaStreamTrack(newTrack, false, isUnmuting);
          } catch (e) {
 diff --git a/src/api/SignalClient.ts b/src/api/SignalClient.ts
-index ffb5c62ee52d319ce4820975ab02cd2115cbf46a..582458077e49702d6b5873185f0b50e305cbd398 100644
+index ffb5c62..5824580 100644
 --- a/src/api/SignalClient.ts
 +++ b/src/api/SignalClient.ts
 @@ -1005,6 +1005,9 @@ export class SignalClient {
@@ -64,7 +80,7 @@ index ffb5c62ee52d319ce4820975ab02cd2115cbf46a..582458077e49702d6b5873185f0b50e3
        return;
      }
 diff --git a/src/room/RTCEngine.ts b/src/room/RTCEngine.ts
-index 04766c1ca2caf9ba45c2162cb3c248253eecfcb9..6078f866df933b64d4d66f79c2d62f4c16dce28e 100644
+index 04766c1..6078f86 100644
 --- a/src/room/RTCEngine.ts
 +++ b/src/room/RTCEngine.ts
 @@ -1121,12 +1121,17 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
@@ -89,7 +105,7 @@ index 04766c1ca2caf9ba45c2162cb3c248253eecfcb9..6078f866df933b64d4d66f79c2d62f4c
 +      }
 +    }, 250);
    };
- 
+
    async createSender(
 @@ -1635,7 +1640,10 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
        let message = '';
@@ -104,15 +120,40 @@ index 04766c1ca2caf9ba45c2162cb3c248253eecfcb9..6078f866df933b64d4d66f79c2d62f4c
        if (error instanceof ConnectionError && error.reason === ConnectionErrorReason.NotAllowed) {
          throw new UnexpectedConnectionState('could not reconnect, token might be expired');
 diff --git a/src/room/track/LocalTrack.ts b/src/room/track/LocalTrack.ts
-index e7a411e3665a382a8d3e79c6a6a816c8826d8822..fcd02647814229faa6b852af54fd2fbae3fd7c26 100644
+index e7a411e..79af831 100644
 --- a/src/room/track/LocalTrack.ts
 +++ b/src/room/track/LocalTrack.ts
-@@ -445,7 +445,7 @@ export default abstract class LocalTrack<
+@@ -7,6 +7,7 @@ import { TrackEvent } from '../events';
+ import type { LoggerOptions } from '../types';
+ import {
+   compareVersions,
++  getReactNativeOs,
+   isAppleMobile,
+   isChromiumBased,
+   isMobile,
+@@ -406,6 +407,16 @@ export default abstract class LocalTrack<
+       if (!constraints) {
+         constraints = this._constraints;
+       }
++      // Native cameras can switch their existing capturer. Releasing a live
++      // source here also tears down the capture session used by inline/PiP.
++      if ((getReactNativeOs() === 'ios' || getReactNativeOs() === 'android') && this.source === Track.Source.Camera &&
++          this._mediaStreamTrack.readyState === 'live' && !this.processor) {
++        await this._mediaStreamTrack.applyConstraints(constraints);
++        this._constraints = constraints;
++        this.pendingDeviceChange = false;
++        this.emit(TrackEvent.Restarted, this);
++        return this;
++      }
+       const { deviceId, facingMode, ...otherConstraints } = constraints;
+       this.log.debug('restarting track with constraints', { ...this.logContext, constraints });
+
+@@ -445,7 +456,7 @@ export default abstract class LocalTrack<
            // we already captured the audio track with the constraints, so we only need to apply the video constraints
            await newTrack.applyConstraints(otherConstraints);
          }
 -        newTrack.addEventListener('ended', this.handleEnded);
 +        // setMediaStreamTrack owns listener registration for the new track.
          this.log.debug('re-acquired MediaStreamTrack', this.logContext);
- 
+
          await this.setMediaStreamTrack(newTrack, false, isUnmuting);

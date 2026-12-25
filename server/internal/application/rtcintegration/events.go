@@ -222,7 +222,10 @@ func (s *EventReceiver) Receive(ctx context.Context, event contracts.Event) erro
 					return err
 				}
 			} else if event.Event == "rtc.invitation.created" && !event.CreatedAt.Before(time.Now().Add(-24*time.Hour)) {
-				notification := store.RTCNotification{ID: event.ID, SessionID: i.SessionID, InvitationID: i.ID, UserID: i.UserID, Event: event.Event, CreatedAt: event.CreatedAt, ExpiresAt: i.ExpiresAt}
+				notification := store.RTCNotification{
+					ID: event.ID, SessionID: i.SessionID, InvitationID: i.ID, UserID: i.UserID,
+					Event: event.Event, IsCall: payload.Session.Kind == "call", CreatedAt: event.CreatedAt, ExpiresAt: i.ExpiresAt,
+				}
 				if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&notification).Error; err != nil {
 					return err
 				}

@@ -17,10 +17,14 @@ import { audioFocus, type AudioFocusLease } from "@/domain/audio/audio-focus";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import {
   AudioSession,
+  AudioDeviceModule,
+  AudioEngineMuteMode,
   AndroidAudioTypePresets,
   registerGlobals,
+  setupIOSAudioManagement,
+  type AppleAudioConfiguration,
 } from "@livekit/react-native";
-import { mediaDevices } from "@livekit/react-native-webrtc";
+import { mediaDevices, permissions } from "@livekit/react-native-webrtc";
 import * as Crypto from "expo-crypto";
 import { Room, RoomEvent, Track } from "livekit-client";
 import { AppRegistry, Platform } from "react-native";
@@ -37,6 +41,18 @@ if (!globalThis.crypto?.getRandomValues)
   });
 registerGlobals();
 
+const cameraResolution = { width: 640, height: 360, frameRate: 15 };
+
+function iosMeetingAudioPolicy(speaker: boolean) {
+  const recording: AppleAudioConfiguration = {
+    audioCategory: "playAndRecord",
+    audioMode: speaker ? "videoChat" : "voiceChat",
+    audioCategoryOptions: ["allowBluetooth", "allowBluetoothA2DP", "allowAirPlay", ...(speaker ? ["defaultToSpeaker" as const] : [])],
+  };
+  const playout: AppleAudioConfiguration = { ...recording, audioMode: "default" };
+  return { recording, recordingWithoutVoiceProcessing: playout, playout, deactivateOnStop: true };
+}
+
 // Register once across Fast Refresh. The native foreground call service owns
 // this task's lifetime and finishes it when the call service stops.
 const backgroundRuntime = globalThis as typeof globalThis & { __magicChatCallTaskRegistered?: boolean };
@@ -49,8 +65,12 @@ export class MobileRTCMedia implements RTCMediaPort {
   supportsScreenShare = () => Platform.OS === "android";
   private onScreenShareChange?: (enabled: boolean) => void;
   private focus: AudioFocusLease | undefined;
+  private meetingAudio = false;
+  private previousMuteMode?: AudioEngineMuteMode;
   private disconnecting: Promise<void> | undefined;
   private cameraQueue = Promise.resolve();
+  private switchingCamera: Promise<void> | undefined;
+  private cameraIntent = 0;
   private microphoneIntent = 0;
   private connectionGeneration = 0;
   private routeGeneration = 0;
@@ -88,14 +108,11 @@ export class MobileRTCMedia implements RTCMediaPort {
       }>("MagicChatRTCSystem");
       await system?.requestDesktopAudioDockPermissionAsync?.();
     }
-    const focus = await audioFocus.acquire("call", async () => {});
-    try {
-      await focus.run(async () => {
-        const stream = await mediaDevices.getUserMedia({ audio: true, video });
-        stream.getTracks().forEach((t) => t.stop());
-      });
-    } finally {
-      focus.release();
+    // Permission checks must not open and immediately release a second
+    // camera/microphone session just before LiveKit starts its own capture.
+    if (!await permissions.request({ name: "microphone" }) ||
+        (video && !await permissions.request({ name: "camera" }))) {
+      throw Object.assign(new Error("NotAllowedError"), { name: "NotAllowedError" });
     }
   }
   async connect(
@@ -120,23 +137,47 @@ export class MobileRTCMedia implements RTCMediaPort {
       throw rtcMediaFailure({ reasonName: "Cancelled" });
     }
     this.focus = focus;
+    const iosMeeting = Platform.OS === "ios" && result.snapshot.kind === "meeting";
+    const iosVideoMeeting = iosMeeting && result.snapshot.media_mode === "video";
     try {
       await focus.run(async () => {
+        const videoMeeting = result.snapshot.kind === "meeting" && result.snapshot.media_mode === "video";
         await AudioSession.configureAudio({
           android: { audioTypeOptions: AndroidAudioTypePresets.communication },
-          ios: { defaultOutput: "earpiece" },
+          ios: { defaultOutput: videoMeeting ? "speaker" : "earpiece" },
         });
+        // AVKit also presents audio meetings using the video-call PiP API.
+        // Keep a duplex session eligible even when the user joins muted.
+        if (iosMeeting) {
+          const policy = iosMeetingAudioPolicy(videoMeeting);
+          // Otherwise LiveKit changes to playback/mixWithOthers when a remote
+          // track starts while muted. Keep the meeting eligible for AVKit.
+          setupIOSAudioManagement(videoMeeting, policy);
+          this.meetingAudio = true;
+          // In voice-processing mute mode the input engine can keep recording
+          // silent samples across mutes. Reopen input on unmute in meetings.
+          const mode = AudioDeviceModule.getMuteMode();
+          if (iosVideoMeeting && mode === AudioEngineMuteMode.VoiceProcessing) {
+            this.previousMuteMode = mode;
+            await AudioDeviceModule.setMuteMode(AudioEngineMuteMode.RestartEngine);
+          }
+          await AudioSession.setAppleAudioConfiguration(policy.recording);
+        }
         await AudioSession.startAudioSession();
       });
       if (!focus.current() || generation !== this.connectionGeneration)
         throw rtcMediaFailure({ reasonName: "Cancelled" });
       const room = new Room({
-        publishDefaults: rtcCameraPublishOptions(),
+        // Keep the same layers and bitrate budget, but avoid the iOS hardware
+        // H.264 simulcast encoder for video meetings.
+        publishDefaults: iosVideoMeeting
+          ? { ...rtcCameraPublishOptions(), videoCodec: "vp8" }
+          : rtcCameraPublishOptions(),
         reconnectPolicy: rtcSDKReconnectPolicy,
         adaptiveStream: true,
         dynacast: true,
         videoCaptureDefaults: {
-          resolution: { width: 640, height: 360, frameRate: 15 },
+          resolution: cameraResolution,
         },
       });
       this.subscriptionsReady = false;
@@ -252,8 +293,18 @@ export class MobileRTCMedia implements RTCMediaPort {
       try {
         if (focus) await AudioSession.stopAudioSession();
       } finally {
-        focus?.release();
-        this.changed();
+        try {
+          if (this.meetingAudio) {
+            this.meetingAudio = false;
+            setupIOSAudioManagement();
+            const mode = this.previousMuteMode;
+            this.previousMuteMode = undefined;
+            if (mode !== undefined) await AudioDeviceModule.setMuteMode(mode);
+          }
+        } finally {
+          focus?.release();
+          this.changed();
+        }
       }
     }
   }
@@ -283,6 +334,7 @@ export class MobileRTCMedia implements RTCMediaPort {
     this.changed();
   }
   async camera(enabled: boolean) {
+    this.cameraIntent++;
     const room = this.room;
     this.cameraQueue = this.cameraQueue
       .catch(() => undefined)
@@ -294,6 +346,46 @@ export class MobileRTCMedia implements RTCMediaPort {
         this.changed();
       });
     await this.cameraQueue;
+  }
+  async switchCamera() {
+    if (this.switchingCamera) return this.switchingCamera;
+    const room = this.room;
+    const focus = this.focus;
+    if (!room || !focus?.current()) return;
+    const local = room.localParticipant;
+    const publication = local.getTrackPublication(Track.Source.Camera);
+    const track = publication?.videoTrack;
+    if (!track || !local.isCameraEnabled || publication.isMuted || track.isMuted) return;
+    const intent = this.cameraIntent;
+    const source = track.mediaStreamTrack;
+    const current = () => this.room === room && focus.current() && intent === this.cameraIntent &&
+      room.localParticipant === local && local.isCameraEnabled && !publication.isMuted && !track.isMuted &&
+      local.getTrackPublication(Track.Source.Camera)?.videoTrack === track;
+    this.cameraQueue = this.cameraQueue.catch(() => undefined).then(async () => {
+      await focus.run(async () => {
+        if (!current() || track.mediaStreamTrack !== source || source.readyState === "ended") return;
+        const facingMode = source.getSettings().facingMode === "environment" ? "user" : "environment";
+        const devices = await mediaDevices.enumerateDevices() as { kind: string; facing: string; deviceId: string }[];
+        if (!current() || track.mediaStreamTrack !== source || source.readyState !== "live") return;
+        const device = devices.find((d) => d.kind === "videoinput" && d.facing === (facingMode === "user" ? "front" : "environment"));
+        if (!device) throw new Error("没有可切换的摄像头");
+        // The native SDK patches switch the existing capturer in place,
+        // keeping the preview, publication, sender and room intact.
+        try {
+          await track.restartTrack({ deviceId: device.deviceId, facingMode, resolution: cameraResolution });
+          if (!current()) return;
+          const settings = track.mediaStreamTrack.getSettings();
+          if (settings.facingMode !== facingMode || (settings.deviceId && settings.deviceId !== device.deviceId))
+            throw new Error("摄像头方向未改变");
+        } finally {
+          if (this.room === room) this.changed();
+        }
+      });
+    });
+    const switching = this.cameraQueue;
+    this.switchingCamera = switching;
+    try { await switching; }
+    finally { if (this.switchingCamera === switching) this.switchingCamera = undefined; }
   }
   isScreenSharing() {
     return this.room?.localParticipant.isScreenShareEnabled ?? false;
@@ -398,6 +490,26 @@ export class MobileRTCMedia implements RTCMediaPort {
     if (!room) return;
     const generation = this.connectionGeneration;
     const route = ++this.routeGeneration;
+    if (Platform.OS === "ios" && this.meetingAudio) {
+      const focus = this.focus;
+      const current = () => this.room === room && this.connectionGeneration === generation &&
+        this.routeGeneration === route && focus?.current();
+      await focus?.run(async () => {
+        if (!current()) return;
+        await AudioSession.configureAudio({ ios: { defaultOutput: enabled ? "speaker" : "earpiece" } });
+        if (!current()) return;
+        const policy = iosMeetingAudioPolicy(enabled);
+        // Update the installed native policy without replacing audio management
+        // mid-call. Future engine changes must retain this routing preference.
+        AudioDeviceModule.setAutomaticAudioSessionConfiguration(policy);
+        const config = AudioDeviceModule.isRecording() && AudioDeviceModule.isVoiceProcessingEnabled()
+          ? policy.recording : policy.playout;
+        await AudioSession.setAppleAudioConfiguration(config);
+        if (!current()) return;
+        await AudioSession.selectAudioOutput(enabled ? "force_speaker" : "default");
+      });
+      return;
+    }
     if (Platform.OS === "android") {
       const system = requireOptionalNativeModule<{
         setSpeakerAsync?(enabled: boolean): Promise<boolean>;

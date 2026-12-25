@@ -74,6 +74,7 @@ export function attachRTCSystem(
     return true
   }
   const apply = (event: CallAction) => {
+    const pushed = !!(event.grantId && event.routeToken)
     const revision = endRevision
     const superseded = async () => {
       if (stopped) return true
@@ -144,10 +145,21 @@ export function attachRTCSystem(
         return
       }
       if (session.status === "ended") {
+        if (pushed && event.callUUID) await native.endCallAsync?.(event.callUUID)
         await consume(event)
         return
       }
       const owned = ownsSystemCall(controller, state, session)
+      if (Platform.OS === "ios" && session.kind === "meeting") {
+        // Older servers can still send PushKit invites. Release the mandatory
+        // system report, but honor an answer/reject made before route resolution.
+        if (pushed && event.callUUID) await native.endCallAsync?.(event.callUUID)
+        if (!pushed || owned || !event.callUUID || !["answer", "end"].includes(event.action)) {
+          await consume(event)
+          return
+        }
+        if (await superseded()) return
+      }
       const expectedUUID =
         owned && current === session.id && currentCallUUID
           ? currentCallUUID
@@ -222,8 +234,11 @@ export function attachRTCSystem(
       state.sessions,
       controller.serverNow(),
       state.incomingIds,
-    )[0]
-    const session = connected ?? incoming
+    ).find((invitation) => Platform.OS !== "ios" || invitation.kind === "call")
+    // Keep an owned meeting in the app, including while joining/recovering.
+    // Android still needs its foreground service for every active session.
+    const session = Platform.OS === "ios" && connected?.kind === "meeting"
+      ? null : connected ?? incoming
     if (!session) {
       if (current) {
         const ending = current

@@ -9,22 +9,116 @@ const code = ts.transpileModule(readFileSync(new URL("../src/features/rtc/system
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 
-function harness(os: string) {
+function harness(os: string, fabric = false) {
   const calls: unknown[][] = []
+  let active = true
+  let start: (() => Promise<boolean>) | undefined
+  const timers: (() => void)[] = []
   let event: (value: unknown) => void = () => {}
   const exports: any = {}
-  runInNewContext(code, { exports, require: (name: string) => {
+  runInNewContext(code, { exports, setTimeout: (callback: () => void) => timers.push(callback), require: (name: string) => {
     if (name === "react-native") return { Platform: { OS: os } }
     if (name === "expo-modules-core") return { requireOptionalNativeModule: () => ({
-      enterPictureInPictureAsync: async (scope: string) => { calls.push(["enter", scope]); return true },
+      setIOSPictureInPictureAsync: fabric ? async (scope: string, enabled: boolean) => { calls.push([scope, enabled]); return enabled && start ? start() : true } : undefined,
+      enterPictureInPictureAsync: async (scope: string) => { calls.push(["enter", scope]); return start ? start() : true },
       configurePictureInPictureAsync: async (...args: unknown[]) => { calls.push(["configure", ...args]); return true },
       isPictureInPictureSupportedAsync: async () => true,
+      isPictureInPictureAsync: async () => active,
       addListener: (_name: string, handler: typeof event) => { event = handler; return { remove: () => calls.push(["remove"]) } },
     }) }
     throw new Error(name)
   } })
-  return { exports, calls, emit: (scope: string, active: boolean, restore?: boolean, presentation?: string) => event({ scope, active, restore, presentation }) }
+  return { exports, calls, timers, setStart: (value: () => Promise<boolean>) => { start = value }, setActive: (value: boolean) => { active = value }, emit: (scope: string, active: boolean, restore?: boolean, presentation?: string, starting?: boolean) => event({ scope, active, restore, presentation, starting }) }
 }
+
+test("iOS waits for the native start result and accepts the same scope's replacement surface", async () => {
+  const h = harness("ios", true)
+  const start = Promise.withResolvers<boolean>()
+  h.setStart(() => start.promise)
+  h.exports.registerIOSPictureInPicture("meeting", () => {})
+  h.setActive(false)
+  let settled = false
+  const pending = h.exports.enterSystemPictureInPicture("meeting").then((started: boolean) => { settled = true; return started })
+  await new Promise(resolve => setImmediate(resolve))
+  const background = h.exports.systemPictureInPictureActive("meeting")
+  const repeated = h.exports.enterSystemPictureInPicture("meeting")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(settled, false)
+  assert.equal(h.timers.length, 0, "a pending AVKit start must not time out at 800ms and shut down capture")
+  h.exports.registerIOSPictureInPicture("meeting", () => {})
+  start.resolve(true)
+  assert.equal(await pending, true)
+  assert.equal(await repeated, true)
+  assert.equal(await background, true)
+  assert.deepEqual(h.calls, [["meeting", true]])
+})
+
+test("iOS reports native rejection and discards success after an account replacement", async () => {
+  for (const outcome of ["failed", "replaced"]) {
+    const h = harness("ios", true)
+    const start = Promise.withResolvers<boolean>()
+    h.setStart(() => start.promise)
+    h.exports.registerIOSPictureInPicture("meeting", () => {})
+    const pending = h.exports.enterSystemPictureInPicture("meeting")
+    await new Promise(resolve => setImmediate(resolve))
+    if (outcome === "replaced") h.exports.registerIOSPictureInPicture("other", () => {})
+    start.resolve(outcome !== "failed")
+    assert.equal(await pending, false)
+  }
+})
+
+test("Android awaits the native PiP transition, coalesces taps and keeps background capture until it finishes", async () => {
+  const h = harness("android")
+  const start = Promise.withResolvers<boolean>()
+  h.setStart(() => start.promise)
+  h.setActive(false)
+  let finished = false
+  const pending = h.exports.enterSystemPictureInPicture("meeting").then((value: boolean) => { finished = true; return value })
+  const repeated = h.exports.enterSystemPictureInPicture("meeting")
+  const background = h.exports.systemPictureInPictureActive("meeting")
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(finished, false)
+  assert.deepEqual(h.calls, [["enter", "meeting"]])
+  start.resolve(true)
+  assert.equal(await pending, true)
+  assert.equal(await repeated, true)
+  assert.equal(await background, true)
+  h.setStart(async () => { throw new Error("PiP unavailable") })
+  assert.equal(await h.exports.enterSystemPictureInPicture("meeting"), false)
+})
+
+test("iOS background transition waits for AVKit but cannot retain a closed or replaced source", async () => {
+  for (const outcome of ["started", "failed", "replaced"]) {
+    const h = harness("ios")
+    h.exports.registerIOSPictureInPicture("a", () => {})
+    h.setActive(false)
+    assert.equal(await h.exports.systemPictureInPictureActive("b"), false)
+    const result = h.exports.systemPictureInPictureActive("a")
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.timers.length, 1)
+    if (outcome === "replaced") h.exports.registerIOSPictureInPicture("b", () => {})
+    h.setActive(outcome !== "failed")
+    h.timers[0]()
+    assert.equal(await result, outcome === "started")
+  }
+})
+
+test("iOS Fabric sends start and stop to the scoped AVKit source, not a legacy view tag", async () => {
+  const h = harness("ios", true)
+  const legacy = () => assert.fail("legacy command")
+  const stop = h.exports.registerIOSPictureInPicture("meeting", legacy, legacy)
+  assert.equal(await h.exports.enterSystemPictureInPicture("meeting"), true)
+  stop()
+  assert.deepEqual(h.calls, [["meeting", true], ["meeting", false]])
+})
+
+test("delayed support check does not start a replacement account's PiP", async () => {
+  const h = harness("ios")
+  h.exports.registerIOSPictureInPicture("old", () => assert.fail("obsolete source"))
+  const pending = h.exports.enterSystemPictureInPicture("old")
+  h.exports.registerIOSPictureInPicture("new", () => assert.fail("wrong source"))
+  assert.equal(await pending, false)
+})
 
 test("Android system PiP scopes events and forwards native entry and cleanup", async () => {
   const h = harness("android")
@@ -111,5 +205,23 @@ test("Android audio PiP exposes compact and full-screen intents only to the acti
   h.emit("account", false, true, "compact");
   h.emit("account", false, true, "fullScreen");
   assert.deepEqual(h.calls.map(call => Array.from(call)), [["configure", "account", true, true]]);
-  assert.deepEqual(transitions, [[false, true, "compact"], [false, true, "fullScreen"]]);
+  assert.deepEqual(transitions, [[false, true, "compact", undefined], [false, true, "fullScreen", undefined]]);
+});
+
+test("iOS forwards AVKit's starting state without treating the animation as a completed start", async () => {
+  const h = harness("ios", true);
+  const native = Promise.withResolvers<boolean>();
+  h.setStart(() => native.promise);
+  h.exports.registerIOSPictureInPicture("account", () => {});
+  const transitions: unknown[][] = [];
+  h.exports.subscribeSystemPictureInPicture("account", (...args: unknown[]) => transitions.push(args));
+  let settled = false;
+  const pending = h.exports.enterSystemPictureInPicture("account").then((result: boolean) => { settled = true; return result; });
+  await new Promise(resolve => setImmediate(resolve));
+  h.emit("other", false, false, undefined, true);
+  h.emit("account", false, false, undefined, true);
+  assert.deepEqual(transitions, [[false, false, undefined, true]]);
+  assert.equal(settled, false);
+  native.resolve(true);
+  assert.equal(await pending, true);
 });
