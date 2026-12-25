@@ -8,7 +8,7 @@ import { integrationWorkerHost, type IntegrationTransport } from "../../../sdk/h
 
 let nativeIdentitySession: Session | undefined
 
-export function fetchOIDCBootstrap(serverUrl: string, options: RequestInit) {
+function identityTransport() {
   if (!nativeIdentitySession) {
     // This partition has no renderer. Chromium adds Fetch Metadata even to
     // main-process fetches, while the bootstrap endpoint requires a native request.
@@ -21,12 +21,45 @@ export function fetchOIDCBootstrap(serverUrl: string, options: RequestInit) {
       done({ requestHeaders: details.requestHeaders })
     })
   }
-  return nativeIdentitySession.fetch(`${serverUrl}/api/client/auth/oidc-bootstrap`, {
+  return nativeIdentitySession
+}
+
+export function fetchOIDCBootstrap(serverUrl: string, options: RequestInit) {
+  return identityTransport().fetch(`${serverUrl}/api/client/auth/oidc-bootstrap`, {
     ...options,
     method: "POST",
     credentials: "omit",
     redirect: "error",
   })
+}
+
+// Core has already pinned this URL to the current workspace issuer. Never use
+// the authenticated chat transport (or forward its bearer) for this exchange.
+export async function fetchDocumentCode(
+  operation: Parameters<IntegrationTransport>[0],
+  signal: AbortSignal,
+) {
+  const url = new URL(operation.url ?? "")
+  const { code, view_transaction } = operation.body ?? {}
+  if (
+    !["https:", "http:"].includes(url.protocol) ||
+    url.href !== url.origin + "/oidc/native-code" ||
+    operation.method !== "POST" ||
+    !operation.form ||
+    typeof code !== "string" ||
+    typeof view_transaction !== "string"
+  )
+    throw new Error("文档授权请求无效")
+  const response = await identityTransport().fetch(url.href, {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ code, view_transaction }).toString(),
+  })
+  if (!response.ok) throw new Error("文档登录失败，请重新连接")
+  return response.json()
 }
 
 export function createDesktopIntegrations(

@@ -35,7 +35,9 @@ let expired = false,
 const transactions = new Set();
 const paths = [];
 const result = Promise.withResolvers();
+const painted = Promise.withResolvers();
 let origin;
+let loginStart, cardStart, cardRequest, cardReady;
 const issuer = "https://identity.invalid";
 const bodyOf = async (request) => {
   let value = "";
@@ -51,6 +53,22 @@ try {
     try {
       const url = new URL(request.url, origin);
       paths.push(url.pathname);
+      if (url.pathname === "/favicon.ico") return response.writeHead(204).end();
+      if (!live && url.pathname === "/host/open") {
+        cardStart = performance.now();
+        const target = await client.documents.open({
+          integrationId: "magicdoc",
+          resourceId: "native",
+        });
+        response.end(target.url);
+        return;
+      }
+      if (!live && url.pathname === "/host/paint") {
+        cardReady = performance.now();
+        painted.resolve();
+        response.end("{}");
+        return;
+      }
       if (url.pathname === "/host/authorize") {
         const input = JSON.parse(await bodyOf(request));
         const value = await client.documents.reauthenticate(input);
@@ -64,6 +82,7 @@ try {
         return;
       }
       if (url.pathname === "/host/expire") {
+        if (!live) await painted.promise;
         expired = true;
         response.end("{}");
         return;
@@ -87,6 +106,8 @@ try {
         return;
       }
       if (url.pathname === "/studio/auth/login") {
+        loginStart ??= performance.now();
+        assert.equal(url.searchParams.get("next"), "/studio/");
         response.writeHead(303, {
           "Set-Cookie": "transaction=binding; Path=/; HttpOnly; SameSite=Lax",
           Location:
@@ -131,13 +152,18 @@ try {
         return;
       }
       response.setHeader("Content-Type", "text/html");
-      if (url.pathname === "/studio/docs/native")
-        response.setHeader(
-          "Set-Cookie",
-          "doc_session=initial; Path=/; HttpOnly; SameSite=Lax",
+      if (url.pathname === "/studio/") {
+        assert.ok(authenticated, "工作台首开必须已登录");
+        response.end(
+          '<!doctype html><title>工作台</title><script>if (window.top === window) requestAnimationFrame(() => requestAnimationFrame(() => fetch("/host/open").then(r => r.text()).then(url => location.replace(url))))</script>',
         );
+        return;
+      }
+      assert.equal(url.pathname, "/studio/docs/native");
+      cardRequest = performance.now();
+      assert.ok(authenticated, "文档首请求必须已登录");
       response.end(
-        '<!doctype html><meta name="viewport" content="width=device-width"><textarea id="draft">unsaved native draft</textarea><script>window.loadMarker="original-editor"</script><script src="/recovery.js"></script>',
+        '<!doctype html><meta name="viewport" content="width=device-width"><textarea id="draft">unsaved native draft</textarea><script>window.loadMarker="original-editor";requestAnimationFrame(()=>requestAnimationFrame(()=>fetch("/host/paint")))</script><script src="/recovery.js"></script>',
       );
     } catch (error) {
       result.reject(error);
@@ -362,7 +388,18 @@ try {
   if (live)
     assert.equal(live.exchanges(), 2, "one initial login and one recovery");
   else {
-    assert.equal(nativeExchanges, 1);
+    assert.equal(nativeExchanges, 2, "一次首开登录，一次过期恢复");
+    assert.equal(paths.filter((p) => p === "/studio/docs/native").length, 1);
+    assert.ok(cardReady > cardStart && cardStart > loginStart);
+    console.log(
+      platform,
+      "登录到工作台双帧（毫秒）",
+      Math.round(cardStart - loginStart),
+      "打开到文档请求（毫秒）",
+      Math.round(cardRequest - cardStart),
+      "打开到文档双帧回执（毫秒）",
+      Math.round(cardReady - cardStart),
+    );
     assert.equal(saved, "unsaved native draft");
     assert.equal(
       scripts,

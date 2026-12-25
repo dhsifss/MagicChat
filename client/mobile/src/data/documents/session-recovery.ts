@@ -11,6 +11,7 @@ type RecoveryOptions = {
   sdk: Promise<IntegrationClient>;
   currentPage(): string;
   inject(script: string): void;
+  onSession?(ready: boolean): void;
   authentication?: {
     open(url: string): void;
     navigate(url: string): void;
@@ -97,6 +98,8 @@ export class MobileDocumentSessionRecovery {
       !this.sender(from, data.page)
     )
       return true;
+    if (data.state === "ready" || data.state === "recovered") this.options.onSession?.(true);
+    if (data.state === "expired" || data.state === "stopped") this.options.onSession?.(false);
     if (data.state === "stopped") {
       this.close();
       return true;
@@ -145,6 +148,7 @@ export class MobileDocumentSessionRecovery {
         )) ||
       (url.origin === this.options.issuer && url.pathname === "/oidc/logout")
     ) {
+      this.options.onSession?.(false);
       this.close();
       return false;
     }

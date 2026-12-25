@@ -43,6 +43,7 @@ test("export context must match the authenticated workspace page and document", 
 
 function screenFixture(
   receiveWord: (...args: unknown[]) => Promise<void> = async () => {},
+  focused = true,
 ) {
   const source = readFileSync(
     new URL("../src/features/documents/documents-screen.tsx", import.meta.url),
@@ -94,6 +95,9 @@ function screenFixture(
   runInNewContext(code, {
     exports,
     useIntegrations: () => Promise.resolve({}),
+    useIsFocused: () => focused,
+    DocumentSurface: "DocumentSurface",
+    DelayedLoading: "DelayedLoading",
     Platform: { OS: "ios" },
     Crypto: { randomUUID: () => "test-recovery-bridge" },
     MobileDocumentSessionRecovery: class {
@@ -145,13 +149,25 @@ function screenFixture(
       ) => ({ type, props: { ...(props as object), children } }),
     },
   });
-  const tree = exports.DocumentsScreen();
-  const view = tree.props.children.find(
+  const tree = exports.DocumentsScreen().props.children[0];
+  const view = tree.props.children[1].props.children.find(
     (child: any) => child.type === "WebView",
   );
   assert.ok(view);
   return { view: view.props, downloads, alerts, wordMessages };
 }
+
+test("后台预热不触发文件下载、导出或提示", async () => {
+  const f = screenFixture(undefined, false);
+  for (const downloadUrl of [blob, editorOrigin + "/cache/files/example"]) {
+    f.view.onFileDownload({ nativeEvent: { downloadUrl } });
+  }
+  f.view.onMessage({
+    nativeEvent: { url: page, data: JSON.stringify(message) },
+  });
+  await Promise.resolve();
+  assert.equal(f.alerts.length + f.downloads.length + f.wordMessages.length, 0);
+});
 
 test("rich Word exports validate both native source forms and never become Markdown downloads", async () => {
   const wordPage = target.url + "/documents/document/" + id;

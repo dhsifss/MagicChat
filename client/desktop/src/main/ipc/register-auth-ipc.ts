@@ -14,13 +14,19 @@ export function registerAuthIpc({
   auth,
   getMainWindow,
   onSignOut,
+  onDocumentsEnabled,
 }: {
   handle: IpcRegistrar
   auth: AuthController
   getMainWindow: () => BrowserWindow | null
   onSignOut?: () => void
+  onDocumentsEnabled?: (targetId: string) => void
 }) {
-  handle(AUTH_CHANNELS.getInfo, (input) => auth.getInfo(input))
+  handle(AUTH_CHANNELS.getInfo, async (input) => {
+    const info = await auth.getInfo(input)
+    if (info.documentsEnabled && typeof input === "string") onDocumentsEnabled?.(input)
+    return info
+  })
   handle(AUTH_CHANNELS.getServer, () => auth.getServer())
   handle(AUTH_CHANNELS.getServers, () => auth.getServers())
   handle(AUTH_CHANNELS.restoreLastSession, () => auth.restoreLastSession())

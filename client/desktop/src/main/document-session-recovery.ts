@@ -10,6 +10,11 @@ import { documentProviderHeaders } from "../../../shared/standalone-documents"
 
 type Credentials = {
   assertCurrent(): Promise<void>
+  reauthenticate(
+    authorize: string,
+    transaction: string,
+    signal: AbortSignal,
+  ): Promise<{ callbackUrl: string }>
   bootstrap(authorize: string, transaction: string, issuer: string): Promise<{ code: string }>
 }
 type ProviderSession = { userId: string | null }
@@ -239,6 +244,10 @@ export class DocumentSessionRecovery {
       issuer: this.issuer,
       providerOrigins: [this.origin],
       assertCurrent: this.credentials.assertCurrent,
+      reauthenticate: (...args) => {
+        bootstrapped = true
+        return this.credentials.reauthenticate(...args)
+      },
       bootstrap: async (...args) => {
         bootstrapped = true
         return this.credentials.bootstrap(...args)

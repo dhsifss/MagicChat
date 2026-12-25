@@ -239,6 +239,21 @@ function fixture(
   };
 }
 
+test("原生页面提交后可补发就绪通知，不重复请求或复用过期会话", async () => {
+  const f = fixture();
+  await drain();
+  assert.equal(f.messages.length, 1);
+  f.runtime.start();
+  assert.deepEqual(f.messages.map((m) => m.state), ["ready", "ready"]);
+  assert.equal(f.calls.length, 1);
+  f.state = "expired";
+  await f.tick();
+  f.runtime.start();
+  assert.equal(f.messages.at(-1)?.state, "expired");
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.frames.length, 1);
+});
+
 test("mobile recovery retains the editor and draft while a cookie-sharing sandboxed iframe reauthenticates", async () => {
   const f = fixture();
   await drain();

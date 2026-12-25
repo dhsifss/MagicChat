@@ -809,6 +809,12 @@ void app.whenReady().then(async () => {
     handle: handleIpc,
     auth,
     getMainWindow: () => mainWindow,
+    onDocumentsEnabled: (targetId) => {
+      // Info is also available before sign-in; only a current account may warm.
+      void Promise.resolve()
+        .then(() => documentWorkspace.warm(auth.documentWorkspaceCredentials(targetId)))
+        .catch(() => undefined)
+    },
     onSignOut: () => {
       clearUnreadAttention()
       taskWindows.closeAll()

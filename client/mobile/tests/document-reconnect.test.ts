@@ -41,6 +41,9 @@ function fixture(dirty: boolean) {
     exports,
     dirty,
     sessionRecovery: null,
+    signedIn: { current: undefined },
+    setDisplayed() {},
+    setPresenting() {},
     loginEpoch: { current: 0 },
     fileExport: {
       reset: () => {

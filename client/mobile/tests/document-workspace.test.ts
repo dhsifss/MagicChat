@@ -68,7 +68,28 @@ test("resource cards retain the integration and reject unregistered providers in
     { integrationId: "magicdoc", resourceId: "d1" },
     sdk,
   );
-  assert.equal(source.uri, "https://docs.example/studio/docs/d1");
+  assert.equal(source.destination, "https://docs.example/studio/docs/d1");
+  assert.equal(
+    source.uri,
+    "https://docs.example/studio/auth/login?next=%2Fstudio%2Fdocs%2Fd1",
+  );
+  const list = await createDocumentWorkspaceSource(target, {}, sdk);
+  assert.equal(
+    list.uri,
+    "https://docs.example/studio/auth/login?next=%2Fstudio%2F",
+  );
+  const warm = await createDocumentWorkspaceSource(
+    target,
+    { integrationId: "magicdoc", resourceId: "d1" },
+    sdk,
+    list.workspace,
+  );
+  assert.equal(warm.uri, source.destination);
+  const changed = await createDocumentWorkspaceSource(target, {}, sdk, {
+    ...list.workspace,
+    identity_origin: "https://other.example",
+  });
+  assert.equal(changed.uri, list.uri);
   await assert.rejects(
     createDocumentWorkspaceSource(
       target,

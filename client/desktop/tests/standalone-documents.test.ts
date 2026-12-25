@@ -4,6 +4,7 @@ import {
   parseStandaloneDocuments,
   isStandaloneDocumentNavigation,
   documentProviderHeaders,
+  documentLoginURL,
   isStandaloneDocumentEditor,
   standaloneDocumentURL,
   DocumentIdentityNavigation,
@@ -13,6 +14,22 @@ const config = {
   origins: ["http://docs.internal"],
   identity_origin: "https://chat.example",
 }
+test("文档登录仅允许当前工作台或合法文档作为返回地址", () => {
+  const workspace = { ...config, integrations: ["docs"] }
+  assert.equal(documentLoginURL(config, config.url), config.url)
+  assert.equal(
+    new URL(documentLoginURL(workspace, config.url + "docs/card-1")).searchParams.get("next"),
+    "/studio/docs/card-1",
+  )
+  for (const invalid of [
+    "https://other.example/studio/",
+    config.url + "auth/callback",
+    config.url + "docs/a%2Fb",
+    config.url + "?redirect=other",
+  ]) {
+    assert.throws(() => documentLoginURL(workspace, invalid), /文档地址无效/)
+  }
+})
 test("third-party reauthentication is confined to the selected provider and callback", () => {
   const workspace = parseStandaloneDocuments({
     ...config,

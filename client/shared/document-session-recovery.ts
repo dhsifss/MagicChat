@@ -8,7 +8,9 @@ export function documentSessionRecoveryScript(
     if (window.top !== window || location.origin !== ${JSON.stringify(origin)}) return;
     const bridgeId = ${JSON.stringify(bridgeId)};
     const previous = window.__magicchatDocumentRecovery;
-    if (previous?.id === bridgeId) return;
+    // At document start the first ready message can precede the native URL
+    // commit. Re-announce on load end without starting another session probe.
+    if (previous?.id === bridgeId) { previous.report?.(); return; }
     previous?.close();
     const providerOrigin = location.origin;
     const originalFetch = window.fetch;
@@ -150,7 +152,10 @@ export function documentSessionRecoveryScript(
     for (const event of ['focus', 'online', 'pageshow']) window.addEventListener(event, check);
     document.addEventListener('visibilitychange', visible);
     window.addEventListener('magicchat-document-recovery', command);
-    window.__magicchatDocumentRecovery = { id: bridgeId, close };
+    const report = () => {
+      if (!stopped && account && healthySince && !pending && workspace()) send('ready');
+    };
+    window.__magicchatDocumentRecovery = { id: bridgeId, close, report };
     void check();
   })(); true;`;
 }

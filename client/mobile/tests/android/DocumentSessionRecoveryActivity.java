@@ -60,7 +60,7 @@ public final class DocumentSessionRecoveryActivity extends Activity {
         return authorize(request.getUrl().toString(), request.isForMainFrame());
       }
       @Override public void onPageFinished(WebView view, String url) {
-        loads++;
+        if (url.equals(fixture + "/studio/docs/native")) loads++;
         if (live && url.startsWith(config.optString("origin") + "/studio/")) web.evaluateJavascript(config.optString("script"), null);
       }
       @Override public void onReceivedSslError(WebView view, android.webkit.SslErrorHandler handler, android.net.http.SslError error) {
@@ -71,7 +71,7 @@ public final class DocumentSessionRecoveryActivity extends Activity {
       }
     });
     setContentView(web);
-    web.loadUrl(live ? config.optString("documentURL") : fixture + "/studio/docs/native");
+    web.loadUrl(live ? config.optString("documentURL") : fixture + "/studio/auth/login?next=%2Fstudio%2F");
     web.postDelayed(() -> finishResult(false, "Android WebView recovery timed out"), live ? 150000 : 40000);
   }
 
@@ -138,7 +138,7 @@ public final class DocumentSessionRecoveryActivity extends Activity {
 
   private boolean authorize(String url, boolean mainFrame) {
     if (!"/oidc/authorize".equals(android.net.Uri.parse(url).getPath())) return false;
-    final boolean initial = live && mainFrame;
+    final boolean initial = mainFrame;
     if (!initial && (requestID.isEmpty() || mainFrame)) { finishResult(false, "Recovery did not remain in Android iframe"); return true; }
     final String transaction = initial ? "initial-" + java.util.UUID.randomUUID() : requestID;
     new Thread(() -> {

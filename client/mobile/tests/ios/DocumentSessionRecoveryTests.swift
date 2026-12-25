@@ -40,7 +40,7 @@ final class DocumentSessionRecoveryTests: UIResponder, UIApplicationDelegate, WK
     window = UIWindow(frame: UIScreen.main.bounds)
     window?.rootViewController = controller
     window?.makeKeyAndVisible()
-    web.load(URLRequest(url: URL(string: live ? config["documentURL"]! : fixture + "/studio/docs/native")!))
+    web.load(URLRequest(url: URL(string: live ? config["documentURL"]! : fixture + "/studio/auth/login?next=%2Fstudio%2F")!))
   }
 
   func command(_ action: String, _ extra: [String: String] = [:]) {
@@ -97,7 +97,7 @@ final class DocumentSessionRecoveryTests: UIResponder, UIApplicationDelegate, WK
     }
     interceptedAuthorizations.insert(url.absoluteString)
     decisionHandler(.cancel)
-    let initial = live && navigationAction.targetFrame?.isMainFrame != false
+    let initial = navigationAction.targetFrame?.isMainFrame != false
     guard initial || (!requestID.isEmpty && navigationAction.targetFrame?.isMainFrame == false) else {
       finish(false, "Recovery did not remain in the temporary iframe"); return
     }
@@ -118,7 +118,9 @@ final class DocumentSessionRecoveryTests: UIResponder, UIApplicationDelegate, WK
     }.resume()
   }
 
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loads += 1 }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if webView.url?.path == "/studio/docs/native" { loads += 1 }
+  }
   func webView(_ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge, completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
     // Test-only trust for the explicitly configured LAN provider certificate.
     if live, challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,

@@ -26,15 +26,22 @@ export function documentIdentity(
   options: {
     issuer: string
     providerOrigins: string[]
+    reauthenticate?(
+      authorize: string,
+      transaction: string,
+      signal: AbortSignal,
+    ): Promise<{ callbackUrl: string }>
     bootstrap(authorize: string, transaction: string, issuer: string): Promise<{ code: string }>
     assertCurrent(): Promise<void>
     onFailure(): void
   },
 ) {
   let active = false
+  const controller = new AbortController()
   let disposed = false
   let resumed: string | undefined
   let consuming = false
+  let pending: Promise<void> | undefined
   const navigate = (event: Electron.Event, raw: string) => {
     let url: URL
     try {
@@ -48,21 +55,36 @@ export function documentIdentity(
       return
     }
     if (url.origin !== options.issuer || url.pathname !== "/oidc/authorize") return
-    event.preventDefault()
-    if (active || disposed) return
     try {
       if (
         !options.providerOrigins.includes(
           new URL(url.searchParams.get("redirect_uri") ?? "").origin,
         )
       )
-        return
+        return event.preventDefault()
     } catch {
-      return
+      return event.preventDefault()
     }
+    // Explicit reauthentication still requires the issuer's interactive UI.
+    if (
+      options.reauthenticate &&
+      (url.searchParams.has("max_age") || url.searchParams.get("prompt") === "login")
+    )
+      return
+    event.preventDefault()
+    if (active || disposed) return
     active = true
-    void (async () => {
+    pending = (async () => {
       const transaction = randomUUID()
+      // Ordinary document login uses the same native exchange as meetings.
+      if (options.reauthenticate) {
+        const { callbackUrl } = await options.reauthenticate(raw, transaction, controller.signal)
+        await options.assertCurrent()
+        if (disposed || contents.isDestroyed()) throw new Error("文档已关闭")
+        await loadDocumentPage(contents, callbackUrl)
+        active = false
+        return
+      }
       const grant = await options.bootstrap(raw, transaction, options.issuer)
       await options.assertCurrent()
       if (disposed || contents.isDestroyed()) return
@@ -79,7 +101,8 @@ export function documentIdentity(
         ],
         extraHeaders: "Content-Type: application/x-www-form-urlencoded",
       })
-    })().catch(() => {
+    })()
+    void pending.catch(() => {
       active = false
       resumed = undefined
       consuming = false
@@ -89,6 +112,9 @@ export function documentIdentity(
   contents.on("will-navigate", navigate)
   contents.on("will-redirect", navigate)
   return {
+    get pending() {
+      return pending
+    },
     get isAuthorizing() {
       return active
     },
@@ -100,6 +126,7 @@ export function documentIdentity(
     },
     close() {
       disposed = true
+      controller.abort()
       contents.removeListener("will-navigate", navigate)
       contents.removeListener("will-redirect", navigate)
     },

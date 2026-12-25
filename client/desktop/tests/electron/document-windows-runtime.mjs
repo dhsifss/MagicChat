@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, webContents } from "electron"
 import { createServer } from "node:http"
 import assert from "node:assert/strict"
 import { DocumentWorkspace } from "./workspace.mjs"
-import { fetchOIDCBootstrap } from "./integrations.mjs"
+import { fetchOIDCBootstrap, fetchDocumentCode } from "./integrations.mjs"
 app.setPath("userData", new URL("./profile", import.meta.url).pathname)
 app.on("window-all-closed", () => {})
 let server, main, workspace
@@ -24,13 +24,15 @@ void (async () => {
     let savedDraft = ""
     let currentAccount = true
     let bootstrapBarrier
-    const authorize = "/oidc/authorize?redirect_uri="
+    const authorize = "/oidc/authorize?client_id=docs&state=fixture-state&redirect_uri="
+    let next
     server = createServer(async (req, res) => {
       const url = new URL(req.url, "http://fixture")
       const providerCookie = /(?:^|;\s*)doc_session=([^;]+)/.exec(req.headers.cookie || "")?.[1]
       const authenticated = !providerExpired && providerCookies.has(providerCookie)
       received.push({ path: url.pathname, headers: req.headers })
       if (url.pathname === "/studio/auth/login") {
+        next = url.searchParams.get("next")
         res.writeHead(303, {
           Location: authorize + encodeURIComponent(origin + "/studio/auth/callback"),
         })
@@ -115,7 +117,7 @@ void (async () => {
         res.end('{"code":"fixture-code"}')
         return
       }
-      if (url.pathname === "/oidc/native-session") {
+      if (url.pathname === "/oidc/native-code") {
         let body = ""
         for await (const chunk of req) body += chunk
         const form = new URLSearchParams(body)
@@ -126,10 +128,11 @@ void (async () => {
           res.writeHead(400).end()
           return
         }
-        res.writeHead(303, {
-          Location: authorize + encodeURIComponent(origin + "/studio/auth/callback"),
-        })
-        res.end()
+        assert.equal(req.headers.authorization, undefined)
+        assert.equal(req.headers.cookie, undefined)
+        assert.equal(req.headers.origin, undefined)
+        assert.equal(req.headers["sec-fetch-site"], undefined)
+        res.end(JSON.stringify({ code: "provider-code", state: "fixture-state" }))
         return
       }
       if (url.pathname === "/oidc/authorize") {
@@ -141,13 +144,14 @@ void (async () => {
         return
       }
       if (url.pathname === "/studio/auth/callback") {
+        assert.equal(url.searchParams.get("code"), "provider-code")
         providerExpired = false
         if (accountAfterAuthorization) providerAccount = accountAfterAuthorization
         providerCookies.clear()
         const freshCookie = "provider-cookie-" + ++providerCookieVersion
         providerCookies.add(freshCookie)
         res.writeHead(303, {
-          Location: "/studio/",
+          Location: next,
           "Set-Cookie": "doc_session=" + freshCookie + "; Path=/",
         })
         res.end()
@@ -158,7 +162,7 @@ void (async () => {
         url.pathname === "/studio/"
           ? authenticated
             ? '<!doctype html><title>Document list</title><input id="search" value="retained search"><a id="existing" href="/studio/docs/existing">Open existing</a><script src="/studio/app.js"></script>'
-            : '<!doctype html><script>location.replace("/studio/auth/login")</script>'
+            : "<!doctype html><title>Guest</title><button>登录</button>"
           : '<!doctype html><title>Document fixture</title><textarea id="draft"></textarea><script src="/studio/app.js"></script>',
       )
     })
@@ -177,6 +181,21 @@ void (async () => {
       userId: "alice",
       assertCurrent: async () => {
         if (!currentAccount) throw new Error("Account changed")
+      },
+      reauthenticate: async (authorize, transaction, signal) => {
+        const grant = await credentials.bootstrap(authorize, transaction)
+        await credentials.assertCurrent()
+        const code = await fetchDocumentCode(
+          {
+            action: "external",
+            url: origin + "/oidc/native-code",
+            method: "POST",
+            form: true,
+            body: { code: grant.code, view_transaction: transaction },
+          },
+          signal,
+        )
+        return { callbackUrl: origin + "/studio/auth/callback?" + new URLSearchParams(code) }
       },
       bootstrap: async (authorizeUrl, transaction) => {
         const response = await fetchOIDCBootstrap(origin, {
@@ -205,16 +224,20 @@ void (async () => {
     // If bootstrap fails after the page initially loads, stop covering the
     // renderer with an empty native view; reopening must run the login again.
     rejectBootstrap = true
-    await workspace.open(credentials, { bounds })
+    await assert.rejects(workspace.open(credentials, { bounds }), /bootstrap rejected/)
     await waitFor(() => main.contentView.children.length === 0, "failed login hid no view")
     workspace.layout(credentials.targetId, bounds)
     assert.equal(main.contentView.children.length, 0, "layout events must not cover the retry UI")
     rejectBootstrap = false
+    await workspace.warm(credentials)
+    assert.equal(main.contentView.children.length, 0, "warmup must not cover chat")
+    const listStart = performance.now()
     await workspace.open(credentials, { bounds })
     assert.equal(BrowserWindow.getAllWindows().length, 1, "module list stays in main window")
     assert.equal(main.contentView.children.length, 1)
     const list = main.contentView.children[0].webContents
     await waitFor(() => list.getTitle() === "Document list", "native sign-in did not render list")
+    console.log("预热后打开工作台（毫秒）", Math.round(performance.now() - listStart))
     assert.equal(list.getURL(), origin + "/studio/")
     await list.executeJavaScript('document.querySelector("#existing").click()', true)
     await waitFor(
@@ -252,7 +275,23 @@ void (async () => {
       "async creation popup did not navigate",
     )
     for (const resourceId of ["one", "two"]) {
+      const start = performance.now()
       await workspace.open(credentials, { integrationId: "docs", resourceId, bounds })
+      const request = received.find((r) => r.path === "/studio/docs/" + resourceId)
+      assert.ok(
+        request?.headers.cookie?.includes("doc_session="),
+        "the first card request must be signed in",
+      )
+      const card = BrowserWindow.getAllWindows().find(
+        (w) => w.contentView.children[0]?.webContents.getURL() === origin + request.path,
+      )
+      assert.ok(card?.isVisible())
+      const editor = card.contentView.children[0].webContents
+      const painted = await editor.executeJavaScript(
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(!!document.querySelector("#draft") && !window.locked))))',
+      )
+      assert.ok(painted, "文档应可编辑而非显示访客页")
+      console.log("卡片到编辑器双帧回执（毫秒）", Math.round(performance.now() - start))
       assert.equal(main.contentView.children.length, 1, "card must not replace embedded list")
       assert.equal(main.webContents.getURL(), chatURL, "chat route must stay unchanged")
       assert.equal(list.getURL(), origin + "/studio/")
@@ -410,6 +449,16 @@ void (async () => {
     assert.equal(main.isDestroyed(), false)
     const bootstrapCount = () =>
       received.filter((r) => r.path === "/api/client/auth/oidc-bootstrap").length
+    const beforeCold = bootstrapCount()
+    const coldStart = performance.now()
+    await workspace.open(credentials, { integrationId: "docs", resourceId: "cold", bounds })
+    assert.equal(bootstrapCount(), beforeCold + 1)
+    assert.equal(next, "/studio/docs/cold")
+    assert.ok(received.find((r) => r.path === next)?.headers.cookie?.includes("doc_session="))
+    assert.equal(main.contentView.children.length, 0)
+    assert.ok(!received.some((r) => ["/oidc/authorize", "/oidc/native-session"].includes(r.path)))
+    console.log("冷启动卡片到窗口打开（毫秒）", Math.round(performance.now() - coldStart))
+    workspace.closeAll()
     const openFresh = async () => {
       providerExpired = false
       providerAccount = "provider-alice"
@@ -424,6 +473,112 @@ void (async () => {
       contents.emit("focus")
       await new Promise((resolve) => setTimeout(resolve, 100))
       return contents
+    }
+    // A warm view may fail a later login after its original opening resolved,
+    // both before first activation and after being hidden behind another section.
+    for (const activateFirst of [false, true]) {
+      await workspace.warm(credentials)
+      const warmed = webContents
+        .getAllWebContents()
+        .find((contents) => contents.getURL() === origin + "/studio/")
+      assert.ok(warmed)
+      if (activateFirst) {
+        await workspace.open(credentials, { bounds })
+        workspace.layout(credentials.targetId, null)
+      }
+      const beforeFailure = bootstrapCount()
+      rejectBootstrap = true
+      try {
+        await warmed.loadURL(origin + "/studio/auth/login?next=%2Fstudio%2F").catch(() => {})
+        await waitFor(() => bootstrapCount() === beforeFailure + 1, "background login did not run")
+        // The rejected native exchange finishes after the navigation is cancelled.
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      } finally {
+        rejectBootstrap = false
+      }
+      assert.equal(main.contentView.children.length, 0, "background failure must not reveal a view")
+      const beforeReopen = bootstrapCount()
+      await workspace.open(credentials, { bounds })
+      assert.equal(bootstrapCount(), beforeReopen + 1, "returning must retry the failed warm login")
+      assert.equal(main.contentView.children[0].webContents, warmed, "retry reuses the warm view")
+      assert.equal(warmed.getTitle(), "Document list")
+      workspace.closeAll()
+    }
+    // List reconnect failures must preserve popup policies and cookies both
+    // with and without another card retaining the shared request dispatcher.
+    for (const withCard of [false, true]) {
+      const reconnectList = await openFresh()
+      await reconnectList.executeJavaScript(
+        'window.open("/studio/docs/reconnect", "_blank", "noopener"); undefined',
+        true,
+      )
+      await waitFor(
+        () =>
+          BrowserWindow.getAllWindows().some(
+            (w) => w.webContents.getURL() === origin + "/studio/docs/reconnect",
+          ),
+        "reconnect popup did not open",
+      )
+      const editorWindow = BrowserWindow.getAllWindows().find(
+        (w) => w.webContents.getURL() === origin + "/studio/docs/reconnect",
+      )
+      const editor = editorWindow.webContents
+      await waitFor(
+        async () => await editor.executeJavaScript("typeof window.saveDraft === 'function'"),
+        "reconnect popup did not initialize",
+      )
+      const editorMarker = await editor.executeJavaScript(
+        "document.querySelector('#draft').value = 'Draft survives list failure'; window.loadMarker",
+      )
+      const partition = editor.session
+      if (withCard)
+        await workspace.open(credentials, { integrationId: "docs", resourceId: "retained", bounds })
+      providerExpired = true
+      rejectBootstrap = true
+      try {
+        await reconnectList.loadURL(origin + "/studio/auth/login?next=%2Fstudio%2F").catch(() => {})
+        await waitFor(() => main.contentView.children.length === 0, "list login did not fail")
+        await assert.rejects(workspace.open(credentials, { bounds }), /bootstrap rejected/)
+      } finally {
+        rejectBootstrap = false
+      }
+      await waitFor(() => reconnectList.isDestroyed(), "failed list was not destroyed")
+      assert.equal(editorWindow.isDestroyed(), false, "list failure must preserve editors")
+      const beforeRetry = bootstrapCount()
+      await workspace.open(credentials, { bounds })
+      const replacementList = main.contentView.children[0].webContents
+      assert.equal(replacementList.session, partition, "retry must reuse the editor partition")
+      assert.equal(replacementList.getTitle(), "Document list", "retry must not show a guest list")
+      assert.equal(bootstrapCount(), beforeRetry + 1, "retry must authenticate after login failure")
+      assert.equal(providerExpired, false)
+      assert.equal(await editor.executeJavaScript("window.loadMarker"), editorMarker)
+      await editor.executeJavaScript("window.saveDraft()")
+      assert.equal(savedDraft, "Draft survives list failure")
+      assert.equal(
+        await editor.executeJavaScript(
+          'fetch("/api/client/info").then(() => "allowed", () => "blocked")',
+        ),
+        "blocked",
+        "surviving popup must retain its request policy",
+      )
+      const requests = received.filter((r) => r.path === "/studio/content/draft")
+      assert.ok(requests.at(-1).headers.cookie?.includes("doc_session="))
+      assert.equal(requests.at(-1).headers.authorization, undefined)
+      assert.ok(!requests.at(-1).headers.cookie.includes("user_session="))
+      editorWindow.destroy()
+      if (withCard) {
+        const card = BrowserWindow.getAllWindows().find(
+          (w) =>
+            w.contentView.children[0]?.webContents.getURL() === origin + "/studio/docs/retained",
+        )
+        await card.contentView.children[0].webContents.executeJavaScript("window.saveDraft()")
+        assert.ok((await partition.cookies.get({ name: "doc_session" })).length)
+      }
+      workspace.closeAll()
+      await waitFor(
+        async () => (await partition.cookies.get({ name: "doc_session" })).length === 0,
+        "closing the last editor must clear its partition",
+      )
     }
     // A provider account change is not an expired session to repair.
     const changed = await openFresh()
@@ -485,7 +640,7 @@ void (async () => {
 
     const closing = await openFresh()
     before = bootstrapCount()
-    const consumed = received.filter((r) => r.path === "/oidc/native-session").length
+    const consumed = received.filter((r) => r.path === "/oidc/native-code").length
     let release
     bootstrapBarrier = new Promise((resolve) => {
       release = resolve
@@ -502,7 +657,7 @@ void (async () => {
     )
     await new Promise((resolve) => setTimeout(resolve, 100))
     assert.equal(
-      received.filter((r) => r.path === "/oidc/native-session").length,
+      received.filter((r) => r.path === "/oidc/native-code").length,
       consumed,
       "a late grant must not be consumed after closing the account workspace",
     )

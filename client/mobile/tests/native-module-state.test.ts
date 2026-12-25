@@ -36,6 +36,7 @@ function component(
   const exports: any = {};
   runInNewContext(code, {
     exports,
+    usePathname: () => "/",
     ...environment,
     Context: { Provider: "Provider" },
     CallHost: "CallHost",
@@ -121,6 +122,7 @@ test("native document module retains an open workspace when disabled and isolate
     "../src/features/documents/documents-screen.tsx",
     "DocumentsScreen",
     {
+      useIsFocused: () => true,
       useAuth: () => ({ generation }),
       useAuthenticatedSession: () => target,
       useIntegrationModules: () => ({ documentsEnabled: enabled }),
@@ -150,4 +152,36 @@ test("native document module retains an open workspace when disabled and isolate
   const current = render().props.key;
   params = { integrationId: "magicdoc", resourceId: "another-document" };
   assert.notEqual(render().props.key, current);
+});
+
+test("首张卡片复用预载的 WebView，后续文档使用独立编辑状态", () => {
+  let focused = false;
+  let pathname = "/qr-webview";
+  let params: Record<string, string> = {};
+  const render = component(
+    "../src/features/documents/documents-screen.tsx",
+    "DocumentsScreen",
+    {
+      useIsFocused: () => focused,
+      usePathname: () => pathname,
+      Platform: { OS: "android" },
+      useAuth: () => ({ generation: 1 }),
+      useAuthenticatedSession: () => ({
+        id: "chat",
+        url: "https://chat.test",
+        userId: "alice",
+      }),
+      useIntegrationModules: () => ({ documentsEnabled: true }),
+      useLocalSearchParams: () => params,
+    },
+  );
+  assert.equal(render(), null);
+  pathname = "/";
+  const warm = render().props.key;
+  focused = true;
+  params = { integrationId: "docs", resourceId: "one" };
+  assert.equal(render().props.key, warm);
+  assert.equal(render().props.key, warm);
+  params = { integrationId: "docs", resourceId: "two" };
+  assert.notEqual(render().props.key, warm);
 });

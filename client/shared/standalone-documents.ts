@@ -188,6 +188,30 @@ export function standaloneDocumentURL(
   return new URL(`docs/${target.resourceId}`, config.url).href;
 }
 
+// Start a provider-owned transaction before loading the guest application.
+// Only a validated workspace path may become the post-login destination.
+export function documentLoginURL(
+  config: StandaloneDocuments,
+  destination: string,
+) {
+  const target = new URL(destination);
+  if (
+    target.origin !== new URL(config.url).origin ||
+    target.username ||
+    target.password ||
+    target.search ||
+    target.hash ||
+    !/^\/studio\/(?:docs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127})?$/.test(
+      target.pathname,
+    )
+  )
+    throw new Error("文档地址无效");
+  if (!config.integrations?.length) return target.href;
+  const login = new URL("/studio/auth/login", target.origin);
+  login.searchParams.set("next", target.pathname);
+  return login.href;
+}
+
 export function isStandaloneDocumentNavigation(
   raw: string,
   config: StandaloneDocuments,

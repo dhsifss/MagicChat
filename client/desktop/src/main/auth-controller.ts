@@ -1,4 +1,4 @@
-import { createDesktopIntegrations, fetchOIDCBootstrap } from "./integration-sdk"
+import { createDesktopIntegrations, fetchOIDCBootstrap, fetchDocumentCode } from "./integration-sdk"
 import type { IntegrationClient } from "../../../sdk/typescript/integrations"
 import { randomUUID } from "node:crypto"
 import { BrowserWindow, type Session } from "electron"
@@ -1080,6 +1080,12 @@ export class AuthController {
     }
     const client = createDesktopIntegrations(target, async (operation, signal) => {
       assertCurrent()
+      if (operation.action === "external") {
+        const result = await fetchDocumentCode(operation, signal)
+        assertCurrent()
+        return result
+      }
+      if (operation.action !== "chat") throw new Error("unsupported_host")
       const send = async (token: string) => {
         assertCurrent()
         const options: RequestInit = {
@@ -1134,6 +1140,8 @@ export class AuthController {
       serverUrl: active.server.url,
       userId: active.user.id,
       workspace: async () => (await current()).documents.workspace(),
+      reauthenticate: async (authorizeUrl: string, transaction: string, signal: AbortSignal) =>
+        (await current()).documents.reauthenticate({ authorizeUrl, transaction }, { signal }),
       launch: async () => (await current()).meetings.launch(),
       openMeeting: async (path?: string, params?: Record<string, string>) =>
         (await current()).meetings.open({ path, params }),

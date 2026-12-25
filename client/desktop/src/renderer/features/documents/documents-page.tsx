@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { AlertCircleIcon, File01Icon, Loading03Icon } from "@hugeicons/core-free-icons"
+import { AlertCircleIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@/components/icons/hugeicons-icon"
 import { Button } from "@/components/ui/button"
 import type { OpenDocumentDetail } from "./document-navigation"
@@ -94,44 +94,26 @@ export function DocumentsPage({
       aria-label="文档工作区"
       className="flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center bg-background"
     >
-      <div className="flex w-full max-w-sm flex-col items-center gap-5 p-6 text-center">
-        <div
-          role={error ? "alert" : "status"}
-          aria-atomic="true"
-          className="flex w-full flex-col items-center gap-5"
-        >
-          <div className="relative" aria-hidden="true">
+      {/* The native provider view owns the opening animation. */}
+      {error && (
+        <div className="flex w-full max-w-sm flex-col items-center gap-5 p-6 text-center">
+          <div role="alert" aria-atomic="true" className="flex w-full flex-col items-center gap-5">
             <div
-              className={`flex size-16 items-center justify-center rounded-2xl ${
-                error ? "bg-destructive/10 text-destructive" : "bg-xgui-brand/10 text-xgui-brand"
-              }`}
+              aria-hidden="true"
+              className="flex size-16 items-center justify-center rounded-2xl bg-destructive/10 text-destructive"
             >
-              <HugeiconsIcon icon={error ? AlertCircleIcon : File01Icon} className="size-8" />
+              <HugeiconsIcon icon={AlertCircleIcon} className="size-8" />
             </div>
-            {!error && (
-              <span className="absolute -right-1 -bottom-1 flex size-6 items-center justify-center rounded-full bg-background text-xgui-brand shadow-xs ring-4 ring-background">
-                <HugeiconsIcon
-                  icon={Loading03Icon}
-                  className="size-3.5 animate-spin motion-reduce:animate-none"
-                />
-              </span>
-            )}
+            <div className="flex w-full flex-col gap-2">
+              <h2 className="text-base font-medium text-foreground">暂时无法打开文档</h2>
+              <p className="text-sm/relaxed break-words text-muted-foreground">{error}</p>
+            </div>
           </div>
-          <div className="flex w-full flex-col gap-2">
-            <h2 className="text-base font-medium text-foreground">
-              {error ? "暂时无法打开文档" : "正在打开文档"}
-            </h2>
-            <p className="text-sm/relaxed break-words text-muted-foreground">
-              {error || "正在连接 MagicDoc，请稍候"}
-            </p>
-          </div>
-        </div>
-        {error && (
           <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
             重新连接
           </Button>
-        )}
-      </div>
+        </div>
+      )}
     </section>
   )
 }

@@ -5,6 +5,7 @@ import {
   parseStandaloneDocuments,
   isStandaloneDocumentNavigation,
   documentProviderHeaders,
+  documentLoginURL,
   isStandaloneDocumentEditor,
   isDocumentIdentityLoginAction,
   standaloneDocumentURL,
@@ -12,7 +13,7 @@ import {
   isDocumentIdentityNavigation,
   type StandaloneDocuments,
 } from "../../../shared/standalone-documents"
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import {
   WebContentsView,
   dialog,
@@ -20,6 +21,8 @@ import {
   session,
   BrowserWindow,
   type WebContents,
+  type OnBeforeSendHeadersListenerDetails,
+  type BeforeSendResponse,
 } from "electron"
 import { documentWorkspaceThemeScript, type DocumentTheme } from "../../../shared/document-theme"
 import { documentOfficeThemeScript } from "../../../shared/document-office-theme"
@@ -35,6 +38,11 @@ type Credentials = {
   serverUrl: string
   userId: string
   assertCurrent: () => Promise<void>
+  reauthenticate: (
+    authorize: string,
+    transaction: string,
+    signal: AbortSignal,
+  ) => Promise<{ callbackUrl: string }>
   bootstrap: (
     authorizeUrl: string,
     transaction: string,
@@ -43,6 +51,65 @@ type Credentials = {
   workspace: () => Promise<unknown>
 }
 export type WorkspaceBounds = { x: number; y: number; width: number; height: number }
+
+type HeaderHandler = (
+  details: OnBeforeSendHeadersListenerDetails,
+  done: (result: BeforeSendResponse) => void,
+) => void
+
+// Electron allows just one header listener per partition. Dispatch by view ID
+// so opening a card cannot replace another editor's request policy.
+function createDocumentBrowser(config: StandaloneDocuments, credentials: Credentials) {
+  const isolated = session.fromPartition("documents-" + randomUUID())
+  const recovery = new DocumentSessionRecovery(
+    config.url,
+    config.identity_origin,
+    isolated,
+    credentials,
+  )
+  const handlers = new Map<number, HeaderHandler>()
+  isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+  isolated.webRequest.onBeforeSendHeaders((details, done) => {
+    const response = recovery.request(details)
+    if (response) return done(response)
+    const handler =
+      details.webContentsId === undefined ? undefined : handlers.get(details.webContentsId)
+    if (handler) handler(details, done)
+    else done({ cancel: true })
+  })
+  let ready: Promise<void> | undefined
+  return {
+    isolated,
+    recovery,
+    handlers,
+    invalidate() {
+      // Editors may retain this partition after the failed list is removed.
+      // Its replacement must enter login again rather than load a guest list.
+      ready = undefined
+    },
+    async open(destination: string, load: (url: string) => Promise<void>) {
+      // The provider owns a single pending browser transaction. Concurrent
+      // windows must wait for that transaction, not start competing logins.
+      if (ready) {
+        await ready
+        return load(destination)
+      }
+      const opening = load(documentLoginURL(config, destination))
+      ready = opening
+      try {
+        await opening
+      } catch (error) {
+        if (ready === opening) ready = undefined
+        throw error
+      }
+    },
+    dispose() {
+      recovery.close()
+      isolated.webRequest.onBeforeSendHeaders(null)
+      void isolated.clearStorageData().catch(() => undefined)
+    },
+  }
+}
 
 export class DocumentWorkspace {
   private resources = new Map<
@@ -53,6 +120,7 @@ export class DocumentWorkspace {
     }
   >()
   private generation = 0
+  private warming = false
   private themeRevision = 0
   private entry: {
     targetId: string
@@ -61,6 +129,7 @@ export class DocumentWorkspace {
     view: WebContentsView
     opening: Promise<void>
     openPage: (url: string) => Promise<void>
+    openLogin: (url: string) => Promise<void>
     identityFailed: boolean
     attached: boolean
     dirty: boolean
@@ -71,15 +140,30 @@ export class DocumentWorkspace {
     private readonly preloadPath: string,
     private readonly getTheme: () => Promise<DocumentTheme> = async () => "system",
     private readonly resourceWindow = false,
+    private readonly browsers = new Map<string, ReturnType<typeof createDocumentBrowser>>(),
   ) {}
+  async warm(credentials: Credentials) {
+    if (this.entry || this.warming || this.resourceWindow) return
+    this.warming = true
+    try {
+      await this.open(credentials, { bounds: { x: 0, y: 0, width: 0, height: 0 } }, true)
+    } finally {
+      this.warming = false
+    }
+  }
   async open(
     credentials: Credentials,
     input: DocumentWorkspaceTarget & { bounds: WorkspaceBounds },
+    warm = false,
   ) {
     if (!this.resourceWindow && (input.resourceId || input.documentId))
       return this.openResource(credentials, input)
     documentWorkspaceEntry(credentials.serverUrl, input)
+    const generation = this.generation
     const standalone = parseStandaloneDocuments(await credentials.workspace())
+    await credentials.assertCurrent()
+    if (generation !== this.generation) throw new Error("账号已切换，请重新打开文档")
+    if (warm && (this.entry || !standalone.integrations?.length)) return null
     const providerURL = standaloneDocumentURL(standalone, input)
     const url = providerURL
     const resourcePath = documentWorkspacePath(input)
@@ -107,7 +191,7 @@ export class DocumentWorkspace {
       const entry = this.entry
       if (entry.identityFailed) {
         entry.identityFailed = false
-        entry.opening = entry.openPage(providerURL)
+        entry.opening = entry.openLogin(providerURL)
       }
       this.layout(credentials.targetId, input.bounds)
       try {
@@ -130,13 +214,32 @@ export class DocumentWorkspace {
         if ((error as { code?: string })?.code === "ERR_ABORTED") return null
         // Remove the failed native view so the renderer's error and reconnect
         // button are visible. A retry will bootstrap a fresh account view.
-        if (this.entry === entry) this.closeAll()
+        if (this.entry === entry) this.clearEntry()
         throw error
       }
       return null
     }
-    const partition = `documents-${createHash("sha256").update(credentials.serverUrl).update("\0").update(credentials.userId).digest("hex")}-${randomUUID()}`
-    const isolated = session.fromPartition(partition)
+    const browserKey = JSON.stringify([
+      credentials.targetId,
+      credentials.serverUrl,
+      credentials.userId,
+      standalone,
+    ])
+    let browser = this.browsers.get(browserKey)
+    if (!browser) {
+      browser = createDocumentBrowser(standalone, credentials)
+      this.browsers.set(browserKey, browser)
+    }
+    const { isolated, recovery, handlers } = browser
+    const releaseHandler = (id: number) => {
+      handlers.delete(id)
+      // A failed list reconnect leaves provider editors alive in this partition.
+      // Dispose only after the last list, card or popup releases its policy.
+      if (!handlers.size && this.browsers.get(browserKey) === browser) {
+        browser.dispose()
+        this.browsers.delete(browserKey)
+      }
+    }
     const identityNavigation = new DocumentIdentityNavigation(standalone)
     const serverOrigin = new URL(credentials.serverUrl).origin
     let workspaceOrigin = serverOrigin
@@ -150,12 +253,7 @@ export class DocumentWorkspace {
         webSecurity: true,
       },
     })
-    const recovery = new DocumentSessionRecovery(
-      standalone.url,
-      standalone.identity_origin,
-      isolated,
-      credentials,
-    )
+    const viewId = view.webContents.id
     const popups = new Map<
       number,
       { contents: WebContents; identity: DocumentIdentityNavigation }
@@ -163,16 +261,21 @@ export class DocumentWorkspace {
     const nativeIdentity = documentIdentity(view.webContents, {
       issuer: standalone.identity_origin,
       providerOrigins: standalone.origins,
+      reauthenticate: credentials.reauthenticate,
       bootstrap: credentials.bootstrap,
       assertCurrent: credentials.assertCurrent,
       onFailure: () => {
+        browser.invalidate()
         if (this.entry !== entry || window.isDestroyed()) return
         const message = "文档自动登录失败，请重新连接"
         if (this.resourceWindow) {
           void dialog.showMessageBox(window, { type: "error", message }).catch(() => undefined)
           return
         }
+        // Detached warm views still need to retry login when opened again.
+        // Only the user-facing failure notification is suppressed in the background.
         entry.identityFailed = true
+        if (warm && !entry.attached) return
         this.layout(entry.targetId, null)
         window.webContents.send(DESKTOP_CHANNELS.documentOpenFailed, {
           targetId: entry.targetId,
@@ -180,16 +283,11 @@ export class DocumentWorkspace {
         })
       },
     })
-    isolated.webRequest.onBeforeSendHeaders(async (details, done) => {
+    const headers: HeaderHandler = (details, done) => {
       try {
-        const recoveryRequest = recovery.request(details)
-        if (recoveryRequest) {
-          done(recoveryRequest)
-          return
-        }
         const request = new URL(details.url)
         if (
-          details.webContentsId === view.webContents.id &&
+          details.webContentsId === viewId &&
           details.resourceType === "mainFrame" &&
           nativeIdentity.consume(details.url, details.method)
         ) {
@@ -199,7 +297,7 @@ export class DocumentWorkspace {
           done({ requestHeaders: details.requestHeaders })
           return
         }
-        if (details.webContentsId !== view.webContents.id) {
+        if (details.webContentsId !== viewId) {
           const popup =
             details.webContentsId === undefined ? undefined : popups.get(details.webContentsId)
           if (!popup) {
@@ -305,15 +403,15 @@ export class DocumentWorkspace {
       } catch {
         done({ cancel: true })
       }
-    })
-    isolated.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    }
+    handlers.set(viewId, headers)
     const allow = (url: string) =>
       identityNavigation.request(url, view.webContents.getURL()) ||
       isDocumentWorkspaceNavigation(url, credentials.serverUrl) ||
       isStandaloneDocumentNavigation(url, standalone)
     const providerEditor = (url: string) => isStandaloneDocumentEditor(url, standalone.origins)
     const openProviderEditor = (url: string) => {
-      if (providerEditor(url))
+      if (providerEditor(url) && (!warm || entry.attached))
         void view.webContents
           .executeJavaScript("window.open(" + JSON.stringify(url) + ', "_blank", "noopener")', true)
           .catch(() => undefined)
@@ -336,6 +434,7 @@ export class DocumentWorkspace {
         workspaceOrigin = new URL(url).origin
     })
     view.webContents.setWindowOpenHandler(({ url }) => {
+      if (warm && !entry.attached) return { action: "deny" }
       // Creation opens about:blank before an async request, then navigates that
       // WindowProxy to the new document. Keep it outside the embedded list.
       const source = new URL(view.webContents.getURL())
@@ -345,6 +444,7 @@ export class DocumentWorkspace {
       ) {
         return {
           action: "allow",
+          outlivesOpener: true,
           overrideBrowserWindowOptions: {
             width: 1200,
             height: 850,
@@ -368,9 +468,24 @@ export class DocumentWorkspace {
       recovery.watch(contents)
       const contentsID = contents.id
       const identity = new DocumentIdentityNavigation(standalone)
+      const popupLogin = documentIdentity(contents, {
+        issuer: standalone.identity_origin,
+        providerOrigins: standalone.origins,
+        reauthenticate: credentials.reauthenticate,
+        assertCurrent: credentials.assertCurrent,
+        bootstrap: credentials.bootstrap,
+        onFailure: () => {
+          browser.invalidate()
+          if (!popup.isDestroyed())
+            void dialog
+              .showMessageBox(popup, { type: "error", message: "文档登录失败，请重新打开" })
+              .catch(() => undefined)
+        },
+      })
       const key = "popup:" + contentsID
       let dirty = false
       popups.set(contentsID, { contents, identity })
+      handlers.set(contentsID, headers)
       const canClose = (message = "请确认文档已保存或同步，确定退出吗？") =>
         contents.isDestroyed() ||
         (!dirty && !providerEditor(contents.getURL())) ||
@@ -437,8 +552,10 @@ export class DocumentWorkspace {
         if (!canClose()) event.preventDefault()
       })
       popup.on("closed", () => {
+        popupLogin.close()
         this.resources.delete(key)
         popups.delete(contentsID)
+        releaseHandler(contentsID)
       })
     })
     view.webContents.on("will-prevent-unload", (event) => {
@@ -461,24 +578,27 @@ export class DocumentWorkspace {
       standalone,
       view,
       opening: Promise.resolve(),
-      openPage: (url: string) =>
-        loadDocumentPage(view.webContents, url).catch((error) => {
+      openPage: async (url: string) => {
+        const previous = nativeIdentity.pending
+        try {
+          await loadDocumentPage(view.webContents, url)
+        } catch (error) {
           if (
-            nativeIdentity.isAuthorizing &&
-            ["ERR_ABORTED", "ERR_FAILED"].includes((error as { code?: string }).code ?? "")
+            previous === nativeIdentity.pending ||
+            !["ERR_ABORTED", "ERR_FAILED"].includes((error as { code?: string }).code ?? "")
           )
-            return
-          throw error
-        }),
+            throw error
+        }
+        if (previous !== nativeIdentity.pending) await nativeIdentity.pending
+      },
       identityFailed: false,
+      openLogin: (url: string) => browser.open(url, entry.openPage),
       attached: false,
       dirty: false,
       clear: () => {
-        recovery.close()
         nativeIdentity.close()
         nativeTheme.removeListener("updated", updateTheme)
-        isolated.webRequest.onBeforeSendHeaders(null)
-        void isolated.clearStorageData().catch(() => undefined)
+        releaseHandler(viewId)
       },
     }
     view.webContents.on("ipc-message", (event, channel, ...args) => {
@@ -493,12 +613,14 @@ export class DocumentWorkspace {
     recovery.watch(view.webContents)
     // Includes nested editor navigations, while coalescing all frame loads.
     view.webContents.on("did-stop-loading", updateTheme)
-    this.layout(credentials.targetId, input.bounds)
-    entry.opening = entry.openPage(url)
+    if (!warm) this.layout(credentials.targetId, input.bounds)
+    entry.opening = browser.open(url, entry.openPage)
     try {
       await entry.opening
+      if (input.resourceId && view.webContents.getURL() === standalone.url)
+        await entry.openPage(url)
     } catch (error) {
-      if (this.entry === entry) this.closeAll()
+      if (this.entry === entry) this.clearEntry()
       throw error
     }
     return null
@@ -531,7 +653,13 @@ export class DocumentWorkspace {
       show: false,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     })
-    const workspace = new DocumentWorkspace(() => window, this.preloadPath, this.getTheme, true)
+    const workspace = new DocumentWorkspace(
+      () => window,
+      this.preloadPath,
+      this.getTheme,
+      true,
+      this.browsers,
+    )
     const entry = { window, workspace }
     this.resources.set(key, entry)
     const layout = () => {
@@ -681,6 +809,9 @@ export class DocumentWorkspace {
       resource.workspace.closeAll()
       if (!resource.window.isDestroyed()) resource.window.destroy()
     }
+    this.clearEntry()
+  }
+  private clearEntry() {
     const entry = this.entry
     this.entry = null
     if (!entry) return
