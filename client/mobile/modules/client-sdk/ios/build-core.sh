@@ -13,7 +13,10 @@ for sdk_arch in $sdk_arches; do
  esac
  (cd "${TMPDIR:-/tmp}" && cargo rustc --locked --release --manifest-path "$sdk_dir/native/Cargo.toml" --lib --target "$sdk_target" --crate-type staticlib)
 done
-mkdir -p "$BUILT_PRODUCTS_DIR/MagicChatSDKCore"
+# CocoaPods gives each pod a different BUILT_PRODUCTS_DIR from the app target.
+# Use the shared configuration directory so the app linker sees the same archive.
+sdk_output_dir="$PODS_CONFIGURATION_BUILD_DIR/MagicChatSDKCore"
+mkdir -p "$sdk_output_dir"
 # Xcode paths are supplied as an argument vector, including checkout paths with spaces.
 set --
 for sdk_arch in $sdk_arches; do
@@ -24,5 +27,5 @@ for sdk_arch in $sdk_arches; do
  esac
  set -- "$@" "$sdk_dir/native/target/$sdk_target/release/libdianbao_mobile.a"
 done
-if [ "$#" -eq 1 ]; then cp "$1" "$BUILT_PRODUCTS_DIR/MagicChatSDKCore/libdianbao_mobile.a";
-else xcrun lipo -create "$@" -output "$BUILT_PRODUCTS_DIR/MagicChatSDKCore/libdianbao_mobile.a"; fi
+if [ "$#" -eq 1 ]; then cp "$1" "$sdk_output_dir/libdianbao_mobile.a";
+else xcrun lipo -create "$@" -output "$sdk_output_dir/libdianbao_mobile.a"; fi

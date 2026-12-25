@@ -1,14 +1,15 @@
 import * as Clipboard from "expo-clipboard";
 import * as Crypto from "expo-crypto";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Pressable, View } from "react-native";
 import { WebView } from "react-native-webview";
 import type { RTCController, RTCSession, RTCTransport } from "@/domain/rtc/rtc";
 import { createMeetingPageBridge } from "@/infrastructure/rtc/page-bridge";
 import type { MobileRTCMedia } from "./rtc-media";
 import { RTCMediaView } from "./rtc-media-view";
 import { Text } from "@/components/mi-sans-text";
-import { XGUIButton } from "@/xgui";
+import { XGUIButton, useXGUITheme } from "@/xgui";
+import { MeetingLoadingState } from "@/components/feedback/meeting-loading-state";
 
 type MeetingPageProps = {
   origin: string;
@@ -17,8 +18,17 @@ type MeetingPageProps = {
   request: RTCTransport;
   session?: RTCSession;
   settings?: boolean;
+  launchMode?: "audio" | "video";
+  launchRevision?: number;
   visible?: boolean;
   mini?: boolean;
+  fullScreen?: boolean;
+  systemPiP?: boolean;
+  controlsVisible?: boolean;
+  mediaControls?: ReactNode;
+  onToggleControls?: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
+  pictureInPictureScope?: string;
 };
 export function MeetingPage(props: MeetingPageProps) {
   const [attempt, setAttempt] = useState(0);
@@ -37,16 +47,38 @@ function NativeMeetingPage({
   request,
   session,
   settings = false,
+  launchMode,
+  launchRevision = 0,
   visible = true,
   mini = false,
+  fullScreen = false,
+  systemPiP = false,
+  controlsVisible = false,
+  mediaControls,
+  onToggleControls,
+  onMenuOpenChange,
+  pictureInPictureScope,
   retry,
 }: MeetingPageProps & { retry: () => void }) {
   const view = useRef<WebView>(null);
+  const { colors } = useXGUITheme();
   const [channel] = useState(() => Crypto.randomUUID());
   const [error, setError] = useState("");
   const [ready, setReady] = useState(false);
   const [documentGeneration, setDocumentGeneration] = useState(0);
-  const [presenting, setPresenting] = useState(false);
+  const [controlsHeight, setControlsHeight] = useState(176);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const presentation = useRef({ settings, launchMode, revision: launchRevision });
+  useLayoutEffect(() => {
+    presentation.current = { settings, launchMode, revision: launchRevision };
+  }, [settings, launchMode, launchRevision]);
+  const publishPresentation = useCallback(() => {
+    view.current?.injectJavaScript(`window.dispatchEvent(new MessageEvent("message",{data:${JSON.stringify(JSON.stringify({ v: 1, channel, kind: "presentation", ...presentation.current }))}}));true;`);
+  }, [channel]);
+  const dismissMenus = () => {
+    view.current?.injectJavaScript(`window.dispatchEvent(new Event("magicmeet:dismiss-menus"));true;`);
+    setMenuOpen(false);
+  };
   const bridge = useRef<ReturnType<typeof createMeetingPageBridge> | null>(
     null,
   );
@@ -66,7 +98,10 @@ function NativeMeetingPage({
       speaker: (value) => media.speaker(value),
       resumeAudio: () => media.resumeAudio(),
       supportsScreenShare: () => media.supportsScreenShare(),
+      onMenuOpen: (open) => { setMenuOpen(open); onMenuOpenChange?.(open); },
+      onControlsHeight: setControlsHeight,
       onReady: () => {
+        publishPresentation();
         setReady(true);
         setError("");
       },
@@ -76,7 +111,7 @@ function NativeMeetingPage({
       connected.close();
       if (bridge.current === connected) bridge.current = null;
     };
-  }, [origin, channel, controller, request, media]);
+  }, [origin, channel, controller, request, media, publishPresentation, onMenuOpenChange]);
   useEffect(() => {
     if (ready) return;
     const timer = setTimeout(
@@ -85,31 +120,35 @@ function NativeMeetingPage({
     );
     return () => clearTimeout(timer);
   }, [ready, documentGeneration]);
-  const uri = origin + "/embed/native" + (settings ? "?settings=1" : "");
+  useEffect(() => {
+    if (ready) publishPresentation();
+  }, [ready, settings, launchMode, launchRevision, publishPresentation]);
+  // One document per authenticated account; opening a panel never reloads it.
+  const uri = origin + "/embed/native";
   const owns =
     controller.getSnapshot().mediaActive ||
     controller.getSnapshot().recovering ||
     (!!session && controller.isJoining(session.id));
+  const videoStage = !settings && owns && !!session;
+  const hideWebView = mini || (fullScreen && videoStage);
   return (
-    <View style={{ flex: 1 }}>
-      {owns && session?.media_mode === "video" && (
-        <ScrollView
-          style={
-            mini
-              ? { flex: 1 }
-              : { flexGrow: 0, maxHeight: presenting ? "65%" : "40%" }
-          }
-          scrollEnabled={!mini}
-          contentContainerStyle={mini ? { flexGrow: 1 } : undefined}
-        >
+    <View style={{ flex: 1, backgroundColor: videoStage && session?.media_mode === "video" ? "#202020" : colors.background0 }}>
+      {videoStage && (
+        <View accessibilityLabel={session?.media_mode === "audio" ? "会议成员区域" : "会议视频区域"} style={{ flex: 1, minHeight: 0, backgroundColor: session?.media_mode === "audio" ? "#f5f5f5" : "#202020", zIndex: 1 }}>
           <RTCMediaView
             media={media}
             session={session}
-            onSharingChange={setPresenting}
             visible={visible}
             mini={mini}
+            fullScreen={fullScreen}
+            systemPiP={systemPiP}
+            controlsVisible={controlsVisible}
+            mediaControls={mediaControls}
+            onToggleControls={onToggleControls}
+            pictureInPictureScope={pictureInPictureScope}
           />
-        </ScrollView>
+          {menuOpen && <Pressable accessibilityLabel="关闭会议菜单" onPress={dismissMenus} style={{ position: "absolute", inset: 0, zIndex: 5 }} />}
+        </View>
       )}
       {error && !mini && (
         <View>
@@ -135,60 +174,88 @@ function NativeMeetingPage({
           )}
         </View>
       )}
-      <WebView
-        ref={view}
-        source={{ uri }}
-        originWhitelist={[origin]}
-        javaScriptEnabled
-        mixedContentMode="never"
-        sharedCookiesEnabled={false}
-        thirdPartyCookiesEnabled={false}
-        setSupportMultipleWindows={false}
-        // Capture stays in the native runtime; a remote page cannot acquire a
-        // second microphone/camera through WebView permission prompts.
-        // The WebView dependency patch enforces this prop on Android as well.
-        mediaCapturePermissionGrantType="deny"
-        injectedJavaScriptBeforeContentLoaded={`window.__magicMeetHost=${JSON.stringify({ v: 1, channel })};true;`}
-        injectedJavaScript={`window.__magicMeetHost=${JSON.stringify({ v: 1, channel })};window.dispatchEvent(new Event('magicmeet:host-ready'));true;`}
-        onShouldStartLoadWithRequest={(request) => {
-          try {
-            const url = new URL(request.url);
-            return url.origin === origin && url.pathname === "/embed/native";
-          } catch {
-            return false;
+      {videoStage && !mini && !fullScreen && <View pointerEvents="none" style={{ height: controlsHeight, maxHeight: "45%", flex: 0 }} />}
+      <View
+        style={hideWebView ? { height: 0, flex: 0, overflow: "hidden" }
+          : videoStage ? { position: "absolute", inset: 0, zIndex: menuOpen ? 3 : 0 }
+          : { flex: 1, backgroundColor: colors.background0 }}
+      >
+        <WebView
+          ref={view}
+          source={{ uri }}
+          originWhitelist={[origin]}
+          javaScriptEnabled
+          mixedContentMode="never"
+          sharedCookiesEnabled={false}
+          thirdPartyCookiesEnabled={false}
+          setSupportMultipleWindows={false}
+          // Capture stays in the native runtime; a remote page cannot acquire a
+          // second microphone/camera through WebView permission prompts.
+          // The WebView dependency patch enforces this prop on Android as well.
+          mediaCapturePermissionGrantType="deny"
+          injectedJavaScriptBeforeContentLoaded={`window.__magicMeetHost=${JSON.stringify({ v: 1, channel })};true;`}
+          injectedJavaScript={`window.__magicMeetHost=${JSON.stringify({ v: 1, channel })};window.dispatchEvent(new Event('magicmeet:host-ready'));true;`}
+          onShouldStartLoadWithRequest={(request) => {
+            try {
+              const url = new URL(request.url);
+              return url.origin === origin && url.pathname === "/embed/native";
+            } catch {
+              return false;
+            }
+          }}
+          onMessage={(event) => {
+            void bridge.current?.receive(
+              event.nativeEvent.data,
+              event.nativeEvent.url,
+            );
+          }}
+          showsVerticalScrollIndicator={false}
+          showsHorizontalScrollIndicator={false}
+          bounces={false}
+          overScrollMode="never"
+          onLoadStart={() => {
+            setMenuOpen(false);
+            bridge.current?.beginDocument();
+            setReady(false);
+            setError("");
+            setDocumentGeneration((value) => value + 1);
+          }}
+          onLoadEnd={() => { bridge.current?.publish(); publishPresentation(); }}
+          onError={(event) =>
+            setError(event.nativeEvent.description || "会议页面加载失败")
           }
-        }}
-        onMessage={(event) => {
-          void bridge.current?.receive(
-            event.nativeEvent.data,
-            event.nativeEvent.url,
-          );
-        }}
-        onLoadStart={() => {
-          bridge.current?.beginDocument();
-          setReady(false);
-          setError("");
-          setDocumentGeneration((value) => value + 1);
-        }}
-        onLoadEnd={() => bridge.current?.publish()}
-        onError={(event) =>
-          setError(event.nativeEvent.description || "会议页面加载失败")
-        }
-        onHttpError={(event) =>
-          setError(`会议页面无法加载（HTTP ${event.nativeEvent.statusCode}）`)
-        }
-        onRenderProcessGone={() =>
-          setError("会议页面已停止，请重试；原生通话仍在运行")
-        }
-        onContentProcessDidTerminate={() => {
-          setError("会议页面已停止，可最小化后重新打开；原生通话仍在运行");
-        }}
-        style={mini ? { height: 0, flex: 0, opacity: 0 } : { flex: 1 }}
-        containerStyle={
-          mini ? { height: 0, flex: 0, overflow: "hidden" } : undefined
-        }
-        pointerEvents={mini ? "none" : "auto"}
-      />
+          onHttpError={(event) =>
+            setError(`会议页面无法加载（HTTP ${event.nativeEvent.statusCode}）`)
+          }
+          onRenderProcessGone={() =>
+            setError("会议页面已停止，请重试；原生通话仍在运行")
+          }
+          onContentProcessDidTerminate={() => {
+            setError("会议页面已停止，可最小化后重新打开；原生通话仍在运行");
+          }}
+          style={
+            mini
+              ? { height: 0, flex: 0, opacity: 0 }
+              : { flex: 1, backgroundColor: videoStage ? "transparent" : colors.background0 }
+          }
+          containerStyle={
+            hideWebView ? { height: 0, flex: 0, overflow: "hidden" } : undefined
+          }
+          pointerEvents={mini ? "none" : "auto"}
+        />
+        {!ready && !error && !mini && (
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              inset: 0,
+              backgroundColor: colors.background0,
+            }}
+          >
+            <MeetingLoadingState />
+          </View>
+        )}
+      </View>
     </View>
   );
 }

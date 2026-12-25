@@ -1,4 +1,5 @@
 import AVFAudio
+import AVKit
 import CallKit
 import ExpoModulesCore
 import livekit_react_native_webrtc
@@ -11,11 +12,36 @@ extension CallBridge {
 
 public final class RTCSystemModule: Module {
   private var bridge: CallBridge?
+  private var pictureInPictureScope = ""
+  private var pictureInPictureActive = false
+  private var pictureInPictureObserver: NSObjectProtocol?
   public func definition() -> ModuleDefinition {
     Name("MagicChatRTCSystem")
-    Events("onCallAction", "onVoIPToken")
+    Events("onCallAction", "onVoIPToken", "onPictureInPicture")
+    AsyncFunction("configurePictureInPictureAsync") { (scope: String, enabled: Bool) -> Bool in
+      if enabled { self.pictureInPictureScope = scope }
+      else if self.pictureInPictureScope == scope {
+        self.pictureInPictureActive = false
+        self.sendEvent("onPictureInPicture", ["scope": scope, "active": false, "restore": false])
+        self.pictureInPictureScope = ""
+      }
+      return AVPictureInPictureController.isPictureInPictureSupported()
+    }.runOnQueue(.main)
+    AsyncFunction("isPictureInPictureAsync") { self.pictureInPictureActive }.runOnQueue(.main)
+    AsyncFunction("isPictureInPictureSupportedAsync") { AVPictureInPictureController.isPictureInPictureSupported() }
     OnCreate {
       DispatchQueue.main.async {
+        self.pictureInPictureObserver = NotificationCenter.default.addObserver(
+          forName: NSNotification.Name("MagicChatPictureInPictureChanged"), object: nil, queue: .main
+        ) { [weak self] notification in
+          guard let self, !self.pictureInPictureScope.isEmpty,
+                let active = notification.userInfo?["active"] as? Bool else { return }
+          self.pictureInPictureActive = active
+          self.sendEvent("onPictureInPicture", [
+            "scope": self.pictureInPictureScope, "active": active,
+            "restore": notification.userInfo?["restore"] as? Bool ?? false,
+          ])
+        }
         let bridge = CallBridge.shared
         bridge.emit = { [weak self] value in self?.sendEvent("onCallAction", value) }
         self.bridge = bridge
@@ -86,6 +112,8 @@ public final class RTCSystemModule: Module {
     }
     OnDestroy {
       DispatchQueue.main.async {
+        if let observer = self.pictureInPictureObserver { NotificationCenter.default.removeObserver(observer) }
+        self.pictureInPictureObserver = nil
         self.bridge?.emit = nil
         VoIPRegistry.shared.emit = nil
         self.bridge = nil

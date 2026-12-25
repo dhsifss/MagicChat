@@ -78,6 +78,12 @@ test("mobile browser keeps the same meeting page visible in small playback and v
           jsx: (type: any, props: any) => ({ type, props }),
           jsxs: (type: any, props: any) => ({ type, props }),
         };
+      if (name === "@/components/buttons/compact-icon-button")
+        return { CompactIconButton: "IconButton" };
+      if (name === "@/components/feedback/meeting-loading-state")
+        return { MeetingLoadingState: "MeetingLoadingState" };
+      if (name === "lucide-react-native")
+        return { PictureInPicture2: "PictureInPicture2" };
       if (name === "@/xgui")
         return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
       if (name.endsWith("meeting-window-drag"))

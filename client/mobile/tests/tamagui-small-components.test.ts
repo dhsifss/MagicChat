@@ -254,7 +254,8 @@ test("个人信息与会话页保留头像布局、键盘偏移和话题关闭�
 test("全局头部保留安全区、标题及左右按钮规格", async () => {
   const header = await source("components/navigation/app-header.tsx")
   assert.match(header, /export const APP_HEADER_HEIGHT = 44/)
-  assert.match(header, /paddingTop: insets\.top/)
+  assert.match(header, /safeArea = true/);
+  assert.match(header, /paddingTop: safeArea \? insets\.top : 0/)
   assert.match(header, /height: APP_HEADER_HEIGHT,[\s\S]*?paddingHorizontal: 13/)
   assert.equal(header.match(/width: 72/g)?.length, 2)
   assert.match(header, /actions\.slice\(0, 2\)/)

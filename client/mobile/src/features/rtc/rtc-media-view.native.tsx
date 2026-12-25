@@ -3,21 +3,29 @@ import {
   rtcPresentationLayout,
   type RTCVideoTile,
 } from "@/domain/rtc/video-layout";
+import { rtcVideoStage } from "@/domain/rtc/video-stage";
+import { observePictureInPictureVideo } from "@/infrastructure/rtc/picture-in-picture-video";
 import type { RTCSession } from "@/domain/rtc/rtc";
 import { XGUIButton } from "@/xgui";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ComponentRef, type ReactNode } from "react";
 import {
   Pressable,
+  Image,
+  Platform,
   ScrollView,
   View,
   useWindowDimensions,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { VideoTrack } from "@livekit/react-native";
+import { VideoTrack, useTrackVolume } from "@livekit/react-native";
+import { startIOSPIP, stopIOSPIP } from "@livekit/react-native-webrtc";
+import { registerIOSPictureInPicture } from "./system-picture-in-picture";
 import type { Participant } from "livekit-client";
 import { MobileRTCMedia } from "./rtc-media";
 import { Text } from "@/components/mi-sans-text";
+import { LayoutGrid, PanelsTopLeft } from "lucide-react-native";
+import { SpeakingIndicator } from "./speaking-indicator";
 
 const initialView = {
   page: 0,
@@ -39,75 +47,135 @@ function tilePublication(tile: RTCVideoTile<Participant>) {
 }
 
 const gap = 8;
-const wideThumbnail = 176;
-const aspect = 16 / 9;
 
 function NativeVideoTile({
   tile,
   name,
+  avatar,
+  audioOnly = false,
+  visible = true,
   style,
   onFocus,
+  onToggleControls,
   mini = false,
+  pictureInPictureScope,
 }: {
   tile: RTCVideoTile<Participant>;
   name: string;
+  avatar?: string;
+  audioOnly?: boolean;
+  visible?: boolean;
   style?: StyleProp<ViewStyle>;
   onFocus?: () => void;
+  onToggleControls?: () => void;
   mini?: boolean;
+  pictureInPictureScope?: string;
 }) {
+  const videoRef = useRef<ComponentRef<typeof VideoTrack>>(null);
+  const [failedAvatar, setFailedAvatar] = useState<string>();
+  useEffect(() => {
+    if (Platform.OS !== "ios" || !pictureInPictureScope) return;
+    return registerIOSPictureInPicture(pictureInPictureScope, () => {
+      if (videoRef.current) startIOSPIP(videoRef);
+    }, () => {
+      if (videoRef.current) stopIOSPIP(videoRef);
+    });
+  }, [pictureInPictureScope]);
+  const iosPIP = pictureInPictureScope && Platform.OS === "ios" ? {
+    enabled: true, startAutomatically: true, stopAutomatically: true,
+    preferredSize: { width: 16, height: 9 },
+  } : undefined;
+  const microphone = [...(tile.participant.audioTrackPublications?.values() ?? [])].find((p) => p.source === "microphone");
   const publication = tilePublication(tile);
+  const volumeTrack = iosPIP && (audioOnly || !publication?.track) && visible && !microphone?.isMuted && tile.participant.isMicrophoneEnabled !== false ? microphone?.audioTrack : undefined;
+  const volume = useTrackVolume(volumeTrack);
   const label = tile.source === "screen_share" ? `${name}的屏幕` : name;
+  const audioPIP = { ...iosPIP, preferredSize: { width: 320, height: 180 }, audioFallback: { name, avatar: avatar ?? "", level: volumeTrack && Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0 } };
+  const audioCard = (
+        <View style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", gap: mini ? 8 : 12, padding: 12, backgroundColor: "#ffffff" }}>
+          <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: "#e3f5f2", alignItems: "center", justifyContent: "center", overflow: "hidden" }}>
+            <Text style={{ color: "#148579", fontSize: 16 }}>{name.slice(0, 2)}</Text>
+            {avatar && avatar !== failedAvatar && <Image source={{ uri: avatar }} onError={() => setFailedAvatar(avatar)} accessibilityLabel={`${name}的头像`} style={{ position: "absolute", inset: 0 }} />}
+          </View>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: "100%" }}>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: "#303030", fontSize: 14 }}>{name}</Text>
+            <SpeakingIndicator participant={tile.participant} visible={visible} />
+          </View>
+        </View>
+  );
+  const videoPlaceholder = (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      {tile.source === "screen_share" ? (
+        <Text style={{ color: "#f5f5f5" }}>正在加载共享画面…</Text>
+      ) : (
+        <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "#3b4348", alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ color: "#f5f5f5", fontSize: 16 }}>{name.slice(0, 2)}</Text>
+        </View>
+      )}
+    </View>
+  );
   return (
     <Pressable
-      disabled={!onFocus}
+      disabled={!onFocus && !onToggleControls}
       accessibilityRole={onFocus ? "button" : undefined}
       accessibilityLabel={onFocus ? `放大${label}` : label}
-      onPress={onFocus}
+      onPress={onFocus ?? onToggleControls}
       style={[
         {
-          backgroundColor: "#202020",
-          borderRadius: mini ? 0 : 8,
+          backgroundColor: audioOnly ? "#ffffff" : mini ? "#202020" : "#2b2b2b",
+          borderWidth: mini ? 0 : 1,
+          borderColor: audioOnly ? "#e8e8e8" : "#ffffff12",
+          borderRadius: mini ? 0 : 10,
           overflow: "hidden",
         },
         style,
       ]}
     >
-      {publication?.track ? (
+      {iosPIP ? (
+        <View style={{ flex: 1 }}>
+          {/* Keep AVKit's source mounted when the track is muted or replaced. */}
+          <VideoTrack
+            ref={videoRef}
+            iosPIP={audioPIP}
+            trackRef={!audioOnly && publication?.track ? {
+              participant: tile.participant,
+              publication,
+              source: publication.source,
+            } : undefined}
+            style={{ position: "absolute", inset: 0 }}
+            objectFit="contain"
+          />
+          {(audioOnly || !publication?.track) && <View pointerEvents="none" style={{ flex: 1 }}>{audioOnly ? audioCard : videoPlaceholder}</View>}
+        </View>
+      ) : audioOnly ? (
+        <View style={{ flex: 1 }}>
+          {audioCard}
+        </View>
+      ) : publication?.track ? (
         <VideoTrack
+          ref={videoRef}
+          iosPIP={iosPIP}
           trackRef={{
             participant: tile.participant,
             publication,
             source: publication.source,
           }}
           style={{ flex: 1 }}
-          objectFit={mini && tile.source === "camera" ? "cover" : "contain"}
+          objectFit="contain"
         />
-      ) : (
-        <View
-          style={{ flex: 1, alignItems: "center", justifyContent: "center" }}
-        >
-          <Text style={{ color: "white" }}>
-            {tile.source === "screen_share"
-              ? "正在加载共享画面…"
-              : name.slice(0, 2)}
-          </Text>
-        </View>
-      )}
-      {!mini && (
-        <Text
-          numberOfLines={1}
-          style={{
-            position: "absolute",
-            bottom: 4,
-            left: 4,
-            right: 4,
+      ) : videoPlaceholder}
+      {!audioOnly && (
+        <View style={{ position: "absolute", bottom: 6, left: 6, maxWidth: "90%", flexDirection: "row", alignItems: "center", gap: 4, backgroundColor: "#191919b3", borderRadius: 5, paddingHorizontal: 6, paddingVertical: 2 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1,
             color: "white",
-            backgroundColor: "#191919dd",
-            padding: 4,
+            fontSize: 11,
+            lineHeight: 16,
           }}
         >
           {label}
         </Text>
+        <SpeakingIndicator participant={tile.participant} visible={visible} />
+        </View>
       )}
     </Pressable>
   );
@@ -119,15 +187,29 @@ export function RTCMediaView({
   onSharingChange,
   visible = true,
   mini = false,
+  fullScreen = false,
+  systemPiP = false,
+  controlsVisible = false,
+  mediaControls,
+  onToggleControls,
+  pictureInPictureScope,
 }: {
   media: MobileRTCMedia;
   session?: RTCSession;
   onSharingChange?: (sharing: boolean) => void;
   visible?: boolean;
   mini?: boolean;
+  fullScreen?: boolean;
+  systemPiP?: boolean;
+  controlsVisible?: boolean;
+  mediaControls?: ReactNode;
+  onToggleControls?: () => void;
+  pictureInPictureScope?: string;
 }) {
   useSyncExternalStore(media.subscribe, media.getSnapshot);
-  const { width } = useWindowDimensions();
+  const audioOnly = session?.media_mode === "audio";
+  const { width, height } = useWindowDimensions();
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>();
   const [measuredWidth, setMeasuredWidth] = useState<number>();
   const contentWidth = measuredWidth ?? Math.max(1, width - gap * 2);
   const wide = contentWidth >= 760 - gap * 2;
@@ -150,14 +232,16 @@ export function RTCMediaView({
   };
   const intended = rtcPresentationLayout(participants, options);
   const shareKey = intended.share?.key;
+  if (shareKey !== current.selectedShare) updateView({
+    selectedShare: shareKey,
+    ...(!shareKey ? { pinnedCamera: undefined, peoplePage: 0, peopleHidden: false } : {}),
+  });
   const shareReady = !!(
     intended.share && tilePublication(intended.share)?.track
   );
   const [presentingRoom, setPresentingRoom] = useState<string>();
-  useEffect(() => {
-    if (!shareKey || shareReady)
-      setPresentingRoom(shareKey ? session?.id : undefined);
-  }, [session?.id, shareKey, shareReady]);
+  const loadedShare = shareKey && shareReady ? session?.id : !shareKey ? undefined : presentingRoom;
+  if (loadedShare !== presentingRoom) setPresentingRoom(loadedShare);
   const waitingForShare =
     !!shareKey && !shareReady && presentingRoom !== session?.id;
   const pendingShares = waitingForShare
@@ -172,17 +256,8 @@ export function RTCMediaView({
         ).length,
       })
     : intended;
-  useEffect(() => {
-    updateView({
-      selectedShare: shareKey,
-      ...(!shareKey
-        ? { pinnedCamera: undefined, peoplePage: 0, peopleHidden: false }
-        : {}),
-    });
-  }, [session?.id, shareKey]);
-  useEffect(() => {
-    onSharingChange?.(!!layout.share);
-  }, [layout.share?.key, onSharingChange]);
+  const sharing = !!layout.share;
+  useEffect(() => { onSharingChange?.(sharing); }, [sharing, onSharingChange]);
   const mainTarget =
     layout.targets.find((target) => target.quality === 2) ?? layout.targets[0];
   const mainTile =
@@ -191,13 +266,20 @@ export function RTCMediaView({
       (tile) => tile.participant.identity === mainTarget?.identity,
     ) ??
     layout.grid[0];
+  const pipTrack = mainTile ? tilePublication(mainTile)?.track : undefined;
+  const pipWidth = stageSize?.width ?? contentWidth;
+  const pipHeight = stageSize?.height ?? (pipWidth * 9) / 16;
+  useEffect(() => {
+    if (Platform.OS !== "android" || !systemPiP || !visible || audioOnly) return;
+    return observePictureInPictureVideo(pipTrack, { width: pipWidth, height: pipHeight });
+  }, [systemPiP, visible, audioOnly, pipTrack, pipWidth, pipHeight]);
   const targets = JSON.stringify([
     ...pendingShares,
     ...(mini ? (mainTarget ? [mainTarget] : []) : layout.targets),
   ]);
-  const mainCamera = layout.targets.find(
-    (target) => target.quality === 2,
-  )?.identity;
+  const tiles = mini || fullScreen ? (mainTile ? [mainTile] : [])
+    : layout.focus ? [layout.focus, ...layout.thumbnails] : layout.grid;
+  const frames = rtcVideoStage(stageSize?.width ?? contentWidth, stageSize?.height ?? Math.max(120, (height ?? 800) * 0.6), tiles.length, !!layout.focus);
   useEffect(() => {
     media.setVisibleVideos(visible ? JSON.parse(targets) : []);
   }, [targets, media, visible]);
@@ -211,6 +293,8 @@ export function RTCMediaView({
       memberNames.get(participantID(c)),
     ]),
   );
+  const memberAvatars = new Map(session?.members.map((member) => [participantID(member), member.avatar]));
+  const avatarsByIdentity = new Map(session?.connections.map((connection) => [connection.identity, memberAvatars.get(participantID(connection))]));
   const nameFor = (tile: RTCVideoTile<Participant>) =>
     namesByIdentity.get(tile.participant.identity) ||
     tile.participant.name ||
@@ -221,25 +305,31 @@ export function RTCMediaView({
     onFocus?: () => void,
   ) => (
     <NativeVideoTile
-      key={tile.key}
+      key={tile.key === mainTile?.key ? "primary-media" : tile.key}
       tile={tile}
       name={nameFor(tile)}
-      mini={mini}
+      avatar={avatarsByIdentity.get(tile.participant.identity)}
+      audioOnly={audioOnly}
+      visible={visible}
+      mini={mini || fullScreen}
+      pictureInPictureScope={tile.key === mainTile?.key ? pictureInPictureScope : undefined}
       style={style}
       onFocus={onFocus}
+      onToggleControls={mini ? undefined : onToggleControls}
     />
   );
   return (
     <View
       style={
-        mini
-          ? { width: "100%", aspectRatio: aspect, backgroundColor: "#202020" }
-          : { gap: 8, padding: 8 }
+        mini || fullScreen ? { flex: 1, minHeight: 0, backgroundColor: "#202020" }
+          : { flex: 1, minHeight: 0, gap: 8, padding: 8, backgroundColor: audioOnly ? "#f5f5f5" : "#202020" }
       }
     >
-      {!mini && intended.shares.length > 1 && (
+
+      {!mini && !fullScreen && intended.shares.length > 1 && (
         <ScrollView
           horizontal
+          showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ gap: 8 }}
           accessibilityLabel="共享内容"
         >
@@ -261,7 +351,7 @@ export function RTCMediaView({
           ))}
         </ScrollView>
       )}
-      {!mini &&
+      {!audioOnly && !mini && !fullScreen &&
         (layout.share ? (
           <View style={{ flexDirection: "row", gap: 8 }}>
             {layout.focus?.source === "camera" && (
@@ -284,15 +374,14 @@ export function RTCMediaView({
             </XGUIButton>
           </View>
         ) : (
-          <XGUIButton
-            size="mini"
-            variant="secondary"
-            onPress={() =>
-              updateView({ speakerView: !current.speakerView, page: 0 })
-            }
-          >
-            {current.speakerView ? "宫格视图" : "发言人视图"}
-          </XGUIButton>
+          controlsVisible && <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={current.speakerView ? "宫格视图" : "发言人视图"}
+            onPress={() => updateView({ speakerView: !current.speakerView, page: 0, peoplePage: 0 })}
+            style={{ position: "absolute", top: 8, left: 8, zIndex: 3, width: 40, height: 40,
+              borderRadius: 20, backgroundColor: "#16161699", alignItems: "center", justifyContent: "center" }}>
+            {current.speakerView ? <LayoutGrid size={21} color="white" /> : <PanelsTopLeft size={21} color="white" />}
+          </Pressable>
         ))}
       {mini && !mainTile && (
         <Text style={{ color: "white", padding: 12 }}>等待视频画面…</Text>
@@ -301,94 +390,39 @@ export function RTCMediaView({
         <Text accessibilityLiveRegion="polite">正在加载共享画面…</Text>
       )}
       <View
-        onLayout={(event) =>
-          setMeasuredWidth(event.nativeEvent.layout.width || undefined)
-        }
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap,
-          ...(mini ? { flex: 1 } : {}),
-          ...(wide && !mini && layout.thumbnails.length > 0
-            ? {
-                minHeight:
-                  layout.thumbnails.length * (wideThumbnail / aspect + gap) -
-                  gap,
-              }
-            : {}),
+        accessibilityLabel={layout.focus ? "发言人和参会成员" : "参会成员宫格"}
+        onLayout={(event) => {
+          const size = event.nativeEvent.layout;
+          setMeasuredWidth(size.width || undefined);
+          if (size.width > 0 && size.height > 0) setStageSize({ width: size.width, height: size.height });
         }}
+        pointerEvents="box-none"
+        style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden", zIndex: 2 }}
       >
-        {/* A visible track keeps the same native surface as its size and position change. */}
-        {(mini
-          ? mainTile
-            ? [mainTile]
-            : []
-          : layout.focus
-            ? [layout.focus, ...layout.thumbnails]
-            : [...layout.grid].sort(
-                (a, b) =>
-                  Number(b.participant.identity === mainCamera) -
-                  Number(a.participant.identity === mainCamera),
-              )
-        ).map((tile, index) => {
-          if (mini)
-            return renderTile(tile, { width: "100%", aspectRatio: aspect });
-          if (!layout.share)
-            return renderTile(tile, {
-              width:
-                current.speakerView || tile.participant.identity === mainCamera
-                  ? "100%"
-                  : "31%",
-              aspectRatio: current.speakerView ? aspect : 1,
-            });
-          if (tile === layout.focus)
-            return renderTile(tile, {
-              width:
-                wide && layout.thumbnails.length
-                  ? contentWidth - wideThumbnail - gap
-                  : "100%",
-              aspectRatio: aspect,
-            });
-          const people = layout.thumbnails.length;
-          return renderTile(
-            tile,
-            wide
-              ? {
-                  position: "absolute",
-                  top: (index - 1) * (wideThumbnail / aspect + gap),
-                  right: 0,
-                  width: wideThumbnail,
-                  aspectRatio: aspect,
-                }
-              : {
-                  width: Math.max(
-                    1,
-                    Math.floor((contentWidth - (people - 1) * gap) / people),
-                  ),
-                  aspectRatio: aspect,
-                },
-            () =>
-              updateView({
-                pinnedCamera:
-                  tile.source === "screen_share"
-                    ? undefined
-                    : {
-                        shareKey: layout.share!.key,
-                        identity: tile.participant.identity,
-                      },
-              }),
-          );
-        })}
+      {!mini && onToggleControls && <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={controlsVisible ? "隐藏会议控制" : "显示会议控制"}
+        onPress={onToggleControls}
+        style={{ position: "absolute", inset: 0, zIndex: 0 }}
+      />}
+        {tiles.map((tile, index) => renderTile(tile,
+          mini || fullScreen ? { position: "absolute", inset: 0 }
+            : { position: "absolute", ...frames[index] },
+          layout.share && index > 0 ? () => updateView({ pinnedCamera: tile.source === "screen_share" ? undefined : { shareKey: layout.share!.key, identity: tile.participant.identity } }) : undefined,
+        ))}
+        {mediaControls}
       </View>
       {!mini && layout.pages > 1 && !(layout.share && current.peopleHidden) && (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 12 }}>
           <XGUIButton
             size="mini"
             variant="secondary"
+            style={{ backgroundColor: "#303030" }}
+            textStyle={{ color: layout.page === 0 ? "#9a9a9a" : "#f5f5f5" }}
             disabled={layout.page === 0}
             onPress={() =>
               updateView(
-                layout.share
+                layout.focus
                   ? { peoplePage: layout.page - 1 }
                   : { page: layout.page - 1 },
               )
@@ -396,16 +430,18 @@ export function RTCMediaView({
           >
             上一页
           </XGUIButton>
-          <Text>
+          <Text style={{ color: "#bdbdbd", fontSize: 12, fontVariant: ["tabular-nums"] }}>
             {layout.page + 1} / {layout.pages}
           </Text>
           <XGUIButton
             size="mini"
             variant="secondary"
+            style={{ backgroundColor: "#303030" }}
+            textStyle={{ color: layout.page + 1 >= layout.pages ? "#9a9a9a" : "#f5f5f5" }}
             disabled={layout.page + 1 >= layout.pages}
             onPress={() =>
               updateView(
-                layout.share
+                layout.focus
                   ? { peoplePage: layout.page + 1 }
                   : { page: layout.page + 1 },
               )

@@ -432,7 +432,10 @@ test("两层异步模块加载只为任务窗口显示外壳，错误边界不�
   const main = readFileSync(new URL("../src/renderer/main.tsx", import.meta.url), "utf8")
   const pages = readFileSync(new URL("../src/renderer/app-pages.tsx", import.meta.url), "utf8")
   for (const source of [main, pages])
-    assert.match(source, /fallback=\{taskWindowMode \? <TaskWindowLoading \/> : null\}/)
+    assert.match(
+      source,
+      /fallback=\{taskWindowMode \? <TaskWindowLoading \/> : <StartupLoading \/>\}/,
+    )
   assert.match(main, /taskWindowMode \? \(\s*<TaskWindowStartupBoundary>/)
   assert.match(main, /screenshotMode \? \(\s*<ScreenshotOverlay \/>/)
 })

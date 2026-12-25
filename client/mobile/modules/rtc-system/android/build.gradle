@@ -13,6 +13,8 @@ android {
   }
 }
 dependencies {
+  implementation 'com.facebook.react:react-android'
+  implementation 'androidx.activity:activity:1.11.0'
   androidTestImplementation project(':react-native-webview')
   androidTestImplementation 'androidx.webkit:webkit:1.14.0'
   androidTestImplementation 'com.facebook.react:react-android'

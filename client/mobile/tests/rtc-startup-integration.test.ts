@@ -1,3 +1,4 @@
+import { activeAccountMeeting } from "../../shared/meeting-presence.ts";
 import { installIntegrationFactory } from "@/data/integration-runtime";
 import { testIntegrations } from "./sdk-test-host.ts";
 import assert from "node:assert/strict";
@@ -521,6 +522,7 @@ async function harness(
       setInterval,
       clearInterval,
       require: (name: string) => {
+        if (name.endsWith("/meeting-presence")) return { activeAccountMeeting };
         if (name === "expo-clipboard")
           return { setStringAsync: async () => {} };
         if (name === "@/domain/rtc/participant")
@@ -532,8 +534,16 @@ async function harness(
 
         if (name === "@/xgui/components/xgui-overlay-host") return { XGUIOverlay: "XGUIOverlay" };
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+        if (name === "./system-picture-in-picture") return {
+          configureSystemPictureInPicture: async () => false,
+          subscribeSystemPictureInPicture: () => () => {},
+          systemPictureInPictureActive: async () => false,
+        };
+        if (name === "@/components/navigation/app-header") return { AppHeader: "AppHeader" };
         if (name === "react")
           return {
+            useRef: (current: unknown) => ({ current }),
+            useLayoutEffect: (fn: () => unknown) => effects.push(fn),
             useState: (initial: any) => [
               typeof initial === "function" ? initial() : initial,
               () => {},

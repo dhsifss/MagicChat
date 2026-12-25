@@ -32,6 +32,7 @@ export type RTCConnection = {
   generation: number
   status: string
   left_reason?: string
+  superseded_by_other_device?: boolean
   connection_phase: 'joining' | 'activating' | 'connected' | 'recovering' | 'left'
   phase_deadline: string | null
   recovery_deadline: string | null
@@ -46,6 +47,7 @@ export type RTCParticipant = {
   microphone_blocked: boolean
   audio_blocked: boolean
   permission_version: number
+  microphone_mute_version?: number
   hand_raised: boolean
   microphone_request_id?: string
   microphone_requested_by?: string
@@ -71,6 +73,15 @@ export type RTCResolvedMeeting = {
   targets?: RTCMeetingDestination[]
 }
 export type RTCSession = {
+  invited_members?: {
+    principal_id: string
+    user_id?: string
+    conversation_id?: string
+    name: string
+    avatar?: string
+    status: 'ringing' | 'pending' | 'expired' | 'rejected'
+    expires_at?: string | null
+  }[]
   origin?: 'chat' | 'standalone'
   device_ring_enabled?: boolean
   id: string
@@ -156,6 +167,7 @@ export type RTCState = {
   leaving: boolean
   error: string
   syncError: string
+  mutedNotice?: string
   microphone: boolean
   camera: boolean
   screen: boolean

@@ -168,6 +168,7 @@ export class MeetingSettingsView {
       },
     }
     this.entry = entry
+    browser.shareInitialization?.(ready)
     const timer = setTimeout(() => reject(new Error("会议设置连接超时，请重试")), 30000)
     const destination = "/?compact=1&settings=1&inline=1"
     void contents
@@ -226,6 +227,33 @@ export class MeetingSettingsView {
     })()`,
         },
       ])) as MeetingNotificationPreferences
+      await credentials.assertCurrent()
+      if (this.entry !== entry) throw new Error("账号已切换")
+      return value
+    } catch (error) {
+      if (this.entry === entry) this.discardEntry()
+      throw error
+    }
+  }
+  async activeMeetings(credentials: Credentials, offset: number) {
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("会议分页无效")
+    const entry = await this.open(credentials)
+    try {
+      await credentials.assertCurrent()
+      if (this.entry !== entry) throw new Error("账号已切换")
+      const value = await entry.view.webContents.executeJavaScriptInIsolatedWorld(1003, [{
+        code: `(async () => {
+        if (location.origin !== ${JSON.stringify(entry.origin)}) throw new Error('会议服务地址已变化');
+        const device = sessionStorage.getItem('magicmeet:tab-device') || ${JSON.stringify(randomUUID())};
+        sessionStorage.setItem('magicmeet:tab-device', device);
+        const response = await fetch('/api/v1/meetings/active?offset=${offset}', {
+          credentials:'same-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000),
+          headers:{'X-RTC-Device-ID':device,'X-RTC-Protocol':'participant-v2'}
+        });
+        if (!response.ok) throw new Error('无法读取进行中的会议');
+        return response.json();
+      })()`,
+      }])
       await credentials.assertCurrent()
       if (this.entry !== entry) throw new Error("账号已切换")
       return value

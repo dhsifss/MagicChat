@@ -1,5 +1,5 @@
 import { PhoneIcon, VideoIcon } from "lucide-react"
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react"
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
 import type { MeetingLaunchRequest } from "../../../../../shared/meeting-page"
 import {
   DropdownMenuItem,
@@ -9,10 +9,18 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
 import { MeetingNotificationSettings } from "./meeting-notification-settings"
+import { watchActiveAccountMeeting } from "../../../../../shared/meeting-presence"
+import { MeetingPresenceBanner } from "./meeting-presence-banner"
+import type { RTCSession } from "../../../../../sdk/typescript/meeting-media"
 
 type Launch = { url: string; enabled: boolean; identity_origin?: string }
 const Context = createContext<
-  (Launch & { reportError: (message: string) => void; targetId: string }) | null
+  | (Launch & {
+      reportError: (message: string) => void
+      targetId: string
+      ongoing: RTCSession | null
+    })
+  | null
 >(null)
 export function RTCProvider({
   children,
@@ -29,6 +37,41 @@ export function RTCProvider({
     launch: Launch
   } | null>(null)
   const launch = configuration?.request === request ? configuration.launch : null
+  const presenceScope = useMemo(
+    () => ({
+      request,
+      targetId,
+      enabled: launch?.enabled,
+      url: launch?.url,
+      identityOrigin: launch?.identity_origin,
+    }),
+    [request, targetId, launch?.enabled, launch?.url, launch?.identity_origin],
+  )
+  const [presence, setPresence] = useState<{
+    scope: typeof presenceScope
+    meeting: RTCSession | null
+  } | null>(null)
+  useEffect(() => {
+    if (!launch?.enabled) return
+    const watch = watchActiveAccountMeeting(request, (meeting) =>
+      setPresence({ scope: presenceScope, meeting }),
+    )
+    const stop = window.desktop?.accountData.onChanged((event) => {
+      if (event.targetId === targetId && event.rtc) watch.refresh()
+    })
+    window.addEventListener("focus", watch.refresh)
+    return () => {
+      watch.stop()
+      stop?.()
+      window.removeEventListener("focus", watch.refresh)
+    }
+  }, [request, targetId, launch?.enabled, presenceScope])
+  useEffect(() => {
+    if (!launch?.enabled || !launch.url) return
+    // This read-only settings transport shares the account's meeting browser.
+    // Warm its login/cache while the main UI is idle, without creating media.
+    void window.desktop?.meetingPreferences?.({ targetId }).catch(() => {})
+  }, [targetId, launch?.enabled, launch?.url, launch?.identity_origin])
   useEffect(() => {
     let cancelled = false
     let loading = false
@@ -55,10 +98,32 @@ export function RTCProvider({
     }
   }, [request])
   return (
-    <Context.Provider value={launch ? { ...launch, reportError: setError, targetId } : null}>
+    <Context.Provider
+      value={
+        launch
+          ? {
+              ...launch,
+              reportError: setError,
+              targetId,
+              ongoing:
+                launch.enabled && presence?.scope === presenceScope ? presence.meeting : null,
+            }
+          : null
+      }
+    >
       {children}
       {error && <p role="alert">{error}</p>}
     </Context.Provider>
+  )
+}
+export function RTCActiveMeetingBanner() {
+  const launch = useContext(Context)
+  const { open } = useOpen()
+  return (
+    <MeetingPresenceBanner
+      meeting={launch?.ongoing ?? null}
+      onOpen={(id) => open("/meetings/" + encodeURIComponent(id))}
+    />
   )
 }
 function useOpen() {

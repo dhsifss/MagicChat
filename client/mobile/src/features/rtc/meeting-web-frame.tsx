@@ -1,6 +1,9 @@
 import { bindMeetingWindowDrag } from "../../../../shared/meeting-window-drag";
 import { useEffect, useRef, useState } from "react";
 import { useXGUITheme, XGUIButton } from "@/xgui";
+import { CompactIconButton } from "@/components/buttons/compact-icon-button";
+import { MeetingLoadingState } from "@/components/feedback/meeting-loading-state";
+import { PictureInPicture2 } from "lucide-react-native";
 const Button = XGUIButton;
 
 export function MeetingWebFrame({
@@ -18,6 +21,8 @@ export function MeetingWebFrame({
   const frame = useRef<HTMLIFrameElement>(null);
   const [minimized, setMinimized] = useState(false);
   const [floating, setFloating] = useState(false);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => setLoading(true), [url]);
   const [controls, setControls] = useState(false);
   useEffect(() => {
     setControls(false);
@@ -177,6 +182,16 @@ export function MeetingWebFrame({
           padding: 8,
         }}
       >
+        {videoRoom && !floating && (
+          <CompactIconButton
+            icon={PictureInPicture2}
+            accessibilityLabel="小窗播放"
+            onPress={() => {
+              setMinimized(false);
+              setFloating(true);
+            }}
+          />
+        )}
         {!floating && (
           <Button
             size="mini"
@@ -219,32 +234,56 @@ export function MeetingWebFrame({
           </Button>
         </div>
       )}
-      <iframe
-        ref={frame}
-        title="MagicMeet 会议"
-        src={source.href}
-        style={
-          minimized
-            ? {
-                height: 0,
-                width: 0,
-                position: "absolute",
-                visibility: "hidden",
-              }
-            : floating
+      <div
+        style={{
+          position: "relative",
+          display: "flex",
+          flexDirection: "column",
+          flex: minimized ? 0 : 1,
+          minHeight: 0,
+        }}
+      >
+        <iframe
+          ref={frame}
+          title="MagicMeet 会议"
+          src={source.href}
+          onLoad={() => setLoading(false)}
+          style={
+            minimized
               ? {
+                  height: 0,
+                  width: 0,
                   position: "absolute",
-                  inset: 0,
-                  width: "100%",
-                  height: "100%",
-                  border: 0,
+                  visibility: "hidden",
                 }
-              : { flex: 1, width: "100%", border: 0 }
-        }
-        allow="camera; microphone; display-capture; fullscreen; clipboard-write"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
-        referrerPolicy="no-referrer"
-      />
+              : floating
+                ? {
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    border: 0,
+                  }
+                : { flex: 1, width: "100%", border: 0 }
+          }
+          allow="camera; microphone; display-capture; fullscreen; clipboard-write"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+          referrerPolicy="no-referrer"
+        />
+        {loading && !minimized && !floating && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              display: "flex",
+              flexDirection: "column",
+              backgroundColor: colors.background0,
+            }}
+          >
+            <MeetingLoadingState />
+          </div>
+        )}
+      </div>
       {(floating || minimized) && (
         <div
           ref={handle}

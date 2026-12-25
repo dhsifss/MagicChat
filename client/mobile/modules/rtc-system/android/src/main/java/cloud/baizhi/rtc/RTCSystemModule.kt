@@ -7,9 +7,15 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import com.facebook.react.ReactApplication
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.Promise
+import expo.modules.kotlin.functions.Queues
 import org.json.JSONObject
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -199,6 +205,30 @@ class RTCCallActionReceiver : BroadcastReceiver() {
 class RTCCallService : Service() {
     private data class Owner(val scope: String, val id: String, val uuid: String)
     private var foregroundOwner: Owner? = null
+    private var runtimeTask: Pair<HeadlessJsTaskContext, Int>? = null
+    private var callWakeLock: PowerManager.WakeLock? = null
+
+    @android.annotation.SuppressLint("WakelockTimeout") // Released with the foreground call service.
+    private fun keepCallRuntimeActive() {
+        if (runtimeTask != null) return
+        val react = (application as? ReactApplication)?.reactHost?.currentReactContext ?: return
+        val tasks = HeadlessJsTaskContext.getInstance(react)
+        // React Native otherwise pauses its timers when the Activity enters PiP.
+        // Keep only the ongoing call alive; onDestroy releases both leases.
+        val task = tasks.startTask(HeadlessJsTaskConfig("MagicChatOngoingCall", Arguments.createMap(), 0, true))
+        runtimeTask = tasks to task
+        callWakeLock = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MagicChat:OngoingCall")
+            .apply { acquire() }
+    }
+
+    override fun onDestroy() {
+        runtimeTask?.let { (tasks, id) -> if (tasks.isTaskRunning(id)) tasks.finishTask(id) }
+        runtimeTask = null
+        callWakeLock?.let { if (it.isHeld) it.release() }
+        callWakeLock = null
+        super.onDestroy()
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -280,24 +310,39 @@ class RTCCallService : Service() {
             startForeground(49210, notification, types)
         } else startForeground(49210, notification)
         foregroundOwner = owner
+        keepCallRuntimeActive()
         return START_NOT_STICKY
     }
 }
 
 class RTCSystemModule : Module() {
     private val stateLock = RTCBridge.stateLock
+    private val pictureInPicture = RTCPictureInPicture { sendEvent("onPictureInPicture", it) }
 
     private fun handleIntent(intent: Intent?) {
+        pictureInPicture.handleIntent(intent)
         RTCBridge.handleAnswerIntent(appContext.reactContext, intent)
     }
 
     override fun definition() = ModuleDefinition {
         Name("MagicChatRTCSystem")
-        Events("onCallAction")
+        Events("onCallAction", "onPictureInPicture")
         OnCreate { RTCBridge.listener = { sendEvent("onCallAction", it) } }
-        OnDestroy { RTCBridge.listener = null }
+        OnDestroy { RTCBridge.listener = null; android.os.Handler(android.os.Looper.getMainLooper()).post { pictureInPicture.close() } }
+        OnUserLeavesActivity { pictureInPicture.onUserLeave() }
+        AsyncFunction("configurePictureInPictureAsync") { scope: String, enabled: Boolean, audio: Boolean ->
+            pictureInPicture.configure(appContext.currentActivity, scope, enabled, audio)
+        }.runOnQueue(Queues.MAIN)
+        AsyncFunction("enterPictureInPictureAsync") { scope: String -> pictureInPicture.enter(scope) }.runOnQueue(Queues.MAIN)
+        AsyncFunction("isPictureInPictureAsync") { pictureInPicture.active() }.runOnQueue(Queues.MAIN)
+        AsyncFunction("requestDesktopAudioDockPermissionAsync") { promise: Promise ->
+            pictureInPicture.requestCompactPermission(appContext.currentActivity) { promise.resolve(it) }
+        }.runOnQueue(Queues.MAIN)
         OnNewIntent { intent -> handleIntent(intent) }
-        OnActivityEntersForeground { handleIntent(appContext.currentActivity?.intent) }
+        OnActivityEntersForeground {
+            pictureInPicture.onForeground()
+            handleIntent(appContext.currentActivity?.intent)
+        }
         AsyncFunction("syncAsync") {
             scope: String,
             id: String,

@@ -22,6 +22,9 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
   const network: any[] = []
   const dialogs: any[] = []
   const captureSources: any[] = []
+  const partitions: string[] = []
+  let clearedSessions = 0
+  let navigationPlan = async (_url: string) => {}
   let nativePlan: (executable: string, signal: AbortSignal) => Promise<any> = async () => undefined
   const captureIPC = new Map<string, (event: any, mode: unknown) => void>()
   const closeTimers = new Map<number, () => void>()
@@ -44,7 +47,9 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
       handlers.display = value
       handlers.displayOptions = options
     },
-    clearStorageData: async () => {},
+    clearStorageData: async () => {
+      clearedSessions++
+    },
   }
   class FakeWindow extends EventEmitter {
     destroyed = false
@@ -55,6 +60,7 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
     hangActivity = false
     options: any
     urls: any[] = []
+    loadingPages: string[] = []
     contents = new EventEmitter()
     active: boolean | undefined = false
     mode: string | undefined
@@ -113,7 +119,12 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
       this.files.push(path)
     }
     async loadURL(url: string, options: any = {}) {
+      if (url.startsWith("data:text/html")) {
+        this.loadingPages.push(url)
+        return
+      }
       this.urls.push({ url, options })
+      await navigationPlan(url)
       if (interruptInitial && this.urls.length === 1) {
         this.webContents.emit(
           "will-redirect",
@@ -177,7 +188,15 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
     }
     if (name.endsWith("/integration-error")) return { integrationErrorMessage }
     if (name === "node:crypto") return { randomUUID: () => "random-window" }
-    if (name === "electron") return { session: { fromPartition: () => isolated } }
+    if (name === "electron")
+      return {
+        session: {
+          fromPartition: (partition: string) => {
+            partitions.push(partition)
+            return isolated
+          },
+        },
+      }
     throw new Error(name)
   }
   let layoutTick: (() => void) | undefined
@@ -233,6 +252,7 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
       if (name === "electron")
         return {
           BrowserWindow: FakeWindow,
+          nativeTheme: { shouldUseDarkColors: true },
           ipcMain: {
             handle: (channel: string, handler: any) => captureIPC.set(channel, handler),
             removeHandler: (channel: string) => captureIPC.delete(channel),
@@ -243,7 +263,12 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
               workArea: { x: -1280, y: 0, width: 1280, height: 800 },
             }),
           },
-          session: { fromPartition: () => isolated },
+          session: {
+            fromPartition: (partition: string) => {
+              partitions.push(partition)
+              return isolated
+            },
+          },
           net: {
             fetch: async (url: string, init: any) => {
               network.push({ url, init })
@@ -285,10 +310,18 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
   }
   return {
     manager: new exports.MeetingWindow(),
+    createManager: (getTheme: () => Promise<string>) => new exports.MeetingWindow(getTheme),
     windows,
     network,
     dialogs,
     captureSources,
+    partitions,
+    get clearedSessions() {
+      return clearedSessions
+    },
+    setNavigationPlan: (plan: typeof navigationPlan) => {
+      navigationPlan = plan
+    },
     setNativePlan: (plan: typeof nativePlan) => {
       nativePlan = plan
     },
@@ -307,6 +340,20 @@ function harness(interruptInitial = false, platform = "linux", env: Record<strin
     },
   }
 }
+test("theme warmup starts after the host finishes constructing its dependencies", async () => {
+  const h = harness()
+  let initialized = false
+  let reads = 0
+  const manager = h.createManager(async () => {
+    assert.equal(initialized, true)
+    reads++
+    return "dark"
+  })
+  initialized = true
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(reads, 1)
+  manager.closeAll()
+})
 test("meeting capture supports switching between native desktop selection and previews", async () => {
   const h = harness(false, "darwin")
   try {
@@ -791,6 +838,9 @@ test("invitation content never resizes the window, while entering a meeting grow
 
 test("new meeting windows authorize automatically and preserve the original launch parameters", async () => {
   const h = harness()
+  h.credentials.openMeeting = async () => {
+    throw new Error("must not fetch the same launch configuration again")
+  }
   await h.manager.open(h.credentials, "/", {
     media_mode: "audio",
     conversation_id: "11111111-1111-4111-8111-111111111111",
@@ -808,6 +858,177 @@ test("new meeting windows authorize automatically and preserve the original laun
     "11111111-1111-4111-8111-111111111111",
   )
   h.manager.closeAll()
+})
+
+test("ordinary window closes retain account login/cache; invalidation clears even after the window closed", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    const first = h.windows[0]
+    const session = first.options.webPreferences.session
+    first.destroy()
+    assert.equal(h.clearedSessions, 0)
+    await h.manager.open(h.credentials)
+    assert.equal(h.windows[1].options.webPreferences.session, session)
+    assert.equal(h.partitions.length, 1)
+    h.windows[1].destroy()
+    h.manager.closeAll()
+    assert.equal(h.clearedSessions, 1)
+    await h.manager.open(h.credentials)
+    assert.equal(h.partitions.length, 2)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("switching account releases retained meeting storage before opening another partition", async () => {
+  const h = harness()
+  try {
+    await h.manager.open(h.credentials)
+    h.windows[0].destroy()
+    await h.manager.open({ ...h.credentials, targetId: "another-account" })
+    assert.equal(h.clearedSessions, 1)
+    assert.equal(h.partitions.length, 2)
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("a slow remote navigation already has a visible local loading page in the host theme", async () => {
+  const h = harness()
+  let finish!: () => void
+  const navigation = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  h.setNavigationPlan(() => navigation)
+  const opened = h.manager.open(h.credentials)
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const window = h.windows[0]
+    assert.equal(window.visible, true)
+    assert.match(decodeURIComponent(window.loadingPages[0]), /正在加载会议/)
+    assert.equal(window.options.backgroundColor, "#1e1e1e")
+    window.emit("ready-to-show")
+    assert.equal(window.visible, true)
+    finish()
+    await opened
+  } finally {
+    finish()
+    h.manager.closeAll()
+  }
+})
+
+test("a verified warmup configuration can paint locally while the latest configuration is still loading", async () => {
+  const h = harness()
+  const configuration = await h.credentials.launch()
+  h.manager.rememberConfiguration(h.credentials.targetId, configuration)
+  let resolveConfiguration!: (value: typeof configuration) => void
+  const gate = {
+    promise: new Promise<typeof configuration>((resolve) => {
+      resolveConfiguration = resolve
+    }),
+    resolve: (value: typeof configuration) => resolveConfiguration(value),
+  }
+  h.credentials.launch = () => gate.promise
+  const opening = h.manager.open(h.credentials)
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(h.windows[0].visible, true)
+    assert.equal(h.windows[0].loadingPages.length, 1)
+    assert.equal(h.windows[0].urls.length, 0, "a hint must never authorize remote navigation")
+    gate.resolve(configuration)
+    await opening
+    assert.equal(new URL(h.windows[0].urls[0].url).origin, "https://meet.test")
+  } finally {
+    gate.resolve(configuration)
+    h.manager.closeAll()
+  }
+})
+
+test("a stale warmup configuration cannot navigate to the previous meeting service", async () => {
+  const h = harness()
+  const previous = await h.credentials.launch()
+  h.manager.rememberConfiguration(h.credentials.targetId, previous)
+  h.credentials.launch = async () => ({ ...previous, url: "https://new-meet.test" })
+  try {
+    await h.manager.open(h.credentials)
+    assert.equal(h.windows[0].destroyed, true)
+    assert.equal(h.windows[0].urls.length, 0)
+    assert.equal(new URL(h.windows[1].urls[0].url).origin, "https://new-meet.test")
+  } finally {
+    h.manager.closeAll()
+  }
+})
+
+test("cached launch paints before slow theme and account checks, but never navigates before account validation", async () => {
+  const h = harness()
+  h.manager.rememberConfiguration(h.credentials.targetId, await h.credentials.launch())
+  h.manager.getTheme = () => new Promise(() => {})
+  let release!: () => void
+  const account = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  h.credentials.assertCurrent = () => account
+  const opening = h.manager.open(h.credentials)
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(h.windows[0].visible, true)
+    assert.equal(h.windows[0].urls.length, 0)
+    release()
+    await opening
+    assert.equal(h.windows[0].urls.length, 1)
+  } finally {
+    release()
+    h.manager.closeAll()
+  }
+})
+
+test("a stale account waiting for theme cannot replace a newer account's active meeting", async () => {
+  const h = harness()
+  let release!: (value: string) => void
+  const theme = new Promise<string>(resolve => { release = resolve })
+  let current = "alice"
+  h.manager.getTheme = () => theme
+  const first = h.manager.open({ ...h.credentials, assertCurrent: async () => {
+    if (current !== "alice") throw new Error("account changed")
+  } })
+  const rejected = assert.rejects(first, /account changed/)
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    current = "bob"
+    h.manager.getTheme = async () => "light"
+    await h.manager.open({ ...h.credentials, targetId: "bob" })
+    const bob = h.windows[0]
+    bob.active = true
+    const partitions = h.partitions.length
+    release("dark")
+    await rejected
+    assert.equal(bob.destroyed, false)
+    assert.equal(h.windows.length, 1)
+    assert.equal(h.partitions.length, partitions)
+  } finally { release("light"); h.manager.closeAll() }
+})
+
+test("a delayed validation cannot restart a replaced window with a newer configuration", async () => {
+  const h = harness()
+  h.manager.rememberConfiguration(h.credentials.targetId, await h.credentials.launch())
+  let release!: () => void
+  const validation = new Promise<void>(resolve => { release = resolve })
+  const opening = h.manager.open({ ...h.credentials,
+    launch: async () => ({ ...(await h.credentials.launch()), url: "https://changed-meet.test" }),
+    assertCurrent: () => validation,
+  })
+  try {
+    await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(h.windows.length, 1)
+    await h.manager.open({ ...h.credentials, targetId: "bob" })
+    const bob = h.windows[1]
+    bob.active = true
+    release()
+    await opening
+    assert.equal(bob.destroyed, false)
+    assert.equal(h.windows.length, 2, "the replaced launch must not restart itself")
+  } finally { release(); h.manager.closeAll() }
 })
 
 test("an observed idle meeting login recovers on expiry, while active meetings and explicit logout stay put", async () => {

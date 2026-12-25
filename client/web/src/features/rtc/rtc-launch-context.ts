@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react"
 import type { IntegrationClient } from "../../../../sdk/typescript/integrations"
+import type { MeetingPresence } from "./meeting-presence-source"
 
 type Launch = { url: string; enabled: boolean }
 export const MeetingLaunchContext = createContext<
@@ -7,6 +8,7 @@ export const MeetingLaunchContext = createContext<
       reportError: (message: string) => void
       open: (path: string, params?: Record<string, string>) => void
       sdk?: IntegrationClient
+      ongoing?: MeetingPresence | null
     })
   | null
 >(null)

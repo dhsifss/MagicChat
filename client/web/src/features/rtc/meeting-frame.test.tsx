@@ -9,6 +9,25 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it("keeps meeting loader metrics and phase stable until the embedded document loads", () => {
+  let now = 123
+  vi.spyOn(Date, "now").mockImplementation(() => now)
+  const props = { url: "https://meet.example/?media_mode=video", onClose: vi.fn() }
+  const view = render(<MeetingFrame {...props} />)
+  const loading = screen.getByRole("status")
+  const spinner = loading.querySelector("span")!
+  expect(loading.textContent).toBe("正在加载会议…")
+  expect(spinner.style.width).toBe("22px")
+  expect(spinner.style.animationDuration).toBe("800ms")
+  expect(spinner.style.animationDelay).toBe("-123ms")
+  now += 250
+  view.rerender(<MeetingFrame {...props} />)
+  expect(screen.getByRole("status")).toBe(loading)
+  expect(spinner.style.animationDelay).toBe("-123ms")
+  fireEvent.load(screen.getByTitle("MagicMeet 会议"))
+  expect(screen.queryByRole("status")).toBeNull()
+})
+
 it.each([
   ["https:", "http://10.10.4.141:18085", false],
   ["http:", "http://10.10.4.141:18085", true],

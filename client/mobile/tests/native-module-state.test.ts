@@ -56,6 +56,10 @@ function component(
         },
       ];
     },
+    useRef(current: unknown) {
+      const index = cursor++;
+      return (slots[index] ??= { current });
+    },
     useMemo(fn: () => unknown, deps: unknown[]) {
       const index = cursor++;
       const current = slots[index];

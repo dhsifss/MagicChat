@@ -68,6 +68,8 @@ for (const host of ["desktop"]) {
         },
       },
       require(name: string) {
+        if (name.endsWith("/meeting-presence")) return { watchActiveAccountMeeting: () => ({ refresh() {}, stop() {} }) }
+        if (name === "./meeting-presence-banner") return { MeetingPresenceBanner: "MeetingPresenceBanner" }
         if (name === "./rtc-launch-context") {
           if (!launchContext.MeetingLaunchContext)
             runInNewContext(launchContextSource, {
@@ -92,6 +94,7 @@ for (const host of ["desktop"]) {
           return {
             createContext: () => ({ Provider: "Provider" }),
             useContext: () => context,
+            useMemo: (fn: () => unknown) => fn(),
             useState(initial: any) {
               const index = cursor++
               if (!(index in states)) states[index] = initial
@@ -103,7 +106,7 @@ for (const host of ["desktop"]) {
               ]
             },
             useEffect(fn: () => unknown) {
-              if (!effects.length) effects.push(fn)
+              if (effects.length < 3) effects.push(fn)
             },
           }
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx }
@@ -142,7 +145,8 @@ for (const host of ["desktop"]) {
     }
     render()
     checkEntries(false)
-    const cleanup = effects[0]()
+    const cleanups = effects.map((effect) => effect())
+    const cleanup = () => cleanups.forEach((stop) => stop?.())
     await new Promise<void>((resolve) => setImmediate(resolve))
     render()
     checkEntries(false)

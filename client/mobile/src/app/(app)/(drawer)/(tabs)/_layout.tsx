@@ -21,6 +21,9 @@ import IconSettings from "@tabler/icons-react-native/IconSettings"
 import IconSettingsFilled from "@tabler/icons-react-native/IconSettingsFilled"
 // eslint-disable-next-line import/no-unresolved
 import IconUserFilled from "@tabler/icons-react-native/IconUserFilled"
+// eslint-disable-next-line import/no-unresolved
+import IconVideo from "@tabler/icons-react-native/IconVideo"
+import { useRTCModuleActions } from "@/features/rtc/rtc-provider"
 import { Tabs as RouterTabs, type Href, useRouter } from "expo-router"
 import { useRef, useState, type ComponentProps } from "react"
 import type { View } from "react-native"
@@ -32,6 +35,7 @@ import { buildCreateGroupConversationHref } from "@/navigation/conversations"
 import { useClientConversations } from "@/providers/client-data-provider"
 import {
   XGUIPopoverMenu,
+  XGUIActionSheet,
   XGUITabbar,
   XGUITabbarItem,
   useXGUITheme,
@@ -138,6 +142,8 @@ function AppTabHeader({
   const anchorRef = useRef<View>(null)
   const router = useRouter()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [meetingSheetOpen, setMeetingSheetOpen] = useState(false)
+  const meetings = useRTCModuleActions()
   const { colors } = useXGUITheme()
 
   return (
@@ -159,6 +165,14 @@ function AppTabHeader({
       <XGUIPopoverMenu
         anchorRef={anchorRef}
         items={[
+          ...(meetings ? [{
+            icon: (props: { color: string; size: number }) => <IconVideo {...props} />,
+            label: "发起会议",
+            onPress: () => {
+              setMenuOpen(false)
+              setMeetingSheetOpen(true)
+            },
+          }] : []),
           {
             icon: (props) => <IconMessageCircleFilled {...props} />,
             label: "发起群聊",
@@ -187,6 +201,15 @@ function AppTabHeader({
         onOpenChange={setMenuOpen}
         open={menuOpen}
         width={140}
+      />
+      <XGUIActionSheet
+        open={meetingSheetOpen}
+        onOpenChange={setMeetingSheetOpen}
+        cancelLabel="取消"
+        actions={(["video", "audio"] as const).map((mode) => ({
+          label: mode === "video" ? "视频会议" : "语音会议",
+          onPress: () => meetings?.openMeetings(mode),
+        }))}
       />
     </>
   )

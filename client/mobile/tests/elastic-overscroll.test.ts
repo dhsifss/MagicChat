@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
+import { createRequire } from "node:module"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
@@ -9,6 +10,9 @@ import {
   getElasticBoundary,
   getElasticTranslation,
 } from "@/components/layout/elastic-overscroll-model"
+
+const require = createRequire(import.meta.url)
+const requireNative = createRequire(require.resolve("react-native/package.json"))
 
 test("elastic overscroll recognizes top, bottom, middle and short content", () => {
   assert.equal(getElasticBoundary({ contentHeight: 1000, viewportHeight: 500, offsetY: 0 }), "top")
@@ -46,9 +50,17 @@ test("elastic overscroll supports both directions for short content and clamps d
   assert.equal(getElasticTranslation(-1000, short), -200)
 })
 
-test("卸载停止回弹动画，迟到的手势不能继续更新已销毁视图", () => {
+for (const compiler of ["typescript", "react-compiler"]) {
+test(`渲染不读取动画状态，卸载停止回弹且忽略迟到手势 (${compiler})`, () => {
   const text = readFileSync(new URL("../src/components/layout/elastic-overscroll.tsx", import.meta.url), "utf8")
-  const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
+  const code = compiler === "typescript"
+    ? ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText
+    : require("@babel/core").transformSync(text, {
+      filename: new URL("../src/components/layout/elastic-overscroll.tsx", import.meta.url).pathname,
+      caller: { name: "metro", platform: "android", isDev: true, supportsReactCompiler: true, supportsStaticESM: false },
+    }).code
+  if (compiler === "react-compiler") assert.ok(code.includes("react/compiler-runtime"))
+  let rendering = true
   let effect!: () => () => void
   let timings = 0
   const cancelled: { value: unknown }[] = []
@@ -64,7 +76,10 @@ test("卸载停止回弹动画，迟到的手势不能继续更新已销毁视�
   const exports = {} as { ElasticOverscroll: (props: unknown) => unknown }
   runInNewContext(code, {
     exports,
+    global: { Error },
     require(name: string) {
+      if (name.startsWith("@babel/runtime/")) return requireNative(name)
+      if (name === "react/compiler-runtime") return { c: (size: number) => Array(size).fill(Symbol.for("react.memo_cache_sentinel")) }
       if (name === "react") return { useEffect: (callback: typeof effect) => { effect = callback } }
       if (name === "react/jsx-runtime") return { jsx: (type: unknown, props: unknown) => ({ type, props }) }
       if (name === "react-native") return { Platform: { OS: "android" }, StyleSheet: { create: (value: unknown) => value }, View: "View" }
@@ -72,7 +87,14 @@ test("卸载停止回弹动画，迟到的手势不能继续更新已销毁视�
       if (name === "react-native-reanimated") return {
         __esModule: true, default: { View: "AnimatedView" },
         Easing: { out: (value: unknown) => value, cubic: "cubic" },
-        useSharedValue: (value: unknown) => ({ value, set(next: unknown) { this.value = next } }),
+        useSharedValue: (initial: unknown) => {
+          let value = initial
+          return {
+            get value() { assert.equal(rendering, false, "shared values must not be read during render"); return value },
+            get() { assert.equal(rendering, false, "shared values must not be read during render"); return value },
+            set(next: unknown) { value = next },
+          }
+        },
         useAnimatedStyle: () => ({}),
         withTiming: (value: unknown) => { timings++; return value },
         cancelAnimation: (value: { value: unknown }) => cancelled.push(value),
@@ -82,6 +104,7 @@ test("卸载停止回弹动画，迟到的手势不能继续更新已销毁视�
     },
   })
   exports.ElasticOverscroll({ children: () => null })
+  rendering = false
   const cleanup = effect()
   handlers.finalize()
   assert.equal(timings, 1)
@@ -96,3 +119,4 @@ test("卸载停止回弹动画，迟到的手势不能继续更新已销毁视�
   assert.equal(timings, 2)
   secondCleanup()
 })
+}

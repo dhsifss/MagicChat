@@ -202,7 +202,7 @@ test("完整列表先等待预览、分批挂载，并在加载期间推迟未�
   assert.match(list, /maxToRenderPerBatch=\{4\}/)
   assert.match(list, /windowSize=\{5\}/)
   assert.match(list, /<ContentState loading=\{isLoading\}/)
-  assert.match(list, /!isLoading && items\.length > 0/)
+  assert.doesNotMatch(list, /XGUIListCountFooter|ListFooterComponent/)
   assert.match(list, /if \(isLoading \|\| scrollToUnreadRequest === 0/)
   assert.match(list, /\[isLoading, latestUnreadIndex, scrollToUnreadRequest\]/)
   assert.match(list, /<ConversationAvatar/)

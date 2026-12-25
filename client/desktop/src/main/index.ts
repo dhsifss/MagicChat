@@ -753,6 +753,10 @@ void app.whenReady().then(async () => {
     auth,
     selectedMessageFiles,
     getMainWindow: () => mainWindow,
+    onMeetingLaunch: (targetId, launch) => {
+      if (auth.isActiveTarget(targetId)) meetingWindow.rememberConfiguration(targetId, launch)
+    },
+    readActiveMeetings: (targetId, offset) => meetingSettings.activeMeetings(auth.documentWorkspaceCredentials(targetId), offset),
   })
   registerContactIpc({
     handle: handleIpc,
@@ -854,8 +858,17 @@ void app.whenReady().then(async () => {
     )
       throw new AuthFailure("invalid_request", "会议设置无效")
     try {
+      const credentials = auth.documentWorkspaceCredentials(input.targetId)
       return await meetingSettings.preferences(
-        auth.documentWorkspaceCredentials(input.targetId),
+        {
+          ...credentials,
+          launch: async () => {
+            const configuration = await credentials.launch()
+            await credentials.assertCurrent()
+            meetingWindow.rememberConfiguration(credentials.targetId, configuration)
+            return configuration
+          },
+        },
         input.change as import("../shared/desktop").MeetingNotificationPreferences | undefined,
       )
     } catch (error) {

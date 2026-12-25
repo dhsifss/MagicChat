@@ -145,12 +145,18 @@ export function rtcPresentationLayout<P extends PresentationParticipant>(
             Number(a.participant.identity === options.activeSpeaker),
         )
       : cameras
-    const perPage = options.speakerView ? 1 : 9
-    pages = options.speakerView
-      ? 1
-      : Math.max(1, Math.ceil(ordered.length / perPage))
-    page = Math.max(0, Math.min(options.page ?? 0, pages - 1))
-    grid = ordered.slice(page * perPage, (page + 1) * perPage)
+    const perPage = options.speakerView ? Math.max(1, Math.min(8, options.peopleLimit ?? 3)) : 9
+    if (options.speakerView && ordered.length > 1) {
+      focus = ordered[0]
+      const rest = ordered.slice(1)
+      pages = Math.max(1, Math.ceil(rest.length / perPage))
+      page = Math.max(0, Math.min(options.peoplePage ?? 0, pages - 1))
+      thumbnails = rest.slice(page * perPage, (page + 1) * perPage)
+    } else {
+      pages = Math.max(1, Math.ceil(ordered.length / perPage))
+      page = Math.max(0, Math.min(options.page ?? 0, pages - 1))
+      grid = ordered.slice(page * perPage, (page + 1) * perPage)
+    }
     if (options.reservedRemoteVideos) {
       const remoteLimit = Math.max(0, 9 - options.reservedRemoteVideos)
       let remoteCameras = 0

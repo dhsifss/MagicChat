@@ -57,6 +57,9 @@
           "android": {
             "audioType": "communication",
             "enableScreenShareService": true
+          },
+          "ios": {
+            "enableMultitaskingCameraAccess": true
           }
         }
       ],
@@ -124,7 +127,8 @@
       ],
       "expo-status-bar",
       "expo-video",
-      "expo-image"
+      "expo-image",
+      "./plugins/with-meeting-picture-in-picture"
     ],
     "experiments": {
       "typedRoutes": true,

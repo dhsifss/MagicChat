@@ -19,6 +19,7 @@ function fixture() {
   let launchReads = 0
   let legacy = false,
     expired = false
+  let presenceStatus = 200
   let loadGate: Promise<void> | undefined
   const tabStorage = new Map<string, string>([["magicmeet:tab-device", "tab-id"]])
   const ringStorage = new Map<string, string>([["magicmeet:ring-device", "ring-id"]])
@@ -76,6 +77,7 @@ function fixture() {
                     csrf_token: "private-csrf",
                   }),
                 }
+              if (path.startsWith("/api/v1/meetings/active")) return { ok: presenceStatus === 200, status: presenceStatus, json: async () => ({ sessions: [{ id: "ongoing" }], next_offset: 1 }) }
               if (input.method === "PATCH")
                 preferences = { ...preferences, ...JSON.parse(input.body) }
               return {
@@ -148,8 +150,61 @@ function fixture() {
     expired: (value: boolean) => {
       expired = value
     },
+    presenceStatus: (value: number) => { presenceStatus = value },
   }
 }
+
+test("desktop presence reuses the authenticated read-only browser and cannot issue a meeting mutation", async () => {
+  const f = fixture()
+  try {
+    const page = await f.manager.activeMeetings(f.credentials, 100)
+    assert.equal(page.sessions[0].id, "ongoing")
+    assert.equal(f.requests.at(-1).path, "/api/v1/meetings/active?offset=100")
+    assert.equal(f.requests.at(-1).headers["X-RTC-Device-ID"], "tab-id")
+    assert.equal(f.requests.at(-1).body, undefined)
+    assert.equal(f.requests.at(-1).credentials, "same-origin")
+    assert.equal(f.requests.at(-1).redirect, "error")
+    await assert.rejects(() => f.manager.activeMeetings(f.credentials, -1), /分页/)
+    await assert.rejects(() => f.manager.activeMeetings(f.credentials, Infinity), /分页/)
+  } finally { f.manager.close() }
+})
+
+for (const status of [401, 403]) {
+  test(`presence reauthorizes after an expired login (${status}) on the next poll`, async () => {
+    const f = fixture()
+    try {
+      await f.manager.activeMeetings(f.credentials, 0)
+      f.presenceStatus(status)
+      await assert.rejects(f.manager.activeMeetings(f.credentials, 0), /无法读取/)
+      assert.equal(f.views[0].webContents.isDestroyed(), true)
+      f.presenceStatus(200)
+      const page = await f.manager.activeMeetings(f.credentials, 0)
+      assert.equal(page.sessions[0].id, "ongoing")
+      assert.equal(f.views.length, 2)
+      assert.equal(f.requests.at(-1).viewId, 2)
+      await f.manager.activeMeetings(f.credentials, 1)
+      assert.equal(f.views.length, 2, "successful polls reuse the reauthorized browser")
+    } finally { f.manager.close() }
+  })
+}
+
+test("a failed old presence read cannot discard a newer account browser", async () => {
+  const f = fixture()
+  try {
+    await f.manager.activeMeetings(f.credentials, 0)
+    let reject!: (error: Error) => void
+    f.views[0].webContents.executeJavaScriptInIsolatedWorld = () => new Promise((_resolve, fail) => { reject = fail })
+    const pending = f.manager.activeMeetings(f.credentials, 0)
+    const rejected = assert.rejects(pending, /expired/)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    await f.manager.activeMeetings({ ...f.credentials, targetId: "bob" }, 0)
+    reject(new Error("expired"))
+    await rejected
+    assert.equal(f.views[1].webContents.isDestroyed(), false)
+    await f.manager.activeMeetings({ ...f.credentials, targetId: "bob" }, 0)
+    assert.equal(f.views.length, 2)
+  } finally { f.manager.close() }
+})
 
 test("inline preferences use an isolated view and return only public settings with device binding", async () => {
   const f = fixture()

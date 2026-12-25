@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics"
+import { RTCActiveMeetingBanner } from "@/features/rtc/rtc-provider"
 import { useEffect, useRef } from "react"
 import {
   FlatList,
@@ -29,7 +30,6 @@ import {
 import { ConversationPreferenceIndicators } from "@/features/messages/conversation-preference-indicators"
 import {
   XGUIFilledSearchBar,
-  XGUIListCountFooter,
   useXGUITheme,
 } from "@/xgui"
 
@@ -111,11 +111,6 @@ export function ConversationList({
       ListEmptyComponent={
         <ContentState loading={isLoading} message={isLoading ? "正在加载会话" : hasKeyword ? "没有匹配的会话" : "暂无会话"} />
       }
-      ListFooterComponent={
-        !isLoading && items.length > 0 ? (
-          <XGUIListCountFooter count={items.length} noun="对话" />
-        ) : null
-      }
       ListHeaderComponent={
         <View>
           <XGUIFilledSearchBar
@@ -123,6 +118,7 @@ export function ConversationList({
             onPress={onSearchPress}
           />
           <InlineError message={errorMessage} />
+          <RTCActiveMeetingBanner />
         </View>
       }
       onScrollBeginDrag={() => openSwipeableRef.current?.close()}

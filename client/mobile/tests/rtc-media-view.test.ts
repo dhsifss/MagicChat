@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
+import { rtcVideoStage } from "../src/domain/rtc/video-stage.ts";
 import { rtcPresentationLayout } from "../src/domain/rtc/video-layout.ts";
 import { applyRTCSubscriptions } from "../src/domain/rtc/rtc-subscriptions.ts";
 
@@ -40,7 +41,7 @@ function participant(identity: string, sharing = false) {
     ]),
   };
 }
-function harness(count = 15) {
+function harness(count = 15, os = "android") {
   const peers = Array.from({ length: count }, (_, i) =>
     participant(`p${i}`, i === 14),
   );
@@ -48,6 +49,9 @@ function harness(count = 15) {
     sharing: boolean[] = [],
     state: any[] = [];
   const effects: { deps: any[]; cleanup?: () => void }[] = [];
+  const pipObservations: { track: any; stopped: boolean }[] = [];
+  const volumeTracks: unknown[] = [];
+  let nativeVolume = 0;
   let stateIndex = 0,
     effectIndex = 0,
     dirty = false,
@@ -61,6 +65,7 @@ function harness(count = 15) {
     require(name: string) {
       if (name === "react")
         return {
+          useRef: (current: unknown) => ({ current }),
           useState(initial: any) {
             const index = stateIndex++;
             if (!(index in state))
@@ -97,16 +102,30 @@ function harness(count = 15) {
       if (name === "react-native")
         return {
           View: "View",
+          Image: "Image",
+          Platform: { OS: os },
           Pressable: "Pressable",
           ScrollView: "ScrollView",
-          useWindowDimensions: () => ({ width }),
+          useWindowDimensions: () => ({ width, height: 844 }),
         };
-      if (name === "@livekit/react-native") return { VideoTrack: "VideoTrack" };
+      if (name === "@livekit/react-native") return { VideoTrack: "VideoTrack", useTrackVolume: (track: unknown) => { volumeTracks.push(track); return nativeVolume; } };
+      if (name === "@/infrastructure/rtc/picture-in-picture-video") return {
+        observePictureInPictureVideo: (track: unknown) => {
+          const observation = { track, stopped: false };
+          pipObservations.push(observation);
+          return () => { observation.stopped = true; };
+        },
+      };
+      if (name === "@livekit/react-native-webrtc") return { RTCPIPView: "RTCPIPView", startIOSPIP() {} };
+      if (name === "./speaking-indicator") return { SpeakingIndicator: "SpeakingIndicator" };
+      if (name === "./system-picture-in-picture") return { registerIOSPictureInPicture: () => () => {} };
+      if (name === "@/domain/rtc/video-stage") return { rtcVideoStage };
       if (name === "@/domain/rtc/video-layout")
         return { rtcPresentationLayout };
       if (name === "@/domain/rtc/participant")
         return { participantID: (p: any) => p.principal_id };
       if (name === "@/xgui") return { XGUIButton: "Button" };
+      if (name === "lucide-react-native") return { LayoutGrid: "LayoutGrid", PanelsTopLeft: "PanelsTopLeft" };
       if (name === "@/components/mi-sans-text") return { Text: "Text" };
       throw new Error(`Unexpected import: ${name}`);
     },
@@ -127,8 +146,15 @@ function harness(count = 15) {
     onSharingChange: (active: boolean) => sharing.push(active),
     visible: true,
     mini: false,
+    fullScreen: false,
+    systemPiP: false,
+    controlsVisible: true,
+    mediaControls: { type: "MeetingControls", props: { accessibilityLabel: "会议画面操作" } },
+    pictureInPictureScope: "account",
   };
   let tree: any;
+  let controlTaps = 0;
+  Object.assign(props, { onToggleControls: () => controlTaps++ });
   function render() {
     for (let i = 0; i < 10; i++) {
       dirty = false;
@@ -162,6 +188,10 @@ function harness(count = 15) {
   render();
   return {
     peers,
+    audio() {
+      Object.assign(props.session, { media_mode: "audio", members: peers.map((peer) => ({ principal_id: peer.identity, name: peer.identity, avatar: "https://example.com/" + peer.identity + ".png" })), connections: peers.map((peer) => ({ identity: peer.identity, principal_id: peer.identity })) });
+      render();
+    },
     visibility(visible: boolean) {
       props.visible = visible;
       render();
@@ -170,13 +200,33 @@ function harness(count = 15) {
       props.mini = value;
       render();
     },
+    fullScreen(value: boolean) {
+      props.fullScreen = value;
+      render();
+    },
+    systemPiP(active: boolean) {
+      props.systemPiP = active;
+      render();
+    },
+    volume(value: number) {
+      nativeVolume = value;
+      render();
+    },
+    pipObservations,
+    volumeTracks,
     subscriptions,
     sharing,
     nodes: () => nodes(tree),
+    tree: () => tree,
+    get controlTaps() { return controlTaps; },
     press,
     render,
     resize(value: number) {
       width = value;
+      render();
+    },
+    controls(value: boolean) {
+      props.controlsVisible = value;
       render();
     },
     unmount() {
@@ -428,6 +478,10 @@ test("small video keeps only the main share subscribed and restores the chosen l
   const h = harness();
   const before = h.subscriptions.at(-1)!;
   h.mini(true);
+  const surface = h.nodes()[0];
+  assert.equal(surface.props.style.flex, 1,
+    "the floating window owns its aspect ratio; the video surface must resize with its bounds");
+  assert.equal(surface.props.style.aspectRatio, undefined);
   assert.equal(h.subscriptions.at(-1)!.length, 1);
   assert.equal(h.subscriptions.at(-1)![0].source, "screen_share");
   assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 1);
@@ -437,11 +491,9 @@ test("small video keeps only the main share subscribed and restores the chosen l
       (n) =>
         n.type === "Pressable" && n.props.accessibilityLabel === "p14的屏幕",
     );
-  assert.equal(
-    stage.props.style[1].aspectRatio,
-    16 / 9,
-    "small playback must have a bounded video height inside the scroll surface",
-  );
+  assert.equal(stage.props.style[1].position, "absolute");
+  assert.equal(stage.props.style[1].inset, 0,
+    "small playback fills its measured stage without contributing intrinsic height");
   h.mini(false);
   assert.deepEqual(h.subscriptions.at(-1), before);
   h.unmount();
@@ -455,7 +507,231 @@ test("small camera video keeps the same main remote participant and drops other 
   assert.equal(h.subscriptions.at(-1)!.length, 1);
   assert.deepEqual(h.subscriptions.at(-1)![0], main);
   assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 1);
+  assert.equal(h.nodes().find((n) => n.type === "VideoTrack").props.objectFit, "contain",
+    "picture-in-picture preserves the complete source frame");
   h.mini(false);
   assert.deepEqual(h.subscriptions.at(-1), before);
+  h.unmount();
+});
+
+test("view controls hide without consuming video space and the icon indicates the target layout", () => {
+  const h = harness(4);
+  h.controls(false);
+  assert.equal(h.nodes().some((n) => n.type === "PanelsTopLeft"), false);
+  h.press("p0");
+  assert.equal(h.controlTaps, 1, "tapping the camera tile toggles controls across the whole video");
+  const trigger = h.nodes().find((n) => n.props.accessibilityLabel === "显示会议控制");
+  assert.equal(trigger.props.style.inset, 0);
+  assert.equal(trigger.props.style.height, undefined);
+  h.controls(true);
+  assert.equal(h.nodes().filter((n) => n.type === "PanelsTopLeft").length, 1);
+  h.press("发言人视图");
+  assert.equal(h.nodes().filter((n) => n.type === "LayoutGrid").length, 1);
+  h.press("宫格视图");
+  h.controls(false);
+  assert.equal(h.nodes().some((n) => n.type === "LayoutGrid" || n.type === "PanelsTopLeft"), false);
+  h.unmount();
+});
+
+test("full screen and system PiP fill the stage without percentage-height layout feedback", () => {
+  const h = harness();
+  h.fullScreen(true);
+  for (const mini of [false, true]) {
+    h.mini(mini);
+    assert.equal(h.nodes().filter((node) => node.type === "VideoTrack").length, 1);
+    const stage = h.nodes().find((node) => node.props.accessibilityLabel === "发言人和参会成员");
+    assert.ok(stage);
+    const tile = h.nodes().find((node) => node.type === "Pressable" && Array.isArray(node.props.style) && node.props.style[1]?.position === "absolute");
+    assert.equal(tile.props.style[1].position, "absolute");
+    assert.equal(tile.props.style[1].inset, 0);
+    assert.equal(tile.props.style[1].height, undefined);
+    assert.equal(tile.props.style[1].aspectRatio, undefined);
+  }
+  h.unmount();
+});
+
+for (const count of [2, 4, 9, 25]) {
+  test(`${count} peers switch between a complete gallery and speaker with thumbnails`, () => {
+    const h = harness(count);
+    for (const p of h.peers) for (const track of p.videoTrackPublications.values()) if (track.source === "screen_share") track.isMuted = true;
+    h.render();
+    assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, Math.min(9, count));
+    h.press("发言人视图");
+    assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, Math.min(4, count));
+    h.press("宫格视图");
+    assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, Math.min(9, count));
+    for (const tile of h.nodes().filter((n) => n.type === "Pressable" && Array.isArray(n.props.style))) {
+      assert.ok(tile.props.style[1].height > 0);
+      assert.ok(tile.props.style[1].width > 0);
+    }
+    h.unmount();
+  });
+}
+
+test("audio meetings render every visible member's avatar, name and real level source without video capture", () => {
+  const h = harness(4);
+  h.audio();
+  assert.equal(h.nodes().filter((n) => n.type === "VideoTrack").length, 0);
+  assert.equal(h.nodes().filter((n) => n.type === "Image").length, 4);
+  assert.equal(h.nodes().filter((n) => n.type === "SpeakingIndicator").length, 4);
+  assert.equal(h.nodes().find((n) => n.type === "SpeakingIndicator").props.participant, h.peers[0]);
+  for (const p of h.peers) assert.ok(h.nodes().some((n) => n.type === "Text" && n.props.children === p.identity));
+  assert.equal(h.nodes().some((n) => n.props.accessibilityLabel === "发言人视图"), false);
+  h.unmount();
+});
+
+for (const os of ["ios", "android"]) test(`${os} audio mini keeps names, avatars and measured volume; iOS owns one native PiP source`, () => {
+  const h = harness(4, os);
+  h.audio();
+  h.mini(true);
+  const nodes = h.nodes();
+  assert.equal(nodes.filter(n => n.type === "SpeakingIndicator").length, 1);
+  assert.ok(nodes.some(n => n.type === "Image" && n.props.source.uri));
+  assert.ok(nodes.some(n => n.type === "Text" && typeof n.props.children === "string" && /^p[0-3]$/.test(n.props.children)));
+  const pip = nodes.filter(n => n.type === "VideoTrack" && n.props.iosPIP);
+  assert.equal(pip.length, os === "ios" ? 1 : 0);
+  if (pip.length) assert.equal(pip[0].props.trackRef, undefined, "audio PiP has no camera track");
+  if (pip.length) assert.ok(pip[0].props.iosPIP.audioFallback.name);
+  if (pip.length) assert.equal(pip[0].props.iosPIP.fallbackView, undefined, "AVKit must not reparent a Fabric child");
+  h.unmount();
+});
+
+test("iOS keeps the same PiP source position through camera mute, unsubscribe and recovery", () => {
+  const h = harness(1, "ios");
+  h.mini(true);
+  const source = () => h.nodes().find(n => n.type === "VideoTrack" && n.props.iosPIP);
+  function sourcePath(node: any, path = "root"): string | undefined {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i++) {
+        const found = sourcePath(node[i], `${path}[${i}]`);
+        if (found) return found;
+      }
+      return;
+    }
+    if (node.type === "VideoTrack" && node.props.iosPIP) return `${path}/VideoTrack`;
+    return sourcePath(node.props?.children, `${path}/${node.type}`);
+  }
+  const path = sourcePath(h.tree());
+  assert.ok(path);
+  assert.equal(source().props.trackRef.participant, h.peers[0]);
+  const camera = h.peers[0].videoTrackPublications.get("camera")!;
+  const track = camera.track;
+  for (const mode of ["muted", "restored", "unsubscribed", "restored"]) {
+    camera.isMuted = mode === "muted";
+    Object.assign(camera, { track: mode === "unsubscribed" ? undefined : track });
+    h.render();
+    assert.equal(sourcePath(h.tree()), path, "camera changes must not replace AVKit's owning view tree");
+    assert.equal(h.nodes().filter(n => n.type === "VideoTrack" && n.props.iosPIP).length, 1);
+    assert.equal(!!source().props.trackRef, mode === "restored");
+    assert.equal(source().props.iosPIP.audioFallback.name, "p0");
+    assert.equal(source().props.iosPIP.startAutomatically, true);
+  }
+  h.unmount();
+});
+
+test("Android keeps only the system PiP's primary video visible and releases it on exit, hiding or track changes", () => {
+  const h = harness(3);
+  const active = () => h.pipObservations.filter((observation) => !observation.stopped);
+  h.mini(true);
+  assert.equal(active().length, 0, "inline PiP follows normal viewport visibility");
+  h.systemPiP(true);
+  assert.equal(active().length, 1);
+  assert.equal(active()[0].track, h.nodes().find((n) => n.type === "VideoTrack").props.trackRef.publication.track);
+  const camera = active()[0];
+  h.peers[2].videoTrackPublications.get("screen")!.isMuted = false;
+  h.render();
+  assert.equal(camera.stopped, true, "a new presenter releases the previous track");
+  assert.equal(active().length, 1);
+  assert.equal(active()[0].track, h.peers[2].videoTrackPublications.get("screen")!.track);
+  h.visibility(false);
+  assert.equal(active().length, 0);
+  h.visibility(true);
+  assert.equal(active().length, 1);
+  h.systemPiP(false);
+  assert.equal(active().length, 0, "closing or expanding PiP restores viewport rules");
+  h.systemPiP(true);
+  h.audio();
+  assert.equal(active().length, 0, "audio PiP does not keep a video subscription visible");
+  h.unmount();
+  assert.ok(h.pipObservations.every((observation) => observation.stopped));
+});
+
+test("iOS keeps its existing AVKit visibility handling without Android's observer", () => {
+  const h = harness(3, "ios");
+  h.mini(true);
+  h.systemPiP(true);
+  assert.equal(h.pipObservations.length, 0);
+  assert.ok(h.nodes().some((n) => n.type === "VideoTrack" && n.props.iosPIP?.enabled));
+  h.unmount();
+});
+
+test("iOS PiP clears retained audio samples when muted, unavailable or hidden", () => {
+  const h = harness(1, "ios");
+  const mic = { source: "microphone", isMuted: false, audioTrack: {} };
+  h.peers[0].audioTrackPublications.set("mic", mic);
+  h.audio();
+  h.mini(true);
+  const level = () => h.nodes().find((n) => n.type === "VideoTrack" && n.props.iosPIP).props.iosPIP.audioFallback.level;
+  h.volume(0.64);
+  assert.equal(level(), 0.64);
+  assert.equal(h.volumeTracks.at(-1), mic.audioTrack);
+  mic.isMuted = true;
+  h.render();
+  assert.equal(level(), 0, "the hook can retain 0.64 after its processor is removed");
+  assert.equal(h.volumeTracks.at(-1), undefined);
+  mic.isMuted = false;
+  h.render();
+  assert.equal(level(), 0.64);
+  const track = mic.audioTrack;
+  Object.assign(mic, { audioTrack: undefined });
+  h.render();
+  assert.equal(level(), 0);
+  mic.audioTrack = track;
+  h.peers[0].audioTrackPublications.clear();
+  h.render();
+  assert.equal(level(), 0);
+  h.peers[0].audioTrackPublications.set("mic", mic);
+  h.render();
+  assert.equal(level(), 0.64);
+  h.visibility(false);
+  assert.equal(level(), 0);
+  h.visibility(true);
+  assert.equal(level(), 0.64);
+  h.volume(NaN);
+  assert.equal(level(), 0, "invalid native samples must not reach AVKit");
+  h.unmount();
+});
+
+for (const os of ["android", "ios"]) test(`${os} audio cards and stage toggle the same controls as video without reserving space`, () => {
+  const h = harness(4, os);
+  h.audio();
+  h.controls(false);
+  const trigger = h.nodes().find(n => n.props?.accessibilityLabel === "显示会议控制");
+  assert.ok(trigger);
+  assert.equal(trigger.props.style.inset, 0);
+  h.press("p0");
+  assert.equal(h.controlTaps, 1);
+  h.press("显示会议控制");
+  assert.equal(h.controlTaps, 2);
+  h.mini(true);
+  assert.equal(h.nodes().some(n => n.props?.accessibilityLabel === "显示会议控制"), false);
+  h.unmount();
+});
+
+for (const os of ["android", "ios"]) test(`${os} meeting buttons belong to the clipped media stage in audio, video and full screen`, () => {
+  const h = harness(4, os);
+  const assertInsideStage = () => {
+    const stage = h.nodes().find(n => n.props?.accessibilityLabel === "参会成员宫格");
+    assert.ok(stage);
+    assert.equal(stage.props.style.position, "relative");
+    assert.equal(stage.props.style.overflow, "hidden");
+    assert.ok(stage.props.children.flat().some((child: any) => child?.type === "MeetingControls"));
+  };
+  assertInsideStage();
+  h.audio();
+  assertInsideStage();
+  h.fullScreen(true);
+  assertInsideStage();
   h.unmount();
 });

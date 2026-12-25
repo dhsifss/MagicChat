@@ -23,7 +23,7 @@ import {
 import { mediaDevices } from "@livekit/react-native-webrtc";
 import * as Crypto from "expo-crypto";
 import { Room, RoomEvent, Track } from "livekit-client";
-import { Platform } from "react-native";
+import { AppRegistry, Platform } from "react-native";
 import type { RTCJoinResult, RTCMediaPort } from "@/domain/rtc/rtc";
 
 if (!globalThis.crypto?.getRandomValues)
@@ -36,6 +36,14 @@ if (!globalThis.crypto?.getRandomValues)
     },
   });
 registerGlobals();
+
+// Register once across Fast Refresh. The native foreground call service owns
+// this task's lifetime and finishes it when the call service stops.
+const backgroundRuntime = globalThis as typeof globalThis & { __magicChatCallTaskRegistered?: boolean };
+if (Platform.OS === "android" && !backgroundRuntime.__magicChatCallTaskRegistered) {
+  AppRegistry.registerHeadlessTask("MagicChatOngoingCall", () => () => new Promise<void>(() => {}));
+  backgroundRuntime.__magicChatCallTaskRegistered = true;
+}
 
 export class MobileRTCMedia implements RTCMediaPort {
   supportsScreenShare = () => Platform.OS === "android";
@@ -74,6 +82,12 @@ export class MobileRTCMedia implements RTCMediaPort {
     this.listeners.forEach((fn) => fn());
   };
   async requestPermissions(video: boolean) {
+    if (Platform.OS === "android") {
+      const system = requireOptionalNativeModule<{
+        requestDesktopAudioDockPermissionAsync?: () => Promise<boolean>;
+      }>("MagicChatRTCSystem");
+      await system?.requestDesktopAudioDockPermissionAsync?.();
+    }
     const focus = await audioFocus.acquire("call", async () => {});
     try {
       await focus.run(async () => {

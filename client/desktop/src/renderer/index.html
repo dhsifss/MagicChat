@@ -9,9 +9,15 @@
     />
     <meta name="color-scheme" content="light dark" />
     <title>即应</title>
+    <link rel="stylesheet" href="/startup.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="client-startup-loading" role="status" aria-live="polite">
+        <span class="client-startup-spinner" aria-hidden="true"></span>
+        <p>正在打开即应…</p>
+      </div>
+    </div>
     <script type="module" src="/main.tsx"></script>
   </body>
 </html>

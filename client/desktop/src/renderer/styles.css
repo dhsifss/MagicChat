@@ -310,3 +310,13 @@
     animation: none !important;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin {
+    animation: none !important;
+  }
+  .client-loading-progress-indicator {
+    animation: none;
+    transform: translateX(100%);
+  }
+}

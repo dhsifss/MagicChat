@@ -12,7 +12,8 @@ import {
   SunMoon,
   UserRound,
 } from "lucide-react"
-import { useState } from "react"
+import { Suspense, useState } from "react"
+import { LoadingState } from "@/components/loading-state"
 import { NavLink, Outlet, useMatch, useNavigate } from "react-router"
 import { toast } from "sonner"
 
@@ -138,7 +139,9 @@ export function AppLayout() {
           <ThemeSwitcher />
         </div>
       </aside>
-      <Outlet />
+      <Suspense fallback={<LoadingState label="正在打开页面…" />}>
+        <Outlet />
+      </Suspense>
     </div>
   )
 }

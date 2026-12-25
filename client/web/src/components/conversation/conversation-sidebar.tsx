@@ -1,4 +1,4 @@
-import { RTCMeetingMenuItems } from "@/features/rtc/rtc-provider"
+import { RTCActiveMeetingBanner, RTCMeetingMenuItems } from "@/features/rtc/rtc-provider"
 import * as React from "react"
 import { BellOff, Bot, Pin, Plus } from "lucide-react"
 import { toast } from "sonner"
@@ -364,6 +364,7 @@ export function ConversationSidebar({
             </TabsList>
           </Tabs>
         </div>
+        <RTCActiveMeetingBanner />
       </SidebarHeader>
       <SidebarContent onContextMenu={handleConversationListContextMenu}>
         <SidebarMenu className="px-2 pb-3">

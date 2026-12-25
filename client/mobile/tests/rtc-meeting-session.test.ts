@@ -235,10 +235,8 @@ test("fences account switches and keeps host login after meeting credential expi
   const h = harness();
   await h.request.request("/rtc/capabilities");
   h.failNext();
-  await assert.rejects(
-    h.request.request("/rtc/preferences"),
-    (e: any) => e.code === "authentication_required",
-  );
+  await h.request.request("/rtc/preferences");
+  assert.equal(h.logins, 2, "expired meeting credentials refresh without invalidating the chat account");
   await h.request.request("/rtc/preferences");
   assert.equal(h.logins, 2);
   const before = h.calls.length;

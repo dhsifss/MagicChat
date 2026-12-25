@@ -3,6 +3,9 @@ import { useEffect, useRef, useState } from "react"
 // eslint-disable-next-line import/no-unresolved
 import IconBell from "@tabler/icons-react-native/IconBell"
 // eslint-disable-next-line import/no-unresolved
+import IconPhone from "@tabler/icons-react-native/IconPhone"
+import { useRTCModuleActions } from "@/features/rtc/rtc-provider"
+// eslint-disable-next-line import/no-unresolved
 import IconDatabase from "@tabler/icons-react-native/IconDatabase"
 // eslint-disable-next-line import/no-unresolved
 import IconDeviceDesktop from "@tabler/icons-react-native/IconDeviceDesktop"
@@ -79,6 +82,7 @@ export function MeScreen() {
   const toast = useXGUIToast()
   const router = useRouter()
   const session = useAuthenticatedSession()
+  const meetings = useRTCModuleActions()
   const appInfoQuery = useCachedAppInfo(session)
   const { currentUser } = useClientSession()
   const { active, isSigningOut, phase, signOut } = useAuth()
@@ -510,6 +514,14 @@ export function MeScreen() {
                   }
                 />
               ) : null}
+              {meetings && (
+                <XGUIListItem
+                  icon={({ size, strokeWidth }) => <IconPhone color={colors.brand} size={size} strokeWidth={strokeWidth} />}
+                  onPress={meetings.openSettings}
+                  separator
+                  title="来电设置"
+                />
+              )}
             </XGUIList>
 
             <XGUIList size="large">

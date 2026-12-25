@@ -33,6 +33,7 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
     },
   }).outputText
   const focus = new AudioFocusManager()
+  const backgroundTasks = new Map<string, () => () => Promise<void>>()
   const rooms: any[] = []
   const events: string[] = []
   const plans: (() => Promise<void>)[] = []
@@ -111,7 +112,7 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
         return { rtcMediaFailure, rtcSDKConnectOptions, rtcSDKReconnectPolicy }
       if (name === "expo-modules-core")
         return { requireOptionalNativeModule: () => nativeSystem }
-      if (name === "react-native") return { Platform: { OS: os } }
+      if (name === "react-native") return { AppRegistry: { registerHeadlessTask: (key: string, provider: () => () => Promise<void>) => backgroundTasks.set(key, provider) }, Platform: { OS: os } }
       if (name === "expo-crypto") return {}
       if (name === "@livekit/react-native-webrtc")
         return {
@@ -149,6 +150,7 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
     media: new exports.MobileRTCMedia(),
     focus,
     rooms,
+    backgroundTasks,
     plans,
     cameraPlans,
     screenPlans,
@@ -161,6 +163,18 @@ async function harness(platform: "native", nativeSystem: any = null, os = "andro
 }
 
 for (const platform of ["native"] as const) {
+  test("desktop overlay permission is requested before media acquisition, and refusal still permits a call", async () => {
+    for (const allowed of [true, false]) {
+      let requested = false
+      const h = await harness("native", { requestDesktopAudioDockPermissionAsync: async () => { requested = true; return allowed } })
+      await h.media.requestPermissions(false)
+      assert.equal(requested, true)
+    }
+  })
+  test("iOS meeting permissions never request Android's desktop overlay permission", async () => {
+    const h = await harness("native", { requestDesktopAudioDockPermissionAsync: () => assert.fail("Android-only permission") }, "ios")
+    await h.media.requestPermissions(false)
+  })
   test(platform + ": microphone uses the speech budget", async () => {
     const h = await harness(platform)
     await h.media.connect(h.result, () => {})
@@ -527,3 +541,17 @@ test("native mute cancels a queued microphone enable before it can publish", asy
   );
   await h.media.disconnect();
 });
+
+
+test("Android registers a background call task whose lifetime belongs to the native service", async () => {
+  const android = await harness("native", null, "android")
+  const task = android.backgroundTasks.get("MagicChatOngoingCall")
+  assert.ok(task)
+  const pending = task()()
+  let completed = false
+  void pending.then(() => { completed = true })
+  await flush()
+  assert.equal(completed, false, "the foreground service finishes its native task at call teardown")
+  const ios = await harness("native", null, "ios")
+  assert.equal(ios.backgroundTasks.size, 0)
+})

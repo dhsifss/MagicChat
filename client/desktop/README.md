@@ -49,7 +49,7 @@ pnpm dev:web
 - 登录后提供聊天、联系人、项目与任务、独立文档工作区，以及语音通话和音视频会议；会话与消息缓存在按服务器和用户隔离的本地 SQLite 数据库中。
 - 基于官方 shadcn `sidebar-13` block 的设置对话框集中提供浅色/深色主题、服务器配置与关于信息；服务器页支持新增、查看、编辑、删除和可用性检测；全界面统一使用 Hugeicons 免费图标集。
 - 减少动态效果支持、键盘焦点、小窗口滚动。
-- 全界面使用内置 MiSans Regular/Medium/Bold 原始 WOFF2，不依赖系统字体或外部字体 CDN；代码块继续使用 JetBrains Mono。MiSans 来源和文件哈希见 `THIRD_PARTY_NOTICES.md`，发布前需核对字体分发授权。
+- 全界面使用内置 MiSans，以界面字符子集和按需加载的 Unicode 分片保留全部原始字形，不依赖外部字体 CDN；代码块继续使用 JetBrains Mono。字体生成器 `scripts/subset-client-fonts.py` 逐字验证轮廓一致，更新界面文字后可使用 `fonttools[woff]==4.69.1` 重新生成。MiSans 来源和原字体哈希见 `THIRD_PARTY_NOTICES.md`，发布前需核对字体分发授权。
 - 主窗口默认 1280 × 900，最小 760 × 560（逻辑像素）；使用操作系统原生标题栏及最小化/最大化/关闭按钮。原生标题使用“即应”，由操作系统字体绘制，内置 MiSans 只作用于页面内容。会议窗口由宿主提供拖动区及最小化、最大化、关闭控件，旧版页面和身份登录页同样可用；页面声明提供标题栏后由页面接管，切换视频小窗时隐藏标题栏，让画面占满窗口。
 
 Electron 使用独立的 `jiying-desktop-next` 用户数据目录，不读取旧客户端数据。文档工作区说明见 [客户端文档工作区](../../docs/documents/clients.md)，会议验证见 [LiveKit 测试说明](../../docs/rtc/testing.md)。

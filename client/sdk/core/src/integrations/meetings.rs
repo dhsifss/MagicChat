@@ -383,7 +383,7 @@ impl Client {
                 } else {
                     None
                 };
-                let auth = match self.meeting_login(epoch).await {
+                let mut auth = match self.meeting_login(epoch).await {
                     Ok(value) => value,
                     Err(error) => {
                         let reason = error.rsplit(':').next().unwrap_or(&error);
@@ -398,16 +398,52 @@ impl Client {
                 };
                 self.check_meeting_epoch(epoch)?;
                 let base = native.origin.borrow().clone();
-                let result = self
+                // A native credential can be retired before its advertised expiry.
+                // Refresh it once, keeping the same write body and idempotency key.
+                let mut result = self
                     .meeting_external(
                         format!("{base}{target}"),
                         method,
-                        body,
+                        body.clone(),
                         Some(&text(&auth, "token")?),
                         key.as_deref(),
                         false,
                     )
                     .await;
+                self.check_meeting_epoch(epoch)?;
+                if result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.rsplit(':').next() == Some("meeting_unauthorized"))
+                {
+                    if native.credentials.borrow()["token"] == auth["token"] {
+                        *native.credentials.borrow_mut() = Value::Null;
+                    }
+                    auth = match self.meeting_login(epoch).await {
+                        Ok(value) => value,
+                        Err(error) => {
+                            let reason = error.rsplit(':').next().unwrap_or(&error);
+                            if !matches!(
+                                reason,
+                                "network" | "timeout" | "internal_error" | "credential_unavailable"
+                            ) {
+                                self.finish_meeting_write(&path, key.as_deref());
+                            }
+                            return Err(error);
+                        }
+                    };
+                    self.check_meeting_epoch(epoch)?;
+                    result = self
+                        .meeting_external(
+                            format!("{base}{target}"),
+                            method,
+                            body,
+                            Some(&text(&auth, "token")?),
+                            key.as_deref(),
+                            false,
+                        )
+                        .await;
+                }
                 self.check_meeting_epoch(epoch)?;
                 match result {
                     Ok(mut value) => {
@@ -455,7 +491,9 @@ impl Client {
                     }
                     Err(code) => {
                         let reason = code.rsplit(':').next().unwrap_or(&code);
-                        if reason == "meeting_unauthorized" {
+                        if reason == "meeting_unauthorized"
+                            && native.credentials.borrow()["token"] == auth["token"]
+                        {
                             *native.credentials.borrow_mut() = Value::Null;
                         }
                         if method != "GET"

@@ -34,6 +34,8 @@ function harness(screenShare = false) {
     leave: async (value: boolean) => calls.push(["leave", value]),
     toggleMicrophone: async () => calls.push(["toggle"]),
     toggleScreen: async () => calls.push(["screen"]),
+    beginResolved: async (resolve: () => Promise<unknown>, mode: string) => calls.push(["begin", await resolve(), mode]),
+    openRecord: async (id: string) => calls.push(["open", id]),
   };
   const bridge = createMeetingPageBridge({
     channel: "channel-that-belongs-to-this-view",
@@ -77,6 +79,22 @@ function harness(screenShare = false) {
       bridge.receive(raw(name, args), "https://meet.test/embed/native"),
   };
 }
+test("meeting launcher validates invitations and preserves audio and video modes", async () => {
+  const h = harness();
+  for (const mode of ["audio", "video"]) {
+    await h.receive("begin", [[{ type: "user", id: incoming, conversation_id: meeting }], mode]);
+    assert.deepEqual(h.calls.at(-1), ["begin", { targets: [{ type: "user", id: incoming, conversation_id: meeting }] }, mode]);
+  }
+  const count = h.calls.length;
+  for (const args of [[[], "invalid"], [[{type: "admin", id: incoming, conversation_id: meeting}], "audio"], [[{type: "user", id: incoming, conversation_id: "invalid"}], "video"]]) {
+    await h.receive("begin", args);
+    assert.match(h.messages.at(-1).error, /无效会议邀请/);
+  }
+  assert.equal(h.calls.length, count);
+  await h.receive("openRecord", [meeting]);
+  assert.deepEqual(h.calls.at(-1), ["open", meeting]);
+  h.bridge.close();
+});
 test("page commands use the native controller without credentials or a second media runtime", async () => {
   const h = harness();
   await h.receive("ready");
@@ -247,4 +265,15 @@ test("batches controller notifications and skips duplicate bridge snapshots", as
   h.bridge.close();
   await Promise.resolve();
   assert.equal(h.messages.filter((m) => m.kind === "state").length, 3);
+});
+
+test("native layout messages reject unbounded or nonnumeric heights", async () => {
+  const h = harness();
+  for (const value of [0, -1, 79, 601, "180", null]) {
+    await h.receive("layout", [value]);
+    assert.match(h.messages.at(-1).error, /无效会议布局/);
+  }
+  await h.receive("layout", [176.5]);
+  assert.equal(h.messages.at(-1).error, undefined);
+  h.bridge.close();
 });

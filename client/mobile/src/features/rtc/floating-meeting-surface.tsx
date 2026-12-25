@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Keyboard,
   PanResponder,
@@ -7,7 +7,7 @@ import {
   View,
   useWindowDimensions,
 } from "react-native";
-import { Maximize2, Phone } from "lucide-react-native";
+import { Maximize2, Minimize2, Phone } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text } from "@/components/mi-sans-text";
 
@@ -15,19 +15,25 @@ import { Text } from "@/components/mi-sans-text";
 export function FloatingMeetingSurface({
   mini,
   dock = false,
+  systemPiP = false,
+  fullScreen = false,
   hidden,
   backgroundColor,
   textColor = "#191919",
   onRestore,
+  onCompact,
   onAccessibilityEscape,
   children,
 }: {
   mini: boolean;
   dock?: boolean;
+  systemPiP?: boolean;
+  fullScreen?: boolean;
   hidden: boolean;
   backgroundColor: string;
   textColor?: string;
   onRestore: () => void;
+  onCompact?: () => void;
   onAccessibilityEscape: () => void;
   children: ReactNode;
 }) {
@@ -74,13 +80,17 @@ export function FloatingMeetingSurface({
     x: viewport.width - insets.right - width - 12,
     y: viewport.height - insets.bottom - height - 96,
   });
-  const [controls, setControls] = useState(false);
-  const toggle = () => setControls((shown) => !shown);
+  const [controlState, setControlState] = useState({ mini, dock, shown: false });
+  const controls = controlState.mini === mini && controlState.dock === dock && controlState.shown;
+  const setControls = useCallback((shown: boolean) => setControlState({ mini, dock, shown }), [mini, dock]);
+  const toggle = () => setControlState((previous) => ({ mini, dock, shown: !(previous.mini === mini && previous.dock === dock && previous.shown) }));
   const latest = useRef({ position, clamp, dock, onRestore, toggle });
-  latest.current = { position, clamp, dock, onRestore, toggle };
+  useLayoutEffect(() => { latest.current = { position, clamp, dock, onRestore, toggle }; });
   const start = useRef(position);
   const pan = useMemo(
     () =>
+      // PanResponder stores these callbacks; refs are read only during gestures.
+      // eslint-disable-next-line react-hooks/refs
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_event, gesture) =>
@@ -103,20 +113,19 @@ export function FloatingMeetingSurface({
         onPanResponderRelease: () => {},
         onPanResponderTerminationRequest: () => true,
       }),
-    [],
+    [setControls],
   );
-  useEffect(() => {
-    setControls(false);
-  }, [mini, dock]);
   useEffect(() => {
     if (!controls || !mini) return;
     const timer = setTimeout(() => setControls(false), 3000);
     return () => clearTimeout(timer);
-  }, [controls, mini]);
+  }, [controls, mini, setControls]);
   const bounded = clamp(position);
   return (
     <View
       accessibilityViewIsModal={!floating && !hidden}
+      accessibilityElementsHidden={hidden && !dock}
+      importantForAccessibility={hidden && !dock ? "no-hide-descendants" : "auto"}
       onAccessibilityEscape={onAccessibilityEscape}
       pointerEvents={hidden && !dock ? "none" : "auto"}
       style={
@@ -135,13 +144,21 @@ export function FloatingMeetingSurface({
             }
           : {
               flex: 1,
-              display: hidden ? "none" : "flex",
-              paddingTop: insets.top,
-              backgroundColor,
+              // Android WebView defers work under display:none. Keep the warm
+              // document attached and measured without covering the application.
+              ...(hidden ? {
+                position: "absolute" as const,
+                left: -viewport.width - 16,
+                top: 0,
+                width: viewport.width,
+                height: viewport.height,
+              } : {}),
+              paddingTop: systemPiP || fullScreen ? 0 : insets.top,
+              backgroundColor: systemPiP || fullScreen ? "#202020" : backgroundColor,
             }
       }
     >
-      <View style={dock ? { display: "none" } : { flex: 1 }}>{children}</View>
+      <View accessibilityElementsHidden={dock} importantForAccessibility={dock ? "no-hide-descendants" : "auto"} style={dock ? { position: "absolute", width: viewport.width, height: viewport.height } : { flex: 1 }}>{children}</View>
       {floating && (
         <View
           {...pan.panHandlers}
@@ -153,7 +170,7 @@ export function FloatingMeetingSurface({
             onPress={() => (dock ? onRestore() : toggle())}
             accessible
             accessibilityRole="button"
-            accessibilityLabel={dock ? "返回通话" : "显示视频小窗控制"}
+            accessibilityLabel={dock ? "返回通话" : "显示小窗控制"}
             accessibilityHint={
               dock ? "轻触返回，按住拖动" : "轻触显示返回按钮，按住拖动"
             }
@@ -184,6 +201,7 @@ export function FloatingMeetingSurface({
                     alignItems: "center",
                     justifyContent: "center",
                     gap: 10,
+                    backgroundColor,
                   }
                 : undefined,
             ]}
@@ -215,7 +233,7 @@ export function FloatingMeetingSurface({
           pointerEvents="box-none"
           style={[
             StyleSheet.absoluteFill,
-            { zIndex: 2, alignItems: "center", justifyContent: "center" },
+            { zIndex: 2, flexDirection: "row", gap: 16, alignItems: "center", justifyContent: "center" },
           ]}
         >
           <View
@@ -225,6 +243,10 @@ export function FloatingMeetingSurface({
               { backgroundColor: "rgba(0,0,0,0.18)" },
             ]}
           />
+          {onCompact && <Pressable accessibilityRole="button" accessibilityLabel="收起为通话条" onPress={onCompact}
+            style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: "rgba(20,20,20,0.68)", alignItems: "center", justifyContent: "center" }}>
+            <Minimize2 size={22} color="white" pointerEvents="none" />
+          </Pressable>}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="返回完整会议"

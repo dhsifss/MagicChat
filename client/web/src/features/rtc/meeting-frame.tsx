@@ -6,6 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react"
 import { Button } from "@/components/ui/button"
+import { LoadingState } from "@/components/loading-state"
 import { createClientMessageId } from "@/lib/message-id"
 import {
   clampMeetingWindowPosition,
@@ -77,6 +78,8 @@ export function MeetingFrame({
   const [interaction, setInteraction] = useState<Gesture["kind"] | null>(null)
   const [minimized, setMinimized] = useState(false)
   const [floating, setFloating] = useState(false)
+  const [loading, setLoading] = useState(true)
+  useEffect(() => setLoading(true), [url])
   const [controls, setControls] = useState(false)
   const smallStart = useRef<Position | null>(null)
   const smallMoved = useRef(false)
@@ -638,35 +641,51 @@ export function MeetingFrame({
           </Button>
         </div>
       )}
-      <iframe
-        ref={frame}
-        title="MagicMeet 会议"
-        src={source.href}
-        className={[
-          "min-h-0 w-full flex-1 border-0",
-          interaction ? "pointer-events-none" : "",
-        ].join(" ")}
-        style={
+      <div
+        className={
           minimized
-            ? {
-                height: 0,
-                width: 0,
-                position: "absolute",
-                visibility: "hidden",
-              }
-            : floating
-              ? {
-                  position: "absolute",
-                  inset: 0,
-                  width: "100%",
-                  height: "100%",
-                }
-              : undefined
+            ? "relative h-0 flex-none"
+            : "relative flex min-h-0 flex-1 flex-col"
         }
-        allow="camera; microphone; display-capture; fullscreen; clipboard-write"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
-        referrerPolicy="no-referrer"
-      />
+      >
+        <iframe
+          ref={frame}
+          title="MagicMeet 会议"
+          src={source.href}
+          onLoad={() => setLoading(false)}
+          className={[
+            "min-h-0 w-full flex-1 border-0",
+            interaction ? "pointer-events-none" : "",
+          ].join(" ")}
+          style={
+            minimized
+              ? {
+                  height: 0,
+                  width: 0,
+                  position: "absolute",
+                  visibility: "hidden",
+                }
+              : floating
+                ? {
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                  }
+                : undefined
+          }
+          allow="camera; microphone; display-capture; fullscreen; clipboard-write"
+          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
+          referrerPolicy="no-referrer"
+        />
+        {loading && !floating && !minimized && (
+          <LoadingState
+            meeting
+            label="正在加载会议…"
+            className="absolute inset-0 bg-background"
+          />
+        )}
+      </div>
       {floating && (
         <>
           <div

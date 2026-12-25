@@ -2,9 +2,17 @@ import { integrationErrorMessage } from "../../../shared/integration-error"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { release } from "node:os"
-import { BrowserWindow, desktopCapturer, dialog, ipcMain, screen, type WebContents } from "electron"
+import {
+  BrowserWindow,
+  desktopCapturer,
+  dialog,
+  ipcMain,
+  nativeTheme,
+  screen,
+  type WebContents,
+} from "electron"
 import { acquireMeetingBrowser } from "./meeting-browser-session"
-import { type MeetingLaunch } from "../../../shared/meeting-page"
+import { meetingPageURL, type MeetingLaunch } from "../../../shared/meeting-page"
 import { createRTCDisplayMediaHandler, orderDisplaySources } from "./rtc-display-capture"
 import { selectNativeScreenSource, type NativeScreenSelection } from "./rtc-native-screen-picker"
 import { selectWindowsScreenSource } from "./rtc-windows-screen-picker"
@@ -14,7 +22,7 @@ class MeetingRendererUnavailable extends Error {}
 
 // Injected by the host so the remote page's CSP need not allow inline styles.
 const fallbackWindowChromeCSS = `
-html.magicchat-host-window-controls { padding-top:32px!important;box-sizing:border-box!important }
+html.magicchat-host-window-controls { --meeting-window-top:32px;padding-top:32px!important;box-sizing:border-box!important }
 html.magicchat-host-window-controls body { margin:0!important;min-height:0!important;height:calc(100dvh - 32px)!important }
 html.magicchat-host-window-controls #root { height:100%!important;overflow:auto!important }
 #magicchat-meeting-window-controls:not([hidden]) { display:flex!important;position:fixed!important;inset:0 0 auto 0!important;height:32px!important;z-index:2147483647!important;align-items:center!important;background:Canvas!important;color:CanvasText!important;font:12px system-ui!important;-webkit-app-region:drag }
@@ -125,6 +133,14 @@ function selectDisplaySource(
 
 export class MeetingWindow {
   private entry: { targetId: string; origin: string; window: BrowserWindow } | undefined
+  // Keep one in-memory account lease across ordinary window closes. Explicit
+  // invalidation releases it, so login cookies/cache never cross accounts.
+  private browserLease: { key: string; release: () => void } | undefined
+  private launchHint: { targetId: string; value: MeetingLaunch } | undefined
+  private theme: "light" | "dark" | "system" = "system"
+  rememberConfiguration(targetId: string, value: MeetingLaunch) {
+    this.launchHint = value.enabled && value.url ? { targetId, value: { ...value } } : undefined
+  }
   constructor(
     private readonly getTheme: () => Promise<"light" | "dark" | "system"> = async () => "system",
     private readonly capturePreload = join(__dirname, "../preload/meetingCapture.cjs"),
@@ -132,9 +148,17 @@ export class MeetingWindow {
       __dirname,
       "../native/MagicChatScreenPicker.app/Contents/MacOS/MagicChatScreenPicker",
     ).replace("app.asar/", "app.asar.unpacked/"),
-  ) {}
+  ) {
+    void Promise.resolve()
+      .then(() => this.getTheme())
+      .then((theme) => {
+        this.theme = theme
+      })
+      .catch(() => {})
+  }
 
   async syncTheme(theme: "light" | "dark" | "system") {
+    this.theme = theme
     const entry = this.entry
     if (!entry || entry.window.isDestroyed()) return
     await entry.window.webContents.executeJavaScriptInIsolatedWorld(1003, [
@@ -159,11 +183,24 @@ export class MeetingWindow {
     },
     path = "/",
     params?: Record<string, string>,
-  ) {
-    const configuration = await credentials.launch()
-    await credentials.assertCurrent()
+  ): Promise<null> {
+    const configurationTask = credentials.launch()
+    void configurationTask.catch(() => {})
+    const hint =
+      !this.entry && this.launchHint?.targetId === credentials.targetId
+        ? this.launchHint.value
+        : undefined
+    if (this.entry?.targetId === credentials.targetId) {
+      this.entry.window.show()
+      this.entry.window.focus()
+    }
+    // A verified hint is only for local paint. Do not put theme storage or SDK
+    // initialization ahead of that paint; both are checked before navigation.
+    const themeTask = this.getTheme().catch(() => "system" as const)
+    const configuration = hint ?? (await configurationTask)
+    const theme = hint ? this.theme : await themeTask
     if (!configuration.enabled || !configuration.url) throw new Error("会议服务尚未配置")
-    const target = new URL((await credentials.openMeeting(path, params)).url)
+    const target = new URL(meetingPageURL(configuration.url, path, params))
     target.searchParams.set("compact", "1")
     const destination = target.href
     const origin = target.origin
@@ -178,6 +215,14 @@ export class MeetingWindow {
     )
       throw new Error("会议身份服务地址无效")
     const issuer = identity.origin
+    const browserKey = JSON.stringify([credentials.targetId, origin, issuer])
+    const previousEntry = this.entry
+    const previousLease = this.browserLease
+    if (!hint || previousEntry || previousLease) {
+      await credentials.assertCurrent()
+      if (this.entry !== previousEntry || this.browserLease !== previousLease) return null
+    }
+    if (this.browserLease && this.browserLease.key !== browserKey) this.closeAll()
     if (this.entry && this.entry.targetId !== credentials.targetId) this.closeAll()
     if (this.entry) {
       const existing = this.entry
@@ -198,6 +243,10 @@ export class MeetingWindow {
       }
       this.closeAll()
     }
+    if (!this.browserLease) {
+      const retained = acquireMeetingBrowser(credentials.targetId, origin)
+      this.browserLease = { key: browserKey, release: retained.release }
+    }
     const browser = acquireMeetingBrowser(credentials.targetId, origin)
     const isolated = browser.session
     const captureChannel = `magicmeet:capture-mode:${randomUUID()}`
@@ -207,6 +256,17 @@ export class MeetingWindow {
       supportsX11ScreenPicker() ||
       (process.platform === "darwin" &&
         (osVersion[0] > 24 || (osVersion[0] === 24 && osVersion[1] >= 2)))
+    const dark = theme === "dark" || (theme === "system" && nativeTheme.shouldUseDarkColors)
+    // Paint locally before touching the RP/identity network. The same window
+    // and isolated browser then navigate to the authenticated meeting page.
+    const loadingURL =
+      "data:text/html;charset=utf-8," +
+      encodeURIComponent(`<!doctype html>
+<html lang="zh-CN" style="color-scheme:${dark ? "dark" : "light"}"><head><meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>会议</title><style>body{margin:0;background:${dark ? "#1e1e1e" : "#f7f7f7"};color:${dark ? "#a3a3a3" : "#737373"};font:13px/18px system-ui}
+#root{height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}p{margin:0}.spinner{box-sizing:border-box;width:22px;height:22px;border:2px solid #8884;border-top-color:#0d9488;border-radius:50%;animation:spin .8s linear infinite;animation-delay:var(--meeting-loading-delay,0ms)}@keyframes spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.spinner{animation:none}}</style></head>
+<body><main id="root" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><p>正在加载会议…</p></main></body></html>`)
     const window = new BrowserWindow({
       width: 560,
       height: 580,
@@ -214,6 +274,7 @@ export class MeetingWindow {
       minHeight: 320,
       resizable: true,
       title: "会议",
+      backgroundColor: dark ? "#1e1e1e" : "#f7f7f7",
       frame: false,
       show: false,
       webPreferences: {
@@ -221,6 +282,7 @@ export class MeetingWindow {
         additionalArguments: [
           `--magicmeet-capture-channel=${captureChannel}`,
           `--magicmeet-native-picker=${nativePicker}`,
+          `--magicmeet-theme=${theme}`,
         ],
         session: isolated,
         contextIsolation: true,
@@ -231,6 +293,9 @@ export class MeetingWindow {
       },
     })
     this.entry = { targetId: credentials.targetId, origin, window }
+    window.once("ready-to-show", () => {
+      if (!window.isDestroyed()) window.show()
+    })
     // Session callbacks can outlive a BrowserWindow when inline settings retain
     // the same session. Never read a destroyed window's webContents getter.
     const contents = window.webContents
@@ -509,7 +574,8 @@ export class MeetingWindow {
       if (
         window.isDestroyed() ||
         contents.isDestroyed() ||
-        ![origin, issuer].includes(new URL(contents.getURL() || origin).origin) ||
+        (contents.getURL() !== loadingURL &&
+          ![origin, issuer].includes(new URL(contents.getURL() || origin).origin)) ||
         event.sender !== contents ||
         event.senderFrame !== contents.mainFrame
       )
@@ -817,16 +883,35 @@ export class MeetingWindow {
       browser.release()
     })
     try {
-      // The isolated partition starts without an RP login. Enter its standard
-      // OIDC flow immediately so the existing host bootstrap can authorize it.
-      await window.loadURL(loginURL(destination))
+      await window.loadURL(loadingURL)
+      if (window.isDestroyed()) return null
       window.show()
+      const currentConfiguration = await configurationTask
+      if (window.isDestroyed()) return null
+      await credentials.assertCurrent()
+      if (window.isDestroyed() || this.entry?.window !== window) return null
+      if (
+        currentConfiguration.enabled !== configuration.enabled ||
+        currentConfiguration.url !== configuration.url ||
+        currentConfiguration.identity_origin !== configuration.identity_origin
+      ) {
+        this.closeAll()
+        return this.open({ ...credentials, launch: async () => currentConfiguration }, path, params)
+      }
+      this.rememberConfiguration(credentials.targetId, currentConfiguration)
+      await browser.waitForInitialization?.()
+      if (window.isDestroyed()) return null
+      await credentials.assertCurrent()
+      if (window.isDestroyed() || this.entry?.window !== window) return null
+      // Reuse a retained RP login; auth/launch starts the standard OIDC flow
+      // through the host bootstrap only when that login is absent or expired.
+      await window.loadURL(loginURL(destination))
     } catch (error) {
+      if (window.isDestroyed()) return null
       // Cancelling an issuer redirect may reject the superseded load with
       // ERR_FAILED as well as ERR_ABORTED, depending on Electron/Chromium.
       // The bootstrap load owns error reporting once it replaces this request.
       if (initialNavigationReplaced && !window.isDestroyed()) {
-        window.show()
         return null
       }
       if (!window.isDestroyed()) window.destroy()
@@ -838,6 +923,9 @@ export class MeetingWindow {
     const window = this.entry?.window
     this.entry = undefined
     if (window && !window.isDestroyed()) window.destroy()
+    this.browserLease?.release()
+    this.browserLease = undefined
+    this.launchHint = undefined
   }
   canQuit() {
     if (!this.entry) return true

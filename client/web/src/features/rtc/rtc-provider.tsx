@@ -4,7 +4,7 @@ import {
   MeetingLaunchContext as Context,
   useOpenMeeting as useOpen,
 } from "./rtc-launch-context"
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react"
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { MeetingNotificationSettings } from "./meeting-notification-settings"
 import type { IntegrationClient } from "../../../../sdk/typescript/integrations"
 import { MeetingFrame } from "./meeting-frame"
@@ -15,8 +15,17 @@ import {
   DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu"
 import { Button } from "@/components/ui/button"
+import { MeetingPresenceSource, type MeetingPresence } from "./meeting-presence-source"
+import { MeetingPresenceBanner } from "./meeting-presence-banner"
+import { ClientDataContext } from "@/lib/client-data-context"
 
 type Launch = { url: string; enabled: boolean }
+type PresenceScope = {
+  sdk: IntegrationClient | null
+  account: string | undefined
+  url: string | undefined
+  enabled: boolean | undefined
+}
 export function RTCProvider({
   children,
   sdk,
@@ -39,8 +48,22 @@ export function RTCProvider({
     next?: { id: number; url: string }
   } | null>(null)
   const pageSequence = useRef(0)
-  const launch =
-    configuration && configuration.sdk === sdk ? configuration.launch : null
+  const account = useContext(ClientDataContext)?.me.id
+  const [presence, setPresence] = useState<{ scope: PresenceScope; meeting: MeetingPresence | null } | null>(null)
+  const launch = configuration && configuration.sdk === sdk ? configuration.launch : null
+  // A new service/account or a disable/re-enable cycle requires fresh presence.
+  const presenceScope = useMemo(
+    () => ({ sdk, account, url: launch?.url, enabled: launch?.enabled }),
+    [sdk, account, launch?.url, launch?.enabled]
+  )
+  useEffect(() => {
+    if (!launch?.enabled || !launch.url) return
+    const link = document.createElement("link")
+    link.rel = "preconnect"
+    link.href = new URL(launch.url).origin
+    document.head.append(link)
+    return () => link.remove()
+  }, [launch?.enabled, launch?.url])
   useEffect(() => {
     if (!sdk) return
     let cancelled = false
@@ -69,6 +92,8 @@ export function RTCProvider({
           ? {
               ...launch,
               sdk: sdk ?? undefined,
+              ongoing: !launch.enabled || (page?.sdk === sdk && page.active)
+                ? null : presence?.scope === presenceScope ? presence.meeting : null,
               reportError: setError,
               open: (path, params) => {
                 if (!sdk) return
@@ -77,7 +102,10 @@ export function RTCProvider({
                   .then(({ url }) => {
                     const id = ++pageSequence.current
                     setPage((current) => {
-                      if (current?.sdk === sdk && (current.closing || current.handoff))
+                      if (
+                        current?.sdk === sdk &&
+                        (current.closing || current.handoff)
+                      )
                         return { ...current, next: { id, url } }
                       return current?.sdk === sdk &&
                         (current.active || current.url === url)
@@ -94,6 +122,8 @@ export function RTCProvider({
       }
     >
       {children}
+      {account && launch?.enabled && <MeetingPresenceSource key={JSON.stringify([account, launch.url])} origin={launch.url} account={account}
+        onChange={(meeting) => setPresence({ scope: presenceScope, meeting })} />}
       {page?.sdk === sdk && (
         <MeetingFrame
           key={page.id}
@@ -117,7 +147,12 @@ export function RTCProvider({
           onHandoff={(handoff) =>
             setPage((current) => {
               if (current?.id !== page.id) return current
-              if (!handoff && !current.closing && !current.active && current.next)
+              if (
+                !handoff &&
+                !current.closing &&
+                !current.active &&
+                current.next
+              )
                 return { ...current.next, sdk, active: false }
               return { ...current, handoff }
             })
@@ -144,6 +179,11 @@ export function RTCProvider({
       {error && <p role="alert">{error}</p>}
     </Context.Provider>
   )
+}
+export function RTCActiveMeetingBanner() {
+  const launch = useContext(Context)
+  const { open } = useOpen()
+  return <MeetingPresenceBanner meeting={launch?.ongoing ?? null} onOpen={(id) => open("/meetings/" + encodeURIComponent(id))} />
 }
 export function RTCButtons({
   conversationId,

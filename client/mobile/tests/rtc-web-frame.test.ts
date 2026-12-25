@@ -4,6 +4,11 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
+function allNodes(node: any): any[] {
+  if (Array.isArray(node)) return node.flatMap(allNodes);
+  if (!node || typeof node !== "object") return [];
+  return [node, ...allNodes(node.props?.children)];
+}
 const code = ts.transpileModule(
   readFileSync(
     new URL("../src/features/rtc/meeting-web-frame.tsx", import.meta.url),
@@ -57,6 +62,12 @@ for (const [protocol, origin, embedded] of [
             useEffect: (fn: () => unknown) => effects.push(fn),
           };
         if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+        if (name === "@/components/buttons/compact-icon-button")
+          return { CompactIconButton: "IconButton" };
+        if (name === "@/components/feedback/meeting-loading-state")
+          return { MeetingLoadingState: "MeetingLoadingState" };
+        if (name === "lucide-react-native")
+          return { PictureInPicture2: "PictureInPicture2" };
         if (name === "@/xgui")
           return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
         if (name === "../../../../shared/meeting-window-drag")
@@ -73,7 +84,9 @@ for (const [protocol, origin, embedded] of [
     for (const effect of effects) effect();
     const children = tree.props.children.filter(Boolean);
     if (embedded) {
-      const frame = children.find((child: any) => child.type === "iframe");
+      const frame = allNodes(tree).find(
+        (child: any) => child.type === "iframe",
+      );
       assert.ok(frame);
       assert.equal(
         new URL(frame.props.src).searchParams.get("embed_origin"),
@@ -170,6 +183,12 @@ test("mobile Web hides during cleanup but keeps its guard through timeout and re
           },
         };
       if (name === "react/jsx-runtime") return { jsx, jsxs: jsx };
+      if (name === "@/components/buttons/compact-icon-button")
+        return { CompactIconButton: "IconButton" };
+      if (name === "@/components/feedback/meeting-loading-state")
+        return { MeetingLoadingState: "MeetingLoadingState" };
+      if (name === "lucide-react-native")
+        return { PictureInPicture2: "PictureInPicture2" };
       if (name === "@/xgui")
         return { useXGUITheme: () => ({ colors: {} }), XGUIButton: "Button" };
       if (name === "../../../../shared/meeting-window-drag")
@@ -197,7 +216,7 @@ test("mobile Web hides during cleanup but keeps its guard through timeout and re
   send("magicmeet:closing");
   tree = render();
   assert.equal(tree.props.style.display, "none");
-  assert.ok(tree.props.children.some((n: any) => n?.type === "iframe"));
+  assert.ok(allNodes(tree).some((n: any) => n?.type === "iframe"));
   send("magicmeet:status", { active: false });
   assert.deepEqual(activities, []);
   [...timers.values()][0]();

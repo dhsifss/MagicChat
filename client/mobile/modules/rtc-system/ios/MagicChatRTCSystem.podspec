@@ -14,6 +14,6 @@ Pod::Spec.new do |s|
  s.static_framework = true
  s.dependency 'ExpoModulesCore'
  s.dependency 'livekit-react-native-webrtc'
- s.frameworks = 'CallKit', 'AVFAudio', 'PushKit'
+ s.frameworks = 'CallKit', 'AVFAudio', 'PushKit', 'AVKit'
  s.source_files = '**/*.swift'
 end

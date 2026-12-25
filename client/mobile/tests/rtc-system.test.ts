@@ -380,7 +380,7 @@ test("native speaker switch uses SDK output identifiers for each platform", asyn
               },
             },
           }
-        if (name === "react-native") return { Platform: { OS: os } }
+        if (name === "react-native") return { AppRegistry: { registerHeadlessTask() {} }, Platform: { OS: os } }
         return {}
       },
     })

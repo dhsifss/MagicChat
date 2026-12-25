@@ -7,7 +7,12 @@ type Handler = (
 ) => void
 const sessions = new Map<
   string,
-  { browser: Electron.Session; references: number; handlers: Map<number, Handler> }
+  {
+    browser: Electron.Session
+    references: number
+    handlers: Map<number, Handler>
+    initialization?: Promise<void>
+  }
 >()
 
 // Meeting windows and inline preferences share only their immutable account's
@@ -36,6 +41,18 @@ export function acquireMeetingBrowser(targetId: string, origin: string) {
   let released = false
   return {
     session: current.browser,
+    shareInitialization(ready: Promise<void>) {
+      current.initialization = ready
+      const finish = () => {
+        if (current.initialization === ready) current.initialization = undefined
+      }
+      void ready.then(finish, finish)
+    },
+    async waitForInitialization() {
+      // Only share an existing bootstrap. A failed warmup must allow the
+      // visible window to run its own normal authorization flow.
+      await current.initialization?.catch(() => {})
+    },
     onHeaders(id: number, handler: Handler) {
       current.handlers.set(id, handler)
       return () => {

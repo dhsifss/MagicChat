@@ -10,6 +10,15 @@ if (channel) {
   window.addEventListener(
     "DOMContentLoaded",
     () => {
+      const theme = process.argv
+        .find((argument) => argument.startsWith("--magicmeet-theme="))
+        ?.slice("--magicmeet-theme=".length)
+      if (theme && ["light", "dark", "system"].includes(theme))
+        document.documentElement.dataset.theme = theme
+      document.documentElement.style?.setProperty(
+        "--meeting-loading-delay",
+        `${-(Date.now() % 800)}ms`,
+      )
       const controls = document.createElement("header")
       controls.id = "magicchat-meeting-window-controls"
       controls.setAttribute("aria-label", "会议窗口控件")

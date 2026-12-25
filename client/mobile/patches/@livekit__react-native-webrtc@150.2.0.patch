@@ -1,0 +1,216 @@
+diff --git a/ios/RCTWebRTC/LKRNPIPController.h b/ios/RCTWebRTC/LKRNPIPController.h
+--- a/ios/RCTWebRTC/LKRNPIPController.h
++++ b/ios/RCTWebRTC/LKRNPIPController.h
+@@ -19,6 +19,7 @@
+ - (void)startPIP;
+ - (void)stopPIP;
+ - (void)insertFallbackView:(UIView *)subview;
++- (void)setAudioFallback:(NSDictionary *)options;
+ - (void)setObjectFit:(RTCVideoViewObjectFit)fit;
+ 
+ @end
+diff --git a/ios/RCTWebRTC/LKRNPIPController.m b/ios/RCTWebRTC/LKRNPIPController.m
+--- a/ios/RCTWebRTC/LKRNPIPController.m
++++ b/ios/RCTWebRTC/LKRNPIPController.m
+@@ -10,6 +10,12 @@
+ @property(nonnull, nonatomic, strong) LKRNSampleBufferVideoCallView *sampleView;
+ 
+ @property(nonnull, nonatomic, strong) UIView *fallbackView;
++@property(nonatomic, strong) UILabel *audioName;
++@property(nonatomic, strong) UILabel *audioInitials;
++@property(nonatomic, strong) UIImageView *audioAvatar;
++@property(nonatomic, strong) NSArray<UIView *> *audioBars;
++@property(nonatomic, copy) NSString *audioAvatarURL;
++@property(nonatomic, strong) NSURLSessionDataTask *avatarTask;
+ 
+ @end
+ 
+@@ -108,6 +114,94 @@
+     [self.fallbackView addSubview:view];
+ }
+ 
++// UIKit owns this fallback. Reparenting a React child into AVKit leaves a
++// mounted Fabric view in its recycle pool and can terminate the application.
++- (void)setAudioFallback:(NSDictionary *)options {
++    if (!_audioName) {
++        _fallbackView.backgroundColor = UIColor.whiteColor;
++        UIView *avatar = [[UIView alloc] init];
++        avatar.backgroundColor = [UIColor colorWithRed:0.89 green:0.96 blue:0.95 alpha:1];
++        avatar.layer.cornerRadius = 32;
++        avatar.clipsToBounds = YES;
++        [NSLayoutConstraint activateConstraints:@[
++            [avatar.widthAnchor constraintEqualToConstant:64], [avatar.heightAnchor constraintEqualToConstant:64]
++        ]];
++        _audioInitials = [[UILabel alloc] init];
++        _audioInitials.font = [UIFont systemFontOfSize:20 weight:UIFontWeightMedium];
++        _audioInitials.textColor = [UIColor colorWithRed:0.08 green:0.52 blue:0.47 alpha:1];
++        _audioInitials.textAlignment = NSTextAlignmentCenter;
++        _audioAvatar = [[UIImageView alloc] init];
++        _audioAvatar.contentMode = UIViewContentModeScaleAspectFill;
++        for (UIView *view in @[_audioInitials, _audioAvatar]) {
++            view.translatesAutoresizingMaskIntoConstraints = NO;
++            [avatar addSubview:view];
++            [NSLayoutConstraint activateConstraints:@[
++                [view.leadingAnchor constraintEqualToAnchor:avatar.leadingAnchor], [view.trailingAnchor constraintEqualToAnchor:avatar.trailingAnchor],
++                [view.topAnchor constraintEqualToAnchor:avatar.topAnchor], [view.bottomAnchor constraintEqualToAnchor:avatar.bottomAnchor]
++            ]];
++        }
++        _audioName = [[UILabel alloc] init];
++        _audioName.font = [UIFont systemFontOfSize:14 weight:UIFontWeightRegular];
++        _audioName.textColor = [UIColor colorWithWhite:0.19 alpha:1];
++        _audioName.lineBreakMode = NSLineBreakByTruncatingTail;
++        NSMutableArray<UIView *> *bars = [NSMutableArray array];
++        for (int i = 0; i < 3; i++) {
++            UIView *bar = [[UIView alloc] init];
++            bar.backgroundColor = [UIColor colorWithRed:0.086 green:0.627 blue:0.522 alpha:1];
++            bar.layer.cornerRadius = 1.5;
++            [NSLayoutConstraint activateConstraints:@[[bar.widthAnchor constraintEqualToConstant:3], [bar.heightAnchor constraintEqualToConstant:14]]];
++            [bars addObject:bar];
++        }
++        _audioBars = bars;
++        UIStackView *meter = [[UIStackView alloc] initWithArrangedSubviews:bars];
++        meter.axis = UILayoutConstraintAxisHorizontal;
++        meter.alignment = UIStackViewAlignmentCenter;
++        meter.spacing = 2;
++        UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_audioName, meter]];
++        row.axis = UILayoutConstraintAxisHorizontal;
++        row.alignment = UIStackViewAlignmentCenter;
++        row.spacing = 5;
++        UIStackView *card = [[UIStackView alloc] initWithArrangedSubviews:@[avatar, row]];
++        card.axis = UILayoutConstraintAxisVertical;
++        card.alignment = UIStackViewAlignmentCenter;
++        card.spacing = 8;
++        card.translatesAutoresizingMaskIntoConstraints = NO;
++        [_fallbackView addSubview:card];
++        [NSLayoutConstraint activateConstraints:@[
++            [card.centerXAnchor constraintEqualToAnchor:_fallbackView.centerXAnchor], [card.centerYAnchor constraintEqualToAnchor:_fallbackView.centerYAnchor],
++            [_audioName.widthAnchor constraintLessThanOrEqualToAnchor:_fallbackView.widthAnchor multiplier:0.7]
++        ]];
++    }
++    NSString *name = [options[@"name"] isKindOfClass:NSString.class] ? options[@"name"] : @"参会成员";
++    _audioName.text = name;
++    _audioInitials.text = [name substringToIndex:MIN((NSUInteger)2, name.length)];
++    CGFloat raw = [options[@"level"] isKindOfClass:NSNumber.class] ? [options[@"level"] doubleValue] : 0;
++    CGFloat level = isfinite(raw) ? sqrt(MAX(0, MIN(1, raw))) : 0;
++    NSArray<NSNumber *> *weights = @[@0.65, @1.0, @0.8];
++    for (NSUInteger i = 0; i < _audioBars.count; i++) {
++        _audioBars[i].alpha = level > 0.01 ? 1 : 0.4;
++        _audioBars[i].transform = CGAffineTransformMakeScale(1, 0.12 + level * (weights[i].doubleValue - 0.12));
++    }
++    NSString *avatarURL = [options[@"avatar"] isKindOfClass:NSString.class] ? options[@"avatar"] : @"";
++    if (![_audioAvatarURL isEqualToString:avatarURL]) {
++        _audioAvatarURL = [avatarURL copy];
++        [_avatarTask cancel];
++        _audioAvatar.image = nil;
++        NSURL *url = [NSURL URLWithString:avatarURL];
++        if (url && ([@"https" isEqualToString:url.scheme] || [@"http" isEqualToString:url.scheme])) {
++            __weak LKRNPIPController *weakSelf = self;
++            _avatarTask = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
++                UIImage *image = data ? [UIImage imageWithData:data] : nil;
++                dispatch_async(dispatch_get_main_queue(), ^{
++                    LKRNPIPController *strongSelf = weakSelf;
++                    if ([strongSelf.audioAvatarURL isEqualToString:avatarURL]) strongSelf.audioAvatar.image = image;
++                });
++            }];
++            [_avatarTask resume];
++        }
++    }
++}
++
+ - (void)setObjectFit:(RTCVideoViewObjectFit)fit {
+     if (fit == RTCVideoViewObjectFitCover) {
+         self.sampleView.sampleBufferLayer.videoGravity = AVLayerVideoGravityResizeAspectFill;
+@@ -156,9 +250,10 @@
+ }
+ 
+ - (void)dealloc {
++    [_avatarTask cancel];
+     [_videoTrack removeRenderer:_sampleView];
+     [_pipController removeObserver:self forKeyPath:@"pictureInPictureActive"];
+-    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationDidBecomeActiveNotification object:nil];
++    [[NSNotificationCenter defaultCenter] removeObserver:self name:UIApplicationWillEnterForegroundNotification object:nil];
+ }
+ 
+ @end
+@@ -182,6 +277,7 @@
+     @abstract    Delegate can implement this method to be notified when Picture in Picture did start.
+  */
+ - (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
++    [[NSNotificationCenter defaultCenter] postNotificationName:@"MagicChatPictureInPictureChanged" object:self userInfo:@{@"active": @YES, @"restore": @NO}];
+     NSLog(@"%@", NSStringFromSelector(_cmd));  // Objective-C
+ }
+ 
+@@ -215,6 +311,7 @@
+     @abstract    Delegate can implement this method to be notified when Picture in Picture did stop.
+  */
+ - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
++    [[NSNotificationCenter defaultCenter] postNotificationName:@"MagicChatPictureInPictureChanged" object:self userInfo:@{@"active": @NO, @"restore": @NO}];
+     NSLog(@"%@", NSStringFromSelector(_cmd));  // Objective-C
+ }
+ 
+@@ -228,6 +325,8 @@
+  */
+ - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController
+     restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:(void (^)(BOOL restored))completionHandler {
++    [[NSNotificationCenter defaultCenter] postNotificationName:@"MagicChatPictureInPictureChanged" object:self userInfo:@{@"active": @NO, @"restore": @YES}];
++    completionHandler(YES);
+     NSLog(@"%@", NSStringFromSelector(_cmd));  // Objective-C
+ }
+ 
+diff --git a/ios/RCTWebRTC/LKRNRTCVideoViewManager.m b/ios/RCTWebRTC/LKRNRTCVideoViewManager.m
+--- a/ios/RCTWebRTC/LKRNRTCVideoViewManager.m
++++ b/ios/RCTWebRTC/LKRNRTCVideoViewManager.m
+@@ -60,6 +60,8 @@
+  * The {@link LKRTCVideoTrack}, if any, which this instance renders.
+  */
+ @property(nonatomic, strong) LKRTCVideoTrack *videoTrack;
++
++@property(nonatomic) NSUInteger streamGeneration;
+ 
+ /**
+  * Reference to the main WebRTC RN module.
+@@ -197,6 +199,9 @@
+         _pipController.videoTrack = _videoTrack;
+     }
+ 
++    if ([pipOptions[@"audioFallback"] isKindOfClass:NSDictionary.class]) {
++        [_pipController setAudioFallback:pipOptions[@"audioFallback"]];
++    }
+     _pipController.startAutomatically = startAutomatically;
+     _pipController.stopAutomatically = stopAutomatically;
+     _pipController.objectFit = _objectFit;
+@@ -349,12 +354,13 @@
+ RCT_EXPORT_VIEW_PROPERTY(onDimensionsChange, RCTDirectEventBlock)
+ 
+ RCT_CUSTOM_VIEW_PROPERTY(streamURL, NSString *, LKRNRTCVideoView) {
+-    if (!json) {
++    NSUInteger generation = ++view.streamGeneration;
++    NSString *streamReactTag = json ? [RCTConvert NSString:json] : nil;
++    // LiveKit uses an empty URL when a camera is muted or unsubscribed.
++    if (streamReactTag.length == 0) {
+         view.videoTrack = nil;
+         return;
+     }
+-
+-    NSString *streamReactTag = json;
+     LKRNWebRTCModule *module = view.module;
+ 
+     dispatch_async(module.workerQueue, ^{
+@@ -363,11 +369,12 @@
+         LKRTCVideoTrack *videoTrack = [videoTracks firstObject];
+         if (!videoTrack) {
+             RCTLogWarn(@"No video stream for react tag: %@", streamReactTag);
+-        } else {
+-            dispatch_async(dispatch_get_main_queue(), ^{
+-                view.videoTrack = videoTrack;
+-            });
+-        }
++        }
++        dispatch_async(dispatch_get_main_queue(), ^{
++            // A completed lookup must not restore a camera cleared meanwhile.
++            if (view.streamGeneration != generation) return;
++            view.videoTrack = videoTrack;
++        });
+     });
+ }
+ 

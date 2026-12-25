@@ -166,10 +166,9 @@ test("returns to a clamped camera grid or active speaker after the last share en
     speakerView: true,
     activeSpeaker: "peer-8",
   });
-  assert.deepEqual(
-    speaker.grid.map((c) => c.participant.identity),
-    ["peer-8"],
-  );
+  assert.equal(speaker.focus?.participant.identity, "peer-8");
+  assert.equal(speaker.thumbnails.length, 3);
+  assert.ok(speaker.thumbnails.every((tile) => tile.participant.identity !== "peer-8"));
   assert.equal(rtcPresentationLayout(peers.slice(0, 2), { page: 9 }).page, 0);
   assert.deepEqual(rtcPresentationLayout([]).targets, []);
 });

@@ -1,0 +1,118 @@
+diff --git a/dist/livekit-client.esm.mjs b/dist/livekit-client.esm.mjs
+index d68ab7854c18c38a43ef7d63e603774f68ec2eb0..d3fd8fa91191f95da6d8a40a5fe4ecb08377fd93 100644
+--- a/dist/livekit-client.esm.mjs
++++ b/dist/livekit-client.esm.mjs
+@@ -17738,6 +17738,8 @@ class SignalClient {
+           return;
+         }
+         if (!_this5.streamWriter) {
++          // Takeover may close signaling before the final goodbye.
++          if (message.case === 'leave') return;
+           _this5.log.error("cannot send signal request before connected, type: ".concat(message === null || message === void 0 ? void 0 : message.case));
+           return;
+         }
+@@ -21590,9 +21592,12 @@ class RTCEngine extends eventsExports.EventEmitter {
+       // A publisher DC closing while the session is up and the publisher PC is still
+       // connected is the signature of an oversized message having aborted the channel
+       // (see livekit/rust-sdks#1137). Surface it; do not attempt renegotiation.
+-      if (!this._isClosed && ((_a = this.pcManager) === null || _a === void 0 ? void 0 : _a.publisher.getConnectionState()) === 'connected') {
+-        this.log.error("publisher data channel '".concat(DataChannelKind[kind], "' closed unexpectedly"), this.logContext);
+-      }
++      // Native SCTP close can precede the terminal signaling callback.
++      setTimeout(() => {
++        if (!this._isClosed && !this.client.isDisconnected && ((_a = this.pcManager) === null || _a === void 0 ? void 0 : _a.publisher.getConnectionState()) === 'connected') {
++          this.log.error("publisher data channel '".concat(DataChannelKind[kind], "' closed unexpectedly"), this.logContext);
++        }
++      }, 250);
+     };
+     // websocket reconnect behavior. if websocket is interrupted, and the PeerConnection
+     // continues to work, we can reconnect to websocket to continue the session
+@@ -22758,9 +22763,9 @@ class RTCEngine extends eventsExports.EventEmitter {
+         let message = '';
+         if (error instanceof Error) {
+           message = error.message;
+-          this.log.error(error.message, {
+-            error
+-          });
++          if (error instanceof ConnectionError && (error.reason === ConnectionErrorReason.NotAllowed || error.reason === ConnectionErrorReason.LeaveRequest)) {
++            this.log.info('signaling authority ended; closing the retired connection', { error });
++          } else this.log.error(error.message, { error });
+         }
+         if (error instanceof ConnectionError && error.reason === ConnectionErrorReason.NotAllowed) {
+           throw new UnexpectedConnectionState('could not reconnect, token might be expired');
+@@ -23938,7 +23943,7 @@ class LocalTrack extends Track {
+             // we already captured the audio track with the constraints, so we only need to apply the video constraints
+             yield newTrack.applyConstraints(otherConstraints);
+           }
+-          newTrack.addEventListener('ended', this.handleEnded);
++          // setMediaStreamTrack owns listener registration for the new track.
+           this.log.debug('re-acquired MediaStreamTrack', this.logContext);
+           yield this.setMediaStreamTrack(newTrack, false, isUnmuting);
+         } catch (e) {
+diff --git a/src/api/SignalClient.ts b/src/api/SignalClient.ts
+index ffb5c62ee52d319ce4820975ab02cd2115cbf46a..582458077e49702d6b5873185f0b50e305cbd398 100644
+--- a/src/api/SignalClient.ts
++++ b/src/api/SignalClient.ts
+@@ -1005,6 +1005,9 @@ export class SignalClient {
+       return;
+     }
+     if (!this.streamWriter) {
++      // A server-side takeover can close signaling before Room.disconnect sends
++      // its goodbye. There is no transport or local ownership left to release.
++      if (message.case === 'leave') return;
+       this.log.error(`cannot send signal request before connected, type: ${message?.case}`);
+       return;
+     }
+diff --git a/src/room/RTCEngine.ts b/src/room/RTCEngine.ts
+index 04766c1ca2caf9ba45c2162cb3c248253eecfcb9..6078f866df933b64d4d66f79c2d62f4c16dce28e 100644
+--- a/src/room/RTCEngine.ts
++++ b/src/room/RTCEngine.ts
+@@ -1121,12 +1121,17 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+     // A publisher DC closing while the session is up and the publisher PC is still
+     // connected is the signature of an oversized message having aborted the channel
+     // (see livekit/rust-sdks#1137). Surface it; do not attempt renegotiation.
+-    if (!this._isClosed && this.pcManager?.publisher.getConnectionState() === 'connected') {
+-      this.log.error(
+-        `publisher data channel '${DataChannelKind[kind]}' closed unexpectedly`,
+-        this.logContext,
+-      );
+-    }
++    // Native WebRTC can report SCTP close just before the server's leave or
++    // transport-disconnected event. Recheck after those callbacks settle.
++    setTimeout(() => {
++      if (!this._isClosed && !this.client.isDisconnected &&
++          this.pcManager?.publisher.getConnectionState() === 'connected') {
++        this.log.error(
++          `publisher data channel '${DataChannelKind[kind]}' closed unexpectedly`,
++          this.logContext,
++        );
++      }
++    }, 250);
+   };
+ 
+   async createSender(
+@@ -1635,7 +1640,10 @@ export default class RTCEngine extends (EventEmitter as new () => TypedEventEmit
+       let message = '';
+       if (error instanceof Error) {
+         message = error.message;
+-        this.log.error(error.message, { error });
++        if (error instanceof ConnectionError &&
++            (error.reason === ConnectionErrorReason.NotAllowed || error.reason === ConnectionErrorReason.LeaveRequest)) {
++          this.log.info('signaling authority ended; closing the retired connection', { error });
++        } else this.log.error(error.message, { error });
+       }
+       if (error instanceof ConnectionError && error.reason === ConnectionErrorReason.NotAllowed) {
+         throw new UnexpectedConnectionState('could not reconnect, token might be expired');
+diff --git a/src/room/track/LocalTrack.ts b/src/room/track/LocalTrack.ts
+index e7a411e3665a382a8d3e79c6a6a816c8826d8822..fcd02647814229faa6b852af54fd2fbae3fd7c26 100644
+--- a/src/room/track/LocalTrack.ts
++++ b/src/room/track/LocalTrack.ts
+@@ -445,7 +445,7 @@ export default abstract class LocalTrack<
+           // we already captured the audio track with the constraints, so we only need to apply the video constraints
+           await newTrack.applyConstraints(otherConstraints);
+         }
+-        newTrack.addEventListener('ended', this.handleEnded);
++        // setMediaStreamTrack owns listener registration for the new track.
+         this.log.debug('re-acquired MediaStreamTrack', this.logContext);
+ 
+         await this.setMediaStreamTrack(newTrack, false, isUnmuting);

@@ -18,6 +18,8 @@ export function createMeetingPageBridge(options: {
   resumeAudio: () => Promise<void>;
   supportsScreenShare?: () => boolean;
   onReady?: () => void;
+  onMenuOpen?: (open: boolean) => void;
+  onControlsHeight?: (height: number) => void;
 }) {
   const { controller } = options;
   let disposed = false;
@@ -126,6 +128,14 @@ export function createMeetingPageBridge(options: {
       const args = Array.isArray(message.args) ? message.args : [];
       let result: unknown;
       switch (message.name) {
+        case "layout":
+          if (typeof args[0] !== "number" || !Number.isFinite(args[0]) || args[0] < 80 || args[0] > 600) throw new Error("无效会议布局");
+          options.onControlsHeight?.(Math.ceil(args[0]));
+          break;
+        case "menu":
+          if (typeof args[0] !== "boolean") throw new Error("无效菜单状态");
+          options.onMenuOpen?.(args[0]);
+          break;
         case "ready":
           options.onReady?.();
           publish(true);
@@ -161,6 +171,23 @@ export function createMeetingPageBridge(options: {
           break;
         case "refresh":
           result = await controller.refresh();
+          break;
+        case "begin": {
+          const [targets, mode] = args;
+          if (!Array.isArray(targets) || targets.length > 100 ||
+            !["audio", "video"].includes(mode) || targets.some((target) =>
+              !target || !["user", "group"].includes(target.type) ||
+              !idPattern.test(target.id) || !idPattern.test(target.conversation_id)))
+            throw new Error("无效会议邀请");
+          result = await controller.beginResolved(async () => ({ targets }), mode);
+          break;
+        }
+        case "openRecord":
+          if (!idPattern.test(args[0])) throw new Error("无效会议");
+          result = await controller.openRecord(args[0]);
+          break;
+        case "close":
+          controller.close();
           break;
         case "update":
           if (

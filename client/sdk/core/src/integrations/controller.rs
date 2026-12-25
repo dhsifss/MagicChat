@@ -55,6 +55,7 @@ pub(super) struct Controller {
     configured: RefCell<String>,
     configuration: RefCell<Value>,
     configuration_dirty: Cell<bool>,
+    observed_mute: RefCell<Option<(String, u64)>>,
 }
 impl Default for Controller {
     fn default() -> Self {
@@ -88,6 +89,7 @@ impl Default for Controller {
             configured: RefCell::new(String::new()),
             configuration: RefCell::new(Value::Null),
             configuration_dirty: Cell::new(true),
+            observed_mute: RefCell::new(None),
         }
     }
 }
@@ -614,6 +616,13 @@ impl Client {
             self.call_drop_media(false).await?;
             return Ok(());
         }
+        if selected["connection"]["superseded_by_other_device"] == true
+            && c.takeover.borrow().is_none()
+            && (c.connection.borrow().is_some() || c.connecting.get() || c.joining.get() || c.recovery.borrow().is_some()) {
+            c.joining.set(false);
+            self.call_drop_media(false).await?;
+            return Ok(());
+        }
         let history = c.history.borrow().clone();
         let awaiting = c.joining.get()
             && c.attempt.borrow().is_none()
@@ -632,7 +641,11 @@ impl Client {
             || (connection["connection_phase"] == "left"
                 && connection["left_reason"] != "superseded"
                 && !awaiting)
-            || other
+            || (other
+                && (c.connection.borrow().is_some()
+                    || c.connecting.get()
+                    || c.joining.get()
+                    || c.recovery.borrow().is_some()))
             || (selected.is_object()
                 && c.recovery.borrow().is_some()
                 && !actions(&selected, "join")
@@ -678,6 +691,33 @@ impl Client {
             self.call_drop_media(true).await?;
         }
         let p = participant(&selected, &self.account.borrow());
+        let mute_version = p["microphone_mute_version"].as_u64().unwrap_or(0);
+        let previous_mute = c.observed_mute.borrow().clone();
+        let newly_muted = previous_mute
+            .as_ref()
+            .is_some_and(|(id, version)| selected["id"] == *id && mute_version > *version);
+        if newly_muted && self.call_value()["microphone"] == true {
+            self.call_media("microphone", json!({"enabled":false}))
+                .await?;
+            if !self.call_current(epoch) || self.selected()["id"] != selected["id"] {
+                return Ok(());
+            }
+            self.call_publish(
+                json!({"microphone":false,"mutedNotice":"你已被主持人静音，可随时重新开启麦克风"}),
+            );
+        }
+        *c.observed_mute.borrow_mut() = if p.is_object() {
+            let observed = previous_mute
+                .filter(|(id, _)| selected["id"] == *id)
+                .map(|(_, version)| version)
+                .unwrap_or(0);
+            Some((
+                string(&selected, "id").to_owned(),
+                mute_version.max(observed),
+            ))
+        } else {
+            None
+        };
         if c.connection.borrow().is_some() {
             let client = self.clone();
             let allowed = p.is_object()
@@ -1312,6 +1352,10 @@ impl Client {
         }
         let current = self.selected();
         let me = participant(&current, &self.account.borrow());
+        let muted_mid_toggle = op == "microphone"
+            && next
+            && me["microphone_mute_version"].as_u64().unwrap_or(0)
+                > p["microphone_mute_version"].as_u64().unwrap_or(0);
         if next
             && (current["id"] != s["id"]
                 || current["status"] == "ended"
@@ -1322,18 +1366,28 @@ impl Client {
                 || !me.is_object()
                 || me["removed"] == true
                 || (op == "microphone"
-                    && (me["microphone_blocked"] == true || me["audio_blocked"] == true))
+                    && (me["microphone_blocked"] == true
+                        || me["audio_blocked"] == true
+                        || muted_mid_toggle))
                 || (op == "camera" && !c.foreground.get()))
         {
             self.call_media(op, json!({"enabled":false})).await?;
             self.call_publish(json!({op:false}));
+            if muted_mid_toggle {
+                self.call_publish(json!({"mutedNotice":"你已被主持人静音，可随时重新开启麦克风"}));
+            }
             return Ok(());
         }
         if op == "screen" {
             self.call_media("screenAudioAllowed",json!({"enabled":me.is_object()&&me["removed"]!=true&&me["audio_blocked"]!=true&&current["media_mode"]=="video"})).await?;
         }
         if self.call_current(epoch) {
-            self.call_publish(json!({op:if op == "screen" { applied.as_bool().unwrap_or(next) } else { next }}));
+            self.call_publish(
+                json!({op:if op == "screen" { applied.as_bool().unwrap_or(next) } else { next }}),
+            );
+            if op == "microphone" {
+                self.call_publish(json!({"mutedNotice":""}));
+            }
         }
         Ok(())
     }
@@ -1380,6 +1434,9 @@ impl Client {
         let expires = self.local_deadline(
             &self.call_value()["microphoneRequest"]["microphone_request_expires_at"],
         );
+        let mute_version = participant(&s, &self.account.borrow())["microphone_mute_version"]
+            .as_u64()
+            .unwrap_or(0);
         let result = self.call_write(&path, "POST", body).await?;
         if !self.call_current(epoch) || self.selected()["id"] != s["id"] {
             return Ok(());
@@ -1399,6 +1456,7 @@ impl Client {
                 && me["removed"] != true
                 && me["audio_blocked"] != true
                 && me["microphone_blocked"] != true
+                && me["microphone_mute_version"].as_u64().unwrap_or(0) <= mute_version
         };
         if a["accepted"] == true && allowed() && self.call_value()["microphone"] != true {
             self.call_media("microphone", json!({"enabled":true}))
@@ -1408,6 +1466,14 @@ impl Client {
             } else if self.call_current(epoch) {
                 self.call_media("microphone", json!({"enabled":false}))
                     .await?;
+                self.call_publish(json!({"microphone":false}));
+                let current = self.selected();
+                let me = participant(&current, &self.account.borrow());
+                if current["id"] == s["id"]
+                    && me["microphone_mute_version"].as_u64().unwrap_or(0) > mute_version
+                {
+                    self.call_publish(json!({"mutedNotice":"你已被主持人静音，可随时重新开启麦克风"}));
+                }
             }
         }
         self.refresh_call().await
@@ -1437,6 +1503,7 @@ impl Client {
                 *c.connection.borrow_mut() = None;
                 *c.history.borrow_mut() = None;
                 *c.takeover.borrow_mut() = None;
+                *c.observed_mute.borrow_mut() = None;
                 c.recovery_at.set(None);
                 c.connecting.set(false);
                 c.connect_id.set(c.connect_id.get() + 1);
@@ -1490,9 +1557,13 @@ impl Client {
         // camera publication or system screen picker. Do not supersede the
         // pending business operation or clear its busy state.
         if name == "microphone" && v["busy"] == true && v["microphone"] == true {
-            if c.muting.replace(true) { return Ok(json!("ignored")); }
+            if c.muting.replace(true) {
+                return Ok(json!("ignored"));
+            }
             let epoch = c.epoch.get();
-            let result = self.call_media("microphone", json!({"enabled":false})).await;
+            let result = self
+                .call_media("microphone", json!({"enabled":false}))
+                .await;
             c.muting.set(false);
             if self.call_current(epoch) {
                 match result {
