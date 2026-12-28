@@ -1,16 +1,13 @@
 import { LogInIcon, MoveRight } from "lucide-react"
 import { useEffect } from "react"
 import { useNavigate } from "react-router"
+import { webAuth } from "@/sdk/runtime"
+import { sdkError } from "@/sdk/errors"
 
 import { Button } from "@/components/ui/button"
 import { LoginForm } from "@/components/login-form"
 import { Separator } from "@/components/ui/separator"
 import { useAppInfo } from "@/lib/app-info-context"
-import {
-  clientEmailCodeLogin,
-  clientLogin,
-  requestClientEmailCode,
-} from "@/lib/client-auth"
 
 const loginPrimaryButtonClass =
   "bg-(--weui-brand-3) text-white hover:bg-(--weui-brand-4) dark:text-white"
@@ -38,7 +35,7 @@ export function LoginPage() {
     account: string
     password: string
   }) {
-    await clientLogin(credentials)
+    await sdkLogin({ email: credentials.account.trim(), password: credentials.password })
     setAuthenticated(true)
     navigate("/init", { replace: true })
   }
@@ -47,13 +44,23 @@ export function LoginPage() {
     code: string
     email: string
   }) {
-    await clientEmailCodeLogin(credentials)
+    await sdkLogin(credentials)
     setAuthenticated(true)
     navigate("/init", { replace: true })
   }
 
+  async function sdkLogin(
+    input: { email: string; password: string } | { email: string; code: string }
+  ) {
+    try {
+      await (await webAuth()).login(input)
+    } catch (error) {
+      throw Error(sdkError(error), { cause: error })
+    }
+  }
+
   async function handleRequestEmailCode(email: string) {
-    return requestClientEmailCode(email)
+    return (await webAuth()).requestEmailCode(email)
   }
 
   return (

@@ -1,6 +1,7 @@
 package message
 
 import (
+	"sync"
 	"time"
 
 	"app/internal/application/directmessagepolicy"
@@ -21,13 +22,12 @@ type Dependencies struct {
 	Notifications          NotificationPort
 	ReactionNotifications  ReactionNotificationPort
 	AppEvents              AppEventPort
-	AppEventLocker         AppEventLocker
-	BeforeAppEventLock     func(Message)
 	AfterUserMessageCommit func(Message)
 	DirectMessaging        *directmessagepolicy.Policy
 }
 
 type Service struct {
+	linkSends              sync.Map // linkSendKey -> chan struct{}, only while a send is in flight
 	db                     *gorm.DB
 	now                    func() time.Time
 	bodies                 BodyProcessor
@@ -39,8 +39,6 @@ type Service struct {
 	notifications          NotificationPort
 	reactionNotifications  ReactionNotificationPort
 	appEvents              AppEventPort
-	appEventLocker         AppEventLocker
-	beforeAppEventLock     func(Message)
 	afterUserMessageCommit func(Message)
 	directMessaging        *directmessagepolicy.Policy
 }
@@ -50,9 +48,8 @@ func NewService(deps Dependencies) *Service {
 		db: deps.DB, now: deps.Now, bodies: deps.Bodies, forwardBodies: deps.ForwardBodies, files: deps.Files,
 		taskNotificationBodies: deps.TaskNotificationBodies, taskReminderBodies: deps.TaskReminderBodies,
 		apps: deps.Apps, notifications: deps.Notifications,
-		reactionNotifications: deps.ReactionNotifications,
-		appEvents:             deps.AppEvents, appEventLocker: deps.AppEventLocker,
-		beforeAppEventLock:     deps.BeforeAppEventLock,
+		reactionNotifications:  deps.ReactionNotifications,
+		appEvents:              deps.AppEvents,
 		afterUserMessageCommit: deps.AfterUserMessageCommit,
 		directMessaging:        deps.DirectMessaging,
 	}

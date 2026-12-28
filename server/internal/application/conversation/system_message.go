@@ -7,7 +7,6 @@ import (
 
 	"app/internal/store"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -22,7 +21,6 @@ const (
 	systemEventGroupNameUpdated         = "group_name_updated"
 	systemEventGroupAnnouncementUpdated = "group_announcement_updated"
 	systemEventTopicClosed              = "topic_closed"
-	systemEventFriendshipCreated        = "friendship_created"
 	groupMembersInvitedSummarySeparator = ","
 )
 
@@ -89,11 +87,6 @@ type topicClosedSystemEventBody struct {
 	Actor systemEventUserRef `json:"actor"`
 	Event string             `json:"event"`
 	Type  string             `json:"type"`
-}
-
-type friendshipCreatedSystemEventBody struct {
-	Event string `json:"event"`
-	Type  string `json:"type"`
 }
 
 func createGroupMembersInvitedSystemMessage(db *gorm.DB, conversation *store.Conversation, inviter store.User, invitees []systemEventUserRef, now time.Time) (store.Message, error) {
@@ -204,17 +197,6 @@ func createGroupAnnouncementUpdatedSystemMessage(db *gorm.DB, conversation *stor
 	return createSystemMessage(db, conversation, body, summary, now)
 }
 
-func createFriendshipCreatedSystemMessage(db *gorm.DB, conversation *store.Conversation, now time.Time) (store.Message, error) {
-	body, err := json.Marshal(friendshipCreatedSystemEventBody{
-		Event: systemEventFriendshipCreated,
-		Type:  messageTypeSystemEvent,
-	})
-	if err != nil {
-		return store.Message{}, err
-	}
-	return createSystemMessage(db, conversation, body, "你们已成为好友，现在可以开始聊天了", now)
-}
-
 func createTopicClosedSystemMessage(db *gorm.DB, conversation *store.Conversation, actor store.User, now time.Time) (store.Message, error) {
 	displayName := userDisplayName(actor)
 	return createTopicClosedSystemMessageForActor(db, conversation, systemEventUserRef{
@@ -245,22 +227,10 @@ func createTopicClosedSystemMessageForActor(db *gorm.DB, conversation *store.Con
 }
 
 func createSystemMessage(db *gorm.DB, conversation *store.Conversation, body json.RawMessage, summary string, now time.Time) (store.Message, error) {
-	message := store.Message{ID: uuid.NewString(), ConversationID: conversation.ID, Seq: conversation.LastMessageSeq + 1, SenderType: store.MessageSenderTypeSystem, Body: body, Summary: summary, CreatedAt: now, UpdatedAt: now}
-	if err := db.Create(&message).Error; err != nil {
+	message := store.Message{SenderType: store.MessageSenderTypeSystem, Body: body, Summary: summary, CreatedAt: now, UpdatedAt: now}
+	if err := store.AppendMessagesTx(db, conversation, &message); err != nil {
 		return store.Message{}, err
 	}
-	if err := db.Model(&store.Conversation{}).Where("id = ?", conversation.ID).Updates(map[string]any{
-		"last_message_at": message.CreatedAt, "last_message_id": message.ID, "last_message_seq": message.Seq,
-		"last_message_summary": message.Summary, "updated_at": now,
-	}).Error; err != nil {
-		return store.Message{}, err
-	}
-	lastMessageAt := message.CreatedAt
-	conversation.LastMessageAt = &lastMessageAt
-	conversation.LastMessageID = &message.ID
-	conversation.LastMessageSeq = message.Seq
-	conversation.LastMessageSummary = message.Summary
-	conversation.UpdatedAt = now
 	return message, nil
 }
 

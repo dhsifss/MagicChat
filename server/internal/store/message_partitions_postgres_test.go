@@ -59,7 +59,7 @@ func TestPostgresMessagePartitionsRouteRetainAndDownMigrate(t *testing.T) {
 		CreatedByUserID: user.ID, Status: ConversationStatusActive, PostingPolicy: ConversationPostingPolicyOpen,
 		Visibility: ConversationVisibilityPrivate, CreatedAt: now, UpdatedAt: now,
 	}
-	if err := db.Create(&conversation).Error; err != nil {
+	if err := db.Omit("GeneratedAvatar", "AvatarGeneratedAt", "AvatarNextGenerateAt", "Announcement", "CreatedByAppID").Create(&conversation).Error; err != nil {
 		t.Fatalf("create conversation: %v", err)
 	}
 	oldClientMessageID := "old-partitioned-message"

@@ -1,4 +1,6 @@
-import { X } from "lucide-react-native"
+import Cancel01Icon from "@hugeicons/core-free-icons/dist/esm/Cancel01Icon"
+import { AppIcon } from "@/components/icons/app-icon"
+import { iconSizes } from "@/components/icons/icon-metrics"
 import {
   useCallback,
   useEffect,
@@ -288,7 +290,7 @@ export function XGUIHalfScreenDialog({
   if (!rendered) return null
 
   return (
-    <XGUIOverlay>
+    <XGUIOverlay onRequestClose={requestClose}>
       <View pointerEvents="box-none" style={styles.portal}>
         <Animated.View
           style={[styles.backdrop, { opacity: backdropOpacity }]}
@@ -356,7 +358,7 @@ export function XGUIHalfScreenDialog({
                     pressed ? { opacity: 0.5 } : null,
                   ]}
                 >
-                  <X color={colors.textPrimary} size={24} strokeWidth={1.8} />
+                  <AppIcon icon={Cancel01Icon} color={colors.textPrimary} size={iconSizes.navigation} />
                 </Pressable>
               )}
               {headerAction ? (

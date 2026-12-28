@@ -1,10 +1,9 @@
 import * as React from "react"
 import { VideoOff } from "lucide-react"
+import { useSdk } from "@/sdk/context"
+import { useAttachmentUrl } from "@/sdk/use-attachment-url"
 
-import {
-  readTemporaryFileURLs,
-  type ClientVideoMessageBody,
-} from "@/lib/client-data-api"
+import type { ClientVideoMessageBody } from "@/lib/client-data-api"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 
@@ -16,6 +15,8 @@ export function MessageVideo({
   video: ClientVideoMessageBody
 }) {
   const [playbackErrorURL, setPlaybackErrorURL] = React.useState("")
+  const client = useSdk()?.client
+  const cachedUrl = useAttachmentUrl(video.fileId)
   const [source, setSource] = React.useState<{
     error: boolean
     fileId: string
@@ -25,13 +26,20 @@ export function MessageVideo({
   React.useEffect(() => {
     if (video.localURL) return
     let active = true
-    readTemporaryFileURLs([video.fileId])
-      .then((urls) => {
+    async function resolveVideo() {
+      if (!client) throw new Error("attachment_unavailable")
+      const state = await client.attachments.getState(video.fileId)
+      if (!active || state?.status === "expired")
+        throw new Error("attachment_unavailable")
+      if (state?.status === "downloaded") return cachedUrl()
+      // 未缓存的视频交给浏览器按范围读取，不预下载整段视频。
+      return client.attachments.playbackUrl(video.fileId)
+    }
+    resolveVideo()
+      .then((url) => {
         if (!active) return
-        const value =
-          urls.find((item) => item.fileId === video.fileId) ?? urls[0]
-        if (!value) throw new Error("missing read url")
-        setSource({ error: false, fileId: video.fileId, url: value.url })
+        if (!url) throw new Error("missing read url")
+        setSource({ error: false, fileId: video.fileId, url })
       })
       .catch(() => {
         if (active) {
@@ -41,7 +49,7 @@ export function MessageVideo({
     return () => {
       active = false
     }
-  }, [video.fileId, video.localURL])
+  }, [video.fileId, video.localURL, client, cachedUrl])
 
   const current = video.localURL
     ? { error: false, fileId: video.fileId, url: video.localURL }

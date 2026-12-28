@@ -82,6 +82,38 @@ function remoteResponse(identifier: string, routeToken = "r".repeat(43)) {
   }
 }
 
+test("SDK 切换重建协调器时，旧实例的迟到写入不覆盖新实例的通知", async () => {
+  const blocked = Promise.withResolvers<void>()
+  const entered = Promise.withResolvers<void>()
+  let routes: PendingPushRoute[] = []
+  let first = true
+  const operations = {
+    clearLastResponse() {},
+    async consumeRoute(route: PendingPushRoute) { routes = removePendingPushRoute(routes, route) },
+    async enqueueRoute(route: PendingPushRoute) {
+      const previous = routes
+      if (first) { first = false; entered.resolve(); await blocked.promise }
+      routes = appendPendingPushRoute(previous, route)
+    },
+    isMissingRouteError: () => false,
+    loadDelegation: async () => DELEGATION,
+    loadRoutes: async () => routes,
+    async replaceRoutes(next: PendingPushRoute[]) { routes = next },
+    resolveRoute: async () => ({ conversationId: "room", messageId: "message" }),
+  }
+  const old = new PushNotificationCoordinator(operations)
+  const next = new PushNotificationCoordinator(operations)
+  const options = { identity: IDENTITY, isCurrent: () => true, navigateLocal() {} }
+  const a = old.handleResponse({ ...options, response: remoteResponse("old", "a".repeat(43)) })
+  await entered.promise
+  const b = next.handleResponse({ ...options, response: remoteResponse("new", "b".repeat(43)) })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(routes.length, 0)
+  blocked.resolve()
+  await Promise.all([a, b])
+  assert.deepEqual(routes.map(route => route.routeToken), ["a".repeat(43), "b".repeat(43)])
+})
+
 test("duplicate notification responses enqueue one pending route", async () => {
   const harness = createHarness()
   const first = harness.coordinator.handleResponse({

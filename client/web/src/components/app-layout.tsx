@@ -1,3 +1,4 @@
+import { ProfileAvatarImage } from "@/features/profile/profile-avatar-image"
 import {
   BriefcaseBusiness,
   CircleUserRound,
@@ -30,7 +31,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { NotificationDot } from "@/components/ui/notification-dot"
 import {
@@ -43,6 +44,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { clientLogout } from "@/lib/client-auth"
+import {useSdk} from '@/sdk/context'
 import {
   updateCurrentClientUser,
   uploadCurrentClientAvatar,
@@ -67,11 +69,8 @@ const themeItems = [
 type ThemeValue = (typeof themeItems)[number]["value"]
 
 export function AppLayout() {
-  const { conversations, incomingFriendRequests, me, refreshMe } =
+  const { conversations, me, refreshMe } =
     useClientData()
-  const hasPendingFriendRequests = incomingFriendRequests.some(
-    (request) => request.status === "pending"
-  )
   const totalUnreadCount = conversations.reduce(
     (total, conversation) =>
       total + (conversation.notificationMuted ? 0 : conversation.unreadCount),
@@ -113,8 +112,7 @@ export function AppLayout() {
               key={item.to}
               item={item}
               showNotification={
-                (item.to === "/chat" && hasUnreadMessages) ||
-                (item.to === "/contacts" && hasPendingFriendRequests)
+                (item.to === "/chat" && hasUnreadMessages)
               }
               notificationAnimationActive={
                 item.to === "/chat" && notificationAnimation.active
@@ -147,6 +145,7 @@ function UserAvatarMenu({
   const { setAuthenticated } = useAppInfo()
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
   const [logoutPending, setLogoutPending] = useState(false)
+  const sdk=useSdk()
   const [profileOpen, setProfileOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const displayName = getUserDisplayName(user)
@@ -155,11 +154,13 @@ function UserAvatarMenu({
     setLogoutPending(true)
 
     try {
-      await clientLogout()
+      if(sdk)await sdk.client.logout()
+      else await clientLogout()
       setAuthenticated(false)
       navigate("/login", { replace: true })
     } catch (error) {
       toast.error(getLogoutErrorMessage(error))
+      if(sdk)location.reload()
     } finally {
       setLogoutPending(false)
     }
@@ -167,7 +168,8 @@ function UserAvatarMenu({
 
   async function handleAvatarSave(avatar: string) {
     try {
-      await updateCurrentClientUser({ avatar })
+      if (sdk) await sdk.client.account.updateProfile({ avatar })
+      else await updateCurrentClientUser({ avatar })
       await refreshMe()
       toast.success("头像已保存")
     } catch (error) {
@@ -178,7 +180,7 @@ function UserAvatarMenu({
 
   async function handleCustomAvatarSave(avatar: CroppedAvatar) {
     try {
-      const updatedUser = await uploadCurrentClientAvatar(avatar.file)
+      const updatedUser = sdk ? await sdk.client.account.uploadAvatar({source:avatar.file}) : await uploadCurrentClientAvatar(avatar.file)
       await refreshMe()
       toast.success("头像已保存")
       return updatedUser.avatar
@@ -190,7 +192,8 @@ function UserAvatarMenu({
 
   async function handleNicknameSave(nickname: string) {
     try {
-      await updateCurrentClientUser({ nickname })
+      if (sdk) await sdk.client.account.updateProfile({ nickname })
+      else await updateCurrentClientUser({ nickname })
       await refreshMe()
       toast.success("昵称已保存")
     } catch (error) {
@@ -213,9 +216,10 @@ function UserAvatarMenu({
           >
             <Avatar className="size-8 rounded-sm bg-muted group-hover/avatar-trigger:bg-background group-data-[state=open]/avatar-trigger:bg-background after:rounded-sm after:transition-colors group-hover/avatar-trigger:after:border-ring group-data-[state=open]/avatar-trigger:after:border-ring">
               {user.avatar && (
-                <AvatarImage
+                <ProfileAvatarImage
                   alt={displayName}
                   className="rounded-sm"
+                  ownerId={user.id}
                   src={user.avatar}
                 />
               )}
@@ -301,9 +305,10 @@ function UserMenuProfileSummary({ user }: { user: ClientUser }) {
     >
       <Avatar className="row-span-2 size-12 rounded-full bg-muted after:rounded-full">
         {user.avatar && (
-          <AvatarImage
+          <ProfileAvatarImage
             alt={displayName}
             className="rounded-full"
+            ownerId={user.id}
             src={user.avatar}
           />
         )}
@@ -347,9 +352,7 @@ function MainNavItem({
   const active = Boolean(useMatch({ path: item.to, end: false }))
   const Icon = item.icon
   const accessibleLabel = showNotification
-    ? item.to === "/contacts"
-      ? `${item.label}，有新的好友申请`
-      : `${item.label}，有未读消息`
+      ? `${item.label}，有未读消息`
     : item.label
 
   return (

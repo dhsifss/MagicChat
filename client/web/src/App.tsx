@@ -1,16 +1,14 @@
 import { Navigate, Route, Routes } from "react-router"
+import { SdkProvider, WorkspaceOnly } from "@/app/sdk-provider"
 
 import { NamecardDialogHost } from "@/components/send-namecard-button"
+import { WorkspaceShareHost } from "@/components/conversation/send-card-dialog"
 import { AppLayout } from "@/components/app-layout"
-import { ClientConversationRealtimeSync } from "@/components/client-conversation-realtime-sync"
-import { ClientEntityRealtimeSync } from "@/components/client-entity-realtime-sync"
 import { ClientBrandMetadata } from "@/components/client-brand-metadata"
 import { ClientDataProvider } from "@/components/client-data-provider"
 import { ClientDocumentTitle } from "@/components/client-document-title"
 import { ClientMessageNotificationSync } from "@/components/client-message-notification-sync"
-import { ClientRealtimeProvider } from "@/components/client-realtime-provider"
 import { ClientVersionUpdateDialog } from "@/components/client-version-update-dialog"
-import { ClientUserDirectoryRealtimeSync } from "@/components/client-user-directory-realtime-sync"
 import { GlobalBeforeUnloadGuard } from "@/components/global-before-unload-guard"
 import { AppInfoProvider } from "@/components/app-info-provider"
 import { ChatPage } from "@/pages/chat-page"
@@ -65,16 +63,14 @@ export function App() {
           element={
             <>
               <GlobalBeforeUnloadGuard />
-              <ClientRealtimeProvider>
+              <SdkProvider>
                 <ClientDataProvider>
-                  <ClientConversationRealtimeSync />
                   <ClientMessageNotificationSync />
-                  <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
+                  <WorkspaceShareHost />
                   <NamecardDialogHost />
                   <AppLayout />
                 </ClientDataProvider>
-              </ClientRealtimeProvider>
+              </SdkProvider>
             </>
           }
         >
@@ -135,27 +131,23 @@ export default App
 
 function DocumentWorkspaceRoute() {
   return (
-    <ClientDataProvider>
-      <ClientRealtimeProvider>
-        <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
-                  <NamecardDialogHost />
+    <ClientDataProvider workspace>
+      <WorkspaceOnly>
+        <NamecardDialogHost workspace />
         <DocumentPage />
-      </ClientRealtimeProvider>
+      </WorkspaceOnly>
     </ClientDataProvider>
   )
 }
 
 function TaskWorkspaceRoute() {
   return (
-    <ClientDataProvider>
-      <ClientRealtimeProvider>
-        <ClientUserDirectoryRealtimeSync />
-                  <ClientEntityRealtimeSync />
-                  <NamecardDialogHost />
+    <ClientDataProvider workspace>
+      <WorkspaceOnly>
+        <NamecardDialogHost workspace />
         <ClientDocumentTitle title="任务" />
         <TaskWorkspacePage />
-      </ClientRealtimeProvider>
+      </WorkspaceOnly>
     </ClientDataProvider>
   )
 }

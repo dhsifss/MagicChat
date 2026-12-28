@@ -819,6 +819,7 @@ func (s *Server) handleAppSendMessageAsUser(appID string, request realtime.Envel
 	delegatedByType := store.MessageSenderTypeApp
 	delegatedByID := app.ID
 	createdMessage, err := s.messages.CreateDelegated(context.Background(), messageapp.CreateDelegatedCommand{
+		TriggerMessageID: req.TriggerMessageID, AuthorizationConversationID: req.AuthorizationConversationID,
 		AccountID: actor.ID, Body: prepared.Body, ClientMessageID: request.ID, ConversationID: conversation.ID,
 		DelegatedBy: messageapp.Identity{ID: delegatedByID, Name: app.Name, Type: delegatedByType},
 		Finalize:    messageapp.FinalizeBody(prepared.Finalize),
@@ -2220,7 +2221,7 @@ func mapMessageApplicationErrorForApp(err error) error {
 		return newAppRequestFailure("not_found", messageErr.Message)
 	case messageapp.CodeForbidden:
 		return newAppRequestFailure("forbidden", messageErr.Message)
-	case messageapp.CodeDirectFriendshipRequired, messageapp.CodeDirectMessageUnavailable:
+	case messageapp.CodeDirectMessageUnavailable:
 		return newAppRequestFailure(string(messageErr.Code), messageErr.Message)
 	case messageapp.CodeInvalidRequest:
 		return newAppRequestFailure("invalid_request", messageErr.Message)

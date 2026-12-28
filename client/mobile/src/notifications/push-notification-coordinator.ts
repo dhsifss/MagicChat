@@ -30,10 +30,13 @@ type PushNotificationCoordinatorOperations = {
   ) => Promise<{ conversationId: string; messageId: string }>
 }
 
+// SDK 账号切换会重建 UI Provider，物理设备的点击队列仍必须串行读写。
+const notificationOperations = new SerializedOperationQueue()
+
 export class PushNotificationCoordinator {
   private readonly handledResponses = new Set<string>()
   private readonly operations: PushNotificationCoordinatorOperations
-  private readonly queue = new SerializedOperationQueue()
+  private readonly queue = notificationOperations
 
   constructor(operations: PushNotificationCoordinatorOperations) {
     this.operations = operations

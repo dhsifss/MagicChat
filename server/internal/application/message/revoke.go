@@ -9,7 +9,6 @@ import (
 
 	"app/internal/store"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -40,7 +39,8 @@ func (s *Service) Revoke(ctx context.Context, cmd RevokeCommand) (RevokeResult, 
 		return RevokeResult{}, InvalidRequestError(err.Error(), err)
 	}
 
-	message, systemMessage, memberUserIDs, reactionVersion, err := s.revokeForUser(ctx, cmd.AccountID, conversationID, messageID)
+	var notification revokeNotification
+	message, systemMessage, memberUserIDs, reactionVersion, err := s.revokeForUser(ctx, cmd.AccountID, conversationID, messageID, &notification)
 	if err != nil {
 		return RevokeResult{}, mapRevokeError(err)
 	}
@@ -64,7 +64,7 @@ func (s *Service) Revoke(ctx context.Context, cmd RevokeCommand) (RevokeResult, 
 	if s.notifications != nil {
 		updated := make([]Delivery, 0, len(memberUserIDs))
 		created := make([]Delivery, 0, len(memberUserIDs))
-		for _, userID := range memberUserIDs {
+		for _, userID := range notification.recipients {
 			updatedMessage, viewErr := newMessageForUser(db, message, userID)
 			if viewErr != nil {
 				updatedMessage = newMessage(message)
@@ -75,11 +75,15 @@ func (s *Service) Revoke(ctx context.Context, cmd RevokeCommand) (RevokeResult, 
 			if topicErr := attachMessageTopics(db, updatedWithTopic); topicErr == nil {
 				updatedMessage = updatedWithTopic[0]
 			}
+			updated = append(updated, Delivery{Message: updatedMessage, UserID: userID, Change: notification.change})
+		}
+		// New members can receive the new system notice without being shown
+		// the identity of a revoked message outside their history window.
+		for _, userID := range memberUserIDs {
 			createdMessage, viewErr := newMessageForUser(db, systemMessage, userID)
 			if viewErr != nil {
 				createdMessage = newMessage(systemMessage)
 			}
-			updated = append(updated, Delivery{Message: updatedMessage, UserID: userID})
 			created = append(created, Delivery{Message: createdMessage, UserID: userID})
 		}
 		s.notifications.PublishMessageUpdated(ctx, updated)
@@ -89,7 +93,12 @@ func (s *Service) Revoke(ctx context.Context, cmd RevokeCommand) (RevokeResult, 
 	return RevokeResult{Message: response, SystemMessage: systemResponse}, nil
 }
 
-func (s *Service) revokeForUser(ctx context.Context, userID, conversationID, messageID string) (store.Message, store.Message, []string, int64, error) {
+type revokeNotification struct {
+	change     store.ConversationEvent
+	recipients []string
+}
+
+func (s *Service) revokeForUser(ctx context.Context, userID, conversationID, messageID string, notification *revokeNotification) (store.Message, store.Message, []string, int64, error) {
 	var message store.Message
 	var systemMessage store.Message
 	memberUserIDs := []string{}
@@ -186,6 +195,18 @@ func (s *Service) revokeForUser(ctx context.Context, userID, conversationID, mes
 				return err
 			}
 		}
+		payload, err := json.Marshal(map[string]any{"revoked_by": userID, "revoked_at": now})
+		if err != nil {
+			return err
+		}
+		notification.change = store.ConversationEvent{ConversationID: conversationID, MessageID: messageID, MessageSeq: message.Seq, EventType: store.EventMessageRevoked, Payload: payload}
+		if err := store.AppendConversationEventTx(tx, &notification.change); err != nil {
+			return err
+		}
+		notification.recipients, err = changeRecipients(tx, access.Context, message.Seq)
+		if err != nil {
+			return err
+		}
 		memberUserIDs, err = loadConversationDeliveryUserIDs(tx, access.Context)
 		return err
 	})
@@ -215,25 +236,12 @@ func createMessageRevokedSystemMessage(db *gorm.DB, conversation *store.Conversa
 		return store.Message{}, err
 	}
 	message := store.Message{
-		ID: uuid.NewString(), ConversationID: conversation.ID, Seq: conversation.LastMessageSeq + 1,
 		SenderType: store.MessageSenderTypeSystem, Body: body, Summary: displayName + " 撤回了一条消息",
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if err := db.Create(&message).Error; err != nil {
+	if err := store.AppendMessagesTx(db, conversation, &message); err != nil {
 		return store.Message{}, err
 	}
-	if err := db.Model(&store.Conversation{}).Where("id = ?", conversation.ID).Updates(map[string]any{
-		"last_message_at": message.CreatedAt, "last_message_id": message.ID,
-		"last_message_seq": message.Seq, "last_message_summary": message.Summary, "updated_at": now,
-	}).Error; err != nil {
-		return store.Message{}, err
-	}
-	lastMessageAt := message.CreatedAt
-	conversation.LastMessageAt = &lastMessageAt
-	conversation.LastMessageID = &message.ID
-	conversation.LastMessageSeq = message.Seq
-	conversation.LastMessageSummary = message.Summary
-	conversation.UpdatedAt = now
 	return message, nil
 }
 

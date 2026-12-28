@@ -1,6 +1,6 @@
 import { requireOptionalNativeModule } from "expo-modules-core"
 import type { PushNotificationResponseData } from "@/notifications/push-notification-coordinator"
-import type { PushProviderName, PushProviderRegistration } from "@/notifications/push-types"
+import type { PushProvider as PushProviderName, PushRegistration as PushProviderRegistration } from "@/adapters/sdk/contracts"
 
 type VendorPushModule = {
   getRegistrationsAsync(): Promise<PushProviderRegistration[]>

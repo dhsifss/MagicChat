@@ -2,6 +2,7 @@ package httpserver
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -75,6 +76,14 @@ func TestEntitySyncResolvesLiveUserAndAppPresence(t *testing.T) {
 		if userOnline != want || appOnline != want {
 			t.Fatalf("entity presence: user=%v app=%v, want %v", userOnline, appOnline, want)
 		}
+		for field, id := range map[string]string{"users": peer.ID, "apps": appregistry.AIAssistantAppID} {
+			response, body := postJSON(t, server, "/api/client/v2/resolve/"+field, map[string]any{
+				"items": []map[string]string{{"id": id}},
+			}, viewerCookie)
+			if response.StatusCode != http.StatusOK || findOnline(body, field, id) != want {
+				t.Fatalf("V2 %s 在线状态应为 %v：%v", field, want, body)
+			}
+		}
 	}
 
 	waitForPresence(false)
@@ -136,6 +145,57 @@ func TestEntitySyncResolvesAuthoritativeRoleWithoutLeakingPrivateGroup(t *testin
 	data = envelope["data"].(map[string]any)
 	if len(data["groups"].([]any)) != 1 || len(data["conversations"].([]any)) != 0 {
 		t.Fatalf("public nonmember should receive directory metadata only: %v", data)
+	}
+}
+
+func TestUserProfileNotificationsUseVersionedPathForV2(t *testing.T) {
+	server, db := newTestRouter(t)
+	defer server.Close()
+	ctx := context.Background()
+	user := insertTestUser(t, db, "profile@sync.test", "Profile", store.UserStatusActive, time.Now().UTC())
+	pool := realtime.NewConnectionPool(realtime.Options{})
+	s := &Server{db: db, realtime: pool, entitySync: entitysync.NewService(entitysync.Dependencies{DB: db})}
+	if err := s.dispatchEntityChanges(ctx); err != nil {
+		t.Fatal(err)
+	}
+	v1 := realtime.NewConnection("legacy", user.ID, 4, nil)
+	v2 := realtime.NewConnection("current", user.ID, 4, nil)
+	v2.ProtocolVersion = realtime.ProtocolV2
+	pool.Register(v1)
+	pool.Register(v2)
+
+	if err := db.Model(&store.User{}).Where("id = ?", user.ID).Update("avatar", "new.webp").Error; err != nil {
+		t.Fatal(err)
+	}
+	s.PublishUserProfileUpdated(ctx, user.ID, time.Now().UTC())
+	select {
+	case event := <-v1.Outgoing():
+		var payload userProfileUpdatedEventResponse
+		if err := json.Unmarshal(event.Payload, &payload); err != nil || event.V != 1 || event.Event != userProfileUpdatedEvent || payload.UserID != user.ID || payload.UpdatedAt.IsZero() {
+			t.Fatalf("unexpected legacy profile notification: %+v", event)
+		}
+	default:
+		t.Fatal("V1 missed immediate profile notification")
+	}
+	select {
+	case event := <-v2.Outgoing():
+		t.Fatalf("legacy notification reached V2: %s", event.Payload)
+	default:
+	}
+	if err := s.dispatchEntityChanges(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(v2.Outgoing()); n != 1 {
+		t.Fatalf("V2 received %d notifications, want 1", n)
+	}
+	event := <-v2.Outgoing()
+	var payload map[string]any
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatal(err)
+	}
+	version, _ := payload["version"].(float64)
+	if event.V != 2 || event.Stream != "entity" || event.Event != userProfileUpdatedEvent || payload["type"] != "user" || payload["id"] != user.ID || version <= 0 || len(payload) != 3 {
+		t.Fatalf("unexpected V2 profile notification: %+v, %s", event, event.Payload)
 	}
 }
 
@@ -259,9 +319,10 @@ func TestPrivateAppAvatarRefreshesContainingGroupWithoutExposingAppDirectory(t *
 			t.Fatalf("group app avatar change missed members: %v", recipients)
 		}
 	}
+	cookie := loginAsUser(t, server, member.Email)
 	_, envelope := postJSON(t, server, "/api/client/entities/resolve", map[string]any{
 		"entities": []map[string]string{{"type": "app", "id": app.ID}, {"type": "group", "id": group.ID}},
-	}, loginAsUser(t, server, member.Email))
+	}, cookie)
 	data := envelope["data"].(map[string]any)
 	if len(data["apps"].([]any)) != 0 {
 		t.Fatal("private app was added to member's directory")
@@ -276,5 +337,22 @@ func TestPrivateAppAvatarRefreshesContainingGroupWithoutExposingAppDirectory(t *
 	}
 	if avatar != "/avatars/private-new.webp" {
 		t.Fatalf("authorized group snapshot has stale app avatar: %q", avatar)
+	}
+	_, profiles := postJSON(t, server, "/api/client/v2/resolve/apps", map[string]any{
+		"items": []map[string]string{{"id": app.ID}},
+	}, cookie)
+	apps := requireSuccess(t, profiles)["apps"].([]any)
+	if len(apps) != 1 {
+		t.Fatalf("群成员无法按 ID 获取机器人的提及资料：%v", profiles)
+	}
+	profile := apps[0].(map[string]any)
+	if profile["id"] != app.ID || profile["name"] != app.Name || profile["avatar"] != avatar || profile["connection_secret"] != nil {
+		t.Fatal("群机器人基础资料错误或包含连接密钥")
+	}
+	_, directory := getJSON(t, server, "/api/client/v2/sync/contacts", cookie)
+	for _, id := range requireSuccess(t, directory)["app_ids"].([]any) {
+		if id == app.ID {
+			t.Fatal("按 ID 读取资料不应让未授权应用出现在通讯录中")
+		}
 	}
 }

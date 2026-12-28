@@ -26,6 +26,22 @@ func New(cfg config.StorageConfig) fileapp.BlobStorage {
 	return &Store{cfg: cfg}
 }
 
+func (s *Store) PruneGenerated(ctx context.Context, id, current, previous string, before time.Time) error {
+	client, err := s.client(ctx)
+	if err != nil {
+		return err
+	}
+	return client.PruneGenerated(ctx, id, current, previous, before)
+}
+
+func (s *Store) ReadAvatar(ctx context.Context, source string) ([]byte, error) {
+	client, err := s.client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return client.ReadAvatar(ctx, source)
+}
+
 func (s *Store) PutPublic(ctx context.Context, objectKey string, content io.Reader, sizeBytes int64, contentType string) (string, error) {
 	client, err := s.client(ctx)
 	if err != nil {

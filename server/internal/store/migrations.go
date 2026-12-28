@@ -38,7 +38,15 @@ func RunGooseMigrations(db *gorm.DB, dialect string, migrationsDir string) error
 	if err := goose.SetDialect(dialect); err != nil {
 		return fmt.Errorf("set goose dialect: %w", err)
 	}
-	if err := goose.Up(sqlDB, migrationsDir); err != nil {
+	allowMissing, err := reconcileNativePushMigrations(db, dialect, migrationsDir)
+	if err != nil {
+		return fmt.Errorf("reconcile native push migrations: %w", err)
+	}
+	var options []goose.OptionsFunc
+	if allowMissing {
+		options = append(options, goose.WithAllowMissing())
+	}
+	if err := goose.Up(sqlDB, migrationsDir, options...); err != nil {
 		return fmt.Errorf("run goose migrations: %w", err)
 	}
 

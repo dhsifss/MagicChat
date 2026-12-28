@@ -55,7 +55,21 @@ func (s *Server) dispatchEntityChanges(ctx context.Context) error {
 		default:
 			payload["conversation_id"] = change.EntityID
 		}
-		s.realtime.SendToUsers(recipients, realtime.NewEvent(change.Event, payload))
+		event := realtime.NewEvent(change.Event, payload)
+		switch change.Type {
+		case store.ClientDirectoryApps:
+			// 仅 V2 给已获通知权限的账号指明受影响的应用，不能使其他应用的在途查询失效。
+			event = event.WithV2("personal_state", change.Event, "", 0, map[string]any{"scope": "apps", "app_id": change.EntityID})
+		case "group.access":
+			event = event.WithV2("personal_state", change.Event, change.EntityID, 0, map[string]any{"conversation_id": change.EntityID, "access_revoked": true})
+		case "user", "app", "group":
+			name := change.Event
+			if change.Type == "group" {
+				name = "group.updated"
+			}
+			event = event.WithV2("entity", name, "", 0, map[string]any{"id": change.EntityID, "type": change.Type, "version": change.Revision})
+		}
+		s.realtime.SendToUsers(recipients, event)
 		if err := s.entitySync.Acknowledge(ctx, change); err != nil {
 			return err
 		}

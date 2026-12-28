@@ -3,16 +3,42 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { MemoryRouter } from "react-router"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { ClientDataProvider } from "@/components/client-data-provider"
+import { ClientDataProvider as Provider } from "@/components/client-data-provider"
 import { useClientData } from "@/lib/client-data-context"
+import { useProjects } from "@/features/projects/project-context"
 
-describe("ClientDataProvider", () => {
+vi.mock("@/sdk/runtime", () => ({
+  webAuth: async () => ({
+    workspaceIdentity: async () => {
+      const { getCurrentClientUser } = await import("@/lib/client-data-api")
+      return { user: await getCurrentClientUser() }
+    },
+  }),
+}))
+
+it("主窗口缺少 SDK 时阻止业务装配，不发起旧 HTTP 请求", () => {
+  const request = vi.spyOn(globalThis, "fetch")
+  try {
+    render(<MemoryRouter><Provider>聊天内容</Provider></MemoryRouter>)
+    expect(screen.getByRole("alert")).toHaveTextContent("聊天 SDK 未就绪")
+    expect(screen.queryByText("聊天内容")).toBeNull()
+    expect(request).not.toHaveBeenCalled()
+  } finally {
+    request.mockRestore()
+  }
+})
+
+function ClientDataProvider({ children }: { children: React.ReactNode }) {
+  return <Provider workspace>{children}</Provider>
+}
+
+describe("ClientDataProvider 无聊天 SDK 的独立装配", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
     vi.useRealTimers()
   })
 
-  it.each(["/api/client/contacts", "/api/client/users/resolve", "/api/client/projects?limit=100"])("首屏不等待后台请求 %s，也没有固定一秒等待", async (blockedUrl) => {
+  it.each(["/api/client/projects?limit=100"])("首屏不等待后台请求 %s，也没有固定一秒等待", async (blockedUrl) => {
     vi.useFakeTimers()
     let finish!: () => void
     const blocked = new Promise<void>((resolve) => { finish = resolve })
@@ -27,7 +53,8 @@ describe("ClientDataProvider", () => {
       throw new Error(`unexpected request: ${url}`)
     }))
     function Probe() {
-      const { me, contactsLoading, projectsLoading } = useClientData()
+      const { me, contactsLoading } = useClientData()
+      const { projectsLoading } = useProjects()
       return <div data-testid="startup">{me?.id}:{String(contactsLoading)}:{String(projectsLoading)}</div>
     }
     render(<MemoryRouter initialEntries={["/chat"]}><ClientDataProvider><Probe /></ClientDataProvider></MemoryRouter>)
@@ -38,7 +65,7 @@ describe("ClientDataProvider", () => {
     expect(screen.getByTestId("startup")).toHaveTextContent("user-1:false:false")
   })
 
-  it("通讯录和项目后台失败不会把主界面退回初始化错误页", async () => {
+  it("项目后台失败不会触发通讯录加载或退回初始化错误页", async () => {
     vi.useFakeTimers()
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input)
@@ -47,57 +74,16 @@ describe("ClientDataProvider", () => {
       throw new Error("secondary offline")
     }))
     function Probe() {
-      const { contactsError, projectsError } = useClientData()
+      const { contactsError } = useClientData()
+      const { projectsError } = useProjects()
       return <div data-testid="startup">ready:{String(Boolean(contactsError))}:{String(Boolean(projectsError))}</div>
     }
     render(<MemoryRouter initialEntries={["/chat"]}><ClientDataProvider><Probe /></ClientDataProvider></MemoryRouter>)
     await act(async () => vi.advanceTimersByTimeAsync(0))
-    await vi.waitFor(() => expect(screen.getByTestId("startup")).toHaveTextContent("ready:true:true"), { timeout: 500 })
+    await vi.waitFor(() => expect(screen.getByTestId("startup")).toHaveTextContent("ready:false:true"), { timeout: 500 })
   })
 
-  it("自动消息预取共享100条预算、最多三个请求并发，当前和未读会话优先", async () => {
-    vi.useFakeTimers()
-    let finish!: () => void
-    const blocked = new Promise<void>((resolve) => { finish = resolve })
-    const requests: { id: string; limit: number }[] = []
-    let active = 0
-    let peak = 0
-    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") return jsonResponse(createCurrentUserResponse())
-      if (url === "/api/client/contacts") return jsonResponse(createContactsResponse())
-      if (url === "/api/client/projects?limit=100") return jsonResponse(createProjectsResponse())
-      const message = url.match(/\/conversations\/([^/]+)\/messages\?/)
-      if (message) {
-        requests.push({ id: message[1], limit: Number(new URL(url, "https://example.test").searchParams.get("limit")) })
-        peak = Math.max(peak, ++active)
-        await blocked
-        active -= 1
-        return jsonResponse(createMessagesResponseFor(message[1]))
-      }
-      if (url.startsWith("/api/client/conversations")) return jsonResponse(createConversationsResponse(
-        Array.from({ length: 40 }, (_, i) => ({ ...createConversationResponse(`c${i}`), last_message_seq: 20, unread_count: i === 35 ? 1 : 0 }))
-      ))
-      throw new Error(`unexpected request: ${url}`)
-    }))
-    function Probe() {
-      const { syncLoadedConversationMessages } = useClientData()
-      return <button onClick={() => syncLoadedConversationMessages()}>sync</button>
-    }
-    render(<MemoryRouter initialEntries={["/chat/c39"]}><ClientDataProvider><Probe /></ClientDataProvider></MemoryRouter>)
-    await act(async () => vi.advanceTimersByTimeAsync(0))
-    await vi.waitFor(() => expect(screen.getByRole("button", { name: "sync" })).toBeInTheDocument(), { timeout: 500 })
-    fireEvent.click(screen.getByRole("button", { name: "sync" }))
-    await act(async () => vi.advanceTimersByTimeAsync(0))
-    expect(requests).toHaveLength(3)
-    expect(requests.slice(0, 2).map(({ id }) => id)).toEqual(["c39", "c35"])
-    await act(async () => { finish(); await vi.advanceTimersByTimeAsync(0) })
-    expect(requests).toHaveLength(5)
-    expect(requests.reduce((sum, { limit }) => sum + limit, 0)).toBe(100)
-    expect(peak).toBe(3)
-  })
-
-  it.each([false, true])("重连只刷新一轮普通资料并保留实体版本，实时新版本优先=%s", async (racing) => {
+  it.each([false, true])("主动刷新普通资料并保留实体版本，实时新版本优先=%s", async (racing) => {
     vi.useFakeTimers()
     let lookups = 0
     let finish!: (value: Response) => void
@@ -279,7 +265,7 @@ describe("ClientDataProvider", () => {
     expect(requestedIds).toEqual([])
   })
 
-  it("refreshes workspace data including the directory", async () => {
+  it("聊天启动、定时刷新和回前台不请求通讯录", async () => {
     vi.useFakeTimers()
 
     let meRequestCount = 0
@@ -340,17 +326,20 @@ describe("ClientDataProvider", () => {
 
     expect(screen.getByTestId("conversation-count")).toHaveTextContent("1")
     expect(meRequestCount).toBe(1)
-    expect(contactsRequestCount).toBe(1)
+    expect(contactsRequestCount).toBe(0)
     expect(conversationRequestCount).toBe(1)
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(15_000)
     })
 
-    expect(screen.getByTestId("conversation-count")).toHaveTextContent("2")
-    expect(meRequestCount).toBe(2)
-    expect(contactsRequestCount).toBe(2)
-    expect(conversationRequestCount).toBe(2)
+    expect(screen.getByTestId("conversation-count")).toHaveTextContent("1")
+    expect(meRequestCount).toBe(1)
+    expect(conversationRequestCount).toBe(1)
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")) })
+    expect(meRequestCount).toBe(1)
+    expect(conversationRequestCount).toBe(1)
+    expect(contactsRequestCount).toBe(0)
   })
 
   it("exposes restore refresh and restores a cached conversation omitted by the limited snapshot", async () => {
@@ -407,174 +396,6 @@ describe("ClientDataProvider", () => {
     expect(screen.getByTestId("conversation-ids")).toHaveTextContent(
       "old-conversation"
     )
-  })
-
-  it("loads friend requests with a friends-only directory", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(jsonResponse(createConversationsResponse([])))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              apps: [],
-              directory_mode: "friends",
-              groups: [],
-              user_ids: ["user-2"],
-            },
-            success: true,
-          })
-        )
-      }
-      if (url === "/api/client/friend-requests?direction=incoming") {
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              requests: [
-                createFriendRequestResponse("request-1", "user-2", "user-1"),
-              ],
-            },
-            success: true,
-          })
-        )
-      }
-      if (url === "/api/client/friend-requests?direction=outgoing") {
-        return Promise.resolve(
-          jsonResponse({ data: { requests: [] }, success: true })
-        )
-      }
-      if (url === "/api/client/users/resolve") {
-        const body = JSON.parse(String(init?.body)) as { user_ids: string[] }
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              users: body.user_ids.map((id) => ({
-                avatar: "",
-                email: `${id}@example.com`,
-                id,
-                name: "Bob",
-                nickname: "",
-                online: false,
-                phone: "",
-                type: "user",
-                updated_at: "2026-08-11T00:00:00Z",
-              })),
-            },
-            success: true,
-          })
-        )
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter initialEntries={["/contacts"]}>
-        <ClientDataProvider>
-          <FriendDirectoryProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-
-    expect(screen.getByTestId("directory-mode")).toHaveTextContent("friends")
-    expect(screen.getByTestId("incoming-count")).toHaveTextContent("1")
-    expect(screen.getByTestId("friend-name")).toHaveTextContent("Bob")
-  })
-
-  it("does not expose pending request users as contacts", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(jsonResponse(createConversationsResponse([])))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              apps: [],
-              directory_mode: "friends",
-              groups: [],
-              user_ids: [],
-            },
-            success: true,
-          })
-        )
-      }
-      if (url === "/api/client/friend-requests?direction=incoming") {
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              requests: [
-                createFriendRequestResponse("request-1", "user-2", "user-1"),
-              ],
-            },
-            success: true,
-          })
-        )
-      }
-      if (url === "/api/client/friend-requests?direction=outgoing") {
-        return Promise.resolve(
-          jsonResponse({ data: { requests: [] }, success: true })
-        )
-      }
-      if (url === "/api/client/users/resolve") {
-        const body = JSON.parse(String(init?.body)) as { user_ids: string[] }
-        return Promise.resolve(
-          jsonResponse({
-            data: {
-              users: body.user_ids.map((id) => ({
-                avatar: "",
-                email: `${id}@example.com`,
-                id,
-                name: "Pending Bob",
-                nickname: "",
-                online: false,
-                phone: "",
-                type: "user",
-                updated_at: "2026-08-11T00:00:00Z",
-              })),
-            },
-            success: true,
-          })
-        )
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter initialEntries={["/chat"]}>
-        <ClientDataProvider>
-          <FriendDirectoryProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-
-    expect(screen.getByTestId("directory-mode")).toHaveTextContent("friends")
-    expect(screen.getByTestId("incoming-count")).toHaveTextContent("1")
-    expect(screen.getByTestId("friend-name")).toBeEmptyDOMElement()
   })
 
   it.each([
@@ -838,366 +659,7 @@ describe("ClientDataProvider", () => {
     expect(screen.getByTestId("topic-count")).toHaveTextContent("0")
   })
 
-  it("WS 回执出现后，迟到的发送确认不会让表情消失", async () => {
-    vi.useFakeTimers()
-    let clientMessageId = ""
-    let releaseSendResponse!: () => void
-    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === "/api/client/me") return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      if (url === "/api/client/contacts") return Promise.resolve(jsonResponse(createContactsResponse()))
-      if (url === "/api/client/projects?limit=100") return Promise.resolve(jsonResponse(createProjectsResponse()))
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(jsonResponse(createConversationsResponse([createConversationResponse("conversation-1")])))
-      }
-      if (url === "/api/client/conversations/conversation-1/messages" && init?.method === "POST") {
-        clientMessageId = JSON.parse(String(init.body)).client_message_id
-        return new Promise<Response>((resolve) => {
-          releaseSendResponse = () => resolve(jsonResponse({
-            success: true,
-            data: {
-              message: {
-                ...createMessagesResponse().data.messages[0],
-                client_message_id: clientMessageId,
-                reaction_version: 0,
-                sender: { id: "user-1", type: "user" },
-              },
-            },
-          }))
-        })
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    }))
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <ReceiptSendRaceProbe getClientMessageId={() => clientMessageId} />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
-    await act(async () => { screen.getByRole("button", { name: "send receipt message" }).click() })
-    expect(clientMessageId).not.toBe("")
-    await act(async () => { screen.getByRole("button", { name: "receive created message" }).click() })
-    await act(async () => { screen.getByRole("button", { name: "receive App receipt" }).click() })
-    expect(screen.getByTestId("receipt-send-state")).toHaveTextContent("1:👀")
-    await act(async () => { releaseSendResponse() })
-    expect(screen.getByTestId("receipt-send-state")).toHaveTextContent("1:👀")
-  })
-
-  it("recovers exact reactions for version gaps and loaded-conversation sync", async () => {
-    vi.useFakeTimers()
-    let snapshotRequestCount = 0
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(jsonResponse(createContactsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(
-          jsonResponse(
-            createConversationsResponse([
-              createConversationResponse("conversation-1"),
-            ])
-          )
-        )
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      if (
-        url === "/api/client/conversations/conversation-1/messages?limit=20"
-      ) {
-        return Promise.resolve(jsonResponse(createMessagesResponse()))
-      }
-      if (
-        url ===
-        "/api/client/conversations/conversation-1/messages/reactions/query"
-      ) {
-        snapshotRequestCount += 1
-        return Promise.resolve(
-          jsonResponse(
-            createReactionSnapshotsResponse(
-              snapshotRequestCount === 1 ? 3 : 4,
-              snapshotRequestCount === 1 ? "👍" : "🎉"
-            )
-          )
-        )
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <ReactionSyncProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-    await act(async () => {
-      screen.getByRole("button", { name: "load messages" }).click()
-    })
-    expect(screen.getByTestId("reaction-state")).toHaveTextContent("1:none")
-
-    await act(async () => {
-      screen.getByRole("button", { name: "receive version gap" }).click()
-    })
-    expect(screen.getByTestId("reaction-state")).toHaveTextContent("3:👍")
-
-    await act(async () => {
-      screen.getByRole("button", { name: "sync loaded messages" }).click()
-    })
-    expect(screen.getByTestId("reaction-state")).toHaveTextContent("4:🎉")
-    expect(snapshotRequestCount).toBe(2)
-  })
-
-  it("does not cache message bodies for an inactive unloaded conversation", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(jsonResponse(createContactsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(
-          jsonResponse(
-            createConversationsResponse([
-              createConversationResponse("conversation-1"),
-            ])
-          )
-        )
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <IncomingMessageCacheProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-
-    act(() => screen.getByRole("button", { name: "receive inactive" }).click())
-    expect(screen.getByTestId("cached-message-count")).toHaveTextContent("0")
-
-    act(() => screen.getByRole("button", { name: "receive active" }).click())
-    expect(screen.getByTestId("cached-message-count")).toHaveTextContent("1")
-  })
-
-  it("keeps realtime messages out of a focused history window", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(jsonResponse(createContactsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(
-          jsonResponse(
-            createConversationsResponse([
-              createConversationResponse("conversation-1"),
-            ])
-          )
-        )
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      if (
-        url ===
-        "/api/client/conversations/conversation-1/messages?limit=20&before_seq=11"
-      ) {
-        return Promise.resolve(
-          jsonResponse(createMessagePageResponse(1, 10, false, true))
-        )
-      }
-      if (
-        url ===
-        "/api/client/conversations/conversation-1/messages?limit=20&after_seq=10"
-      ) {
-        return Promise.resolve(
-          jsonResponse(createMessagePageResponse(11, 20, true, true))
-        )
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <FocusedHistoryProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-    await act(async () => {
-      screen.getByRole("button", { name: "focus history" }).click()
-    })
-
-    expect(screen.getByTestId("focused-history-state")).toHaveTextContent(
-      "history:20:0:none"
-    )
-    act(() => screen.getByRole("button", { name: "receive latest" }).click())
-    expect(screen.getByTestId("focused-history-state")).toHaveTextContent(
-      "history:20:1:message-21"
-    )
-  })
-
-  it("updates a parent topic preview without caching an unopened topic", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(jsonResponse(createContactsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(
-          jsonResponse(
-            createConversationsResponse([
-              createConversationResponse("parent-1"),
-              createTopicConversationResponse(),
-            ])
-          )
-        )
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <TopicPreviewCacheProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-
-    act(() => screen.getByRole("button", { name: "seed topic" }).click())
-    act(() =>
-      screen.getByRole("button", { name: "receive topic reply" }).click()
-    )
-
-    expect(screen.getByTestId("topic-preview-reply-count")).toHaveTextContent(
-      "1"
-    )
-    expect(screen.getByTestId("topic-cache-count")).toHaveTextContent("0")
-  })
-
-  it("enforces the retention limit after a message view is released", async () => {
-    vi.useFakeTimers()
-    const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === "/api/client/me") {
-        return Promise.resolve(jsonResponse(createCurrentUserResponse()))
-      }
-      if (url === "/api/client/contacts") {
-        return Promise.resolve(jsonResponse(createContactsResponse()))
-      }
-      if (url === "/api/client/conversations") {
-        return Promise.resolve(
-          jsonResponse(
-            createConversationsResponse([
-              createConversationResponse("conversation-1"),
-            ])
-          )
-        )
-      }
-      if (url === "/api/client/projects?limit=100") {
-        return Promise.resolve(jsonResponse(createProjectsResponse()))
-      }
-      return Promise.reject(new Error(`unexpected request: ${url}`))
-    })
-    vi.stubGlobal("fetch", fetchMock)
-
-    render(
-      <MemoryRouter>
-        <ClientDataProvider>
-          <MessageRetentionProbe />
-        </ClientDataProvider>
-      </MemoryRouter>
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000)
-    })
-
-    act(() => screen.getByRole("button", { name: "retain messages" }).click())
-    act(() => screen.getByRole("button", { name: "add 301 messages" }).click())
-    expect(screen.getByTestId("retained-message-count")).toHaveTextContent(
-      "301"
-    )
-
-    act(() => screen.getByRole("button", { name: "release messages" }).click())
-    act(() => screen.getByRole("button", { name: "add final message" }).click())
-
-    expect(screen.getByTestId("retained-message-count")).toHaveTextContent(
-      "300"
-    )
-    expect(screen.getByTestId("oldest-retained-seq")).toHaveTextContent("3")
-  })
 })
-
-function FriendDirectoryProbe() {
-  const { contactDirectoryMode, contacts, incomingFriendRequests } =
-    useClientData()
-  return (
-    <>
-      <output data-testid="directory-mode">{contactDirectoryMode}</output>
-      <output data-testid="incoming-count">
-        {incomingFriendRequests.length}
-      </output>
-      <output data-testid="friend-name">{contacts[0]?.name}</output>
-    </>
-  )
-}
-
-function createFriendRequestResponse(
-  id: string,
-  requesterUserId: string,
-  addresseeUserId: string
-) {
-  return {
-    addressee_user_id: addresseeUserId,
-    created_at: "2026-08-11T00:00:00Z",
-    handled_at: null,
-    id,
-    requester_user_id: requesterUserId,
-    status: "pending",
-    updated_at: "2026-08-11T00:00:00Z",
-  }
-}
 
 function UserDirectoryProbe() {
   const { ensureUsers, invalidateUsers, usersById } = useClientData()
@@ -1224,8 +686,7 @@ function UserDirectoryProbe() {
 }
 
 function BootstrapPreloadProbe() {
-  const { conversations, getConversationMessageState, getLatestCachedMessage } =
-    useClientData()
+  const { conversations, getConversationMessageState } = useClientData()
   const preloadedCount = conversations.filter(
     (conversation) => getConversationMessageState(conversation.id)?.loaded
   ).length
@@ -1234,9 +695,6 @@ function BootstrapPreloadProbe() {
       <div data-testid="preloaded-count">{preloadedCount}</div>
       <div data-testid="failed-loaded">
         {String(Boolean(getConversationMessageState("conversation-3")?.loaded))}
-      </div>
-      <div data-testid="latest-message">
-        {getLatestCachedMessage?.("conversation-31")?.id}
       </div>
     </>
   )
@@ -1277,6 +735,8 @@ function createDiscoveryUsersResponse(init?: RequestInit) {
 
 function DirectoryDiscoveryProbe() {
   const { applyEntitySnapshot, contacts, contactApps, ensureUsers, getUser, refreshContacts } = useClientData()
+  const load = React.useEffectEvent(() => { void refreshContacts() })
+  React.useEffect(() => { load() }, [])
   function applyUser(revision: number) {
     const profile = getUser("user-2")
     if (!profile) return
@@ -1339,290 +799,6 @@ function TopicArchiveProbe() {
       <div data-testid="topic-count">{conversations.length}</div>
     </>
   )
-}
-
-function ReactionSyncProbe() {
-  const {
-    ensureConversationMessages,
-    getConversationMessageState,
-    handleIncomingMessageReactionsUpdate,
-    syncLoadedConversationMessages,
-  } = useClientData()
-  const message = getConversationMessageState("conversation-1").messages[0]
-
-  return (
-    <>
-      <button
-        aria-label="load messages"
-        onClick={() => ensureConversationMessages("conversation-1")}
-        type="button"
-      />
-      <button
-        aria-label="receive version gap"
-        onClick={() =>
-          handleIncomingMessageReactionsUpdate({
-            actorReacted: true,
-            actorText: "👍",
-            actorUserId: "user-2",
-            conversationId: "conversation-1",
-            messageId: "message-1",
-            reactionVersion: 3,
-            reactions: [
-              {
-                count: 2,
-                text: "👍",
-                users: [
-                  { id: "user-1", name: "Me" },
-                  { id: "user-2", name: "Alice" },
-                ],
-              },
-            ],
-          })
-        }
-        type="button"
-      />
-      <button
-        aria-label="sync loaded messages"
-        onClick={() => syncLoadedConversationMessages()}
-        type="button"
-      />
-      <div data-testid="reaction-state">
-        {message
-          ? `${message.reactionVersion}:${message.reactions[0]?.text ?? "none"}`
-          : "unloaded"}
-      </div>
-    </>
-  )
-}
-
-function ReceiptSendRaceProbe({ getClientMessageId }: { getClientMessageId: () => string }) {
-  const {
-    getConversationMessageState,
-    handleIncomingConversationMessage,
-    handleIncomingMessageReactionsUpdate,
-    sendConversationText,
-  } = useClientData()
-  const message = getConversationMessageState("conversation-1").messages.find((item) => item.id === "message-1")
-  return (
-    <>
-      <button aria-label="send receipt message" onClick={() => void sendConversationText("conversation-1", "hello")} />
-      <button aria-label="receive created message" onClick={() => handleIncomingConversationMessage({
-        ...createProbeMessage("message-1", "conversation-1", 1),
-        clientMessageId: getClientMessageId(),
-        sender: { id: "user-1", type: "user" },
-      }, { activeConversationId: "conversation-1", visible: true })} />
-      <button aria-label="receive App receipt" onClick={() => handleIncomingMessageReactionsUpdate({
-        actorReacted: true, actorText: "👀", actorUserId: "", actorAppId: "assistant",
-        conversationId: "conversation-1", messageId: "message-1", reactionVersion: 1,
-        reactions: [{ text: "👀", count: 1, users: [{ id: "assistant", name: "助手", type: "app" }] }],
-      })} />
-      <div data-testid="receipt-send-state">
-        {message ? `${message.reactionVersion}:${message.reactions[0]?.text ?? "none"}` : "unconfirmed"}
-      </div>
-    </>
-  )
-}
-
-function IncomingMessageCacheProbe() {
-  const { getConversationMessageState, handleIncomingConversationMessage } =
-    useClientData()
-  const messageCount =
-    getConversationMessageState("conversation-1").messages.length
-
-  function receiveMessage(id: string, activeConversationId: string) {
-    handleIncomingConversationMessage(
-      {
-        body: { content: id, type: "text" },
-        clientMessageId: `client-${id}`,
-        conversationId: "conversation-1",
-        createdAt: "2026-07-23T00:00:00Z",
-        id,
-        reactionVersion: 0,
-        reactions: [],
-        sender: { id: "user-2", type: "user" },
-        seq: id === "message-1" ? 1 : 2,
-      },
-      { activeConversationId, visible: true }
-    )
-  }
-
-  return (
-    <>
-      <button
-        aria-label="receive inactive"
-        onClick={() => receiveMessage("message-1", "conversation-2")}
-        type="button"
-      />
-      <button
-        aria-label="receive active"
-        onClick={() => receiveMessage("message-2", "conversation-1")}
-        type="button"
-      />
-      <div data-testid="cached-message-count">{messageCount}</div>
-    </>
-  )
-}
-
-function FocusedHistoryProbe() {
-  const {
-    focusConversationMessage,
-    getConversationMessageState,
-    getLatestCachedMessage,
-    handleIncomingConversationMessage,
-  } = useClientData()
-  const state = getConversationMessageState("conversation-1")
-
-  return (
-    <>
-      <button
-        aria-label="focus history"
-        onClick={() =>
-          void focusConversationMessage("conversation-1", {
-            messageId: "message-10",
-            seq: 10,
-          })
-        }
-        type="button"
-      />
-      <button
-        aria-label="receive latest"
-        onClick={() =>
-          handleIncomingConversationMessage(
-            createProbeMessage("message-21", "conversation-1", 21),
-            { activeConversationId: "conversation-1", visible: true }
-          )
-        }
-        type="button"
-      />
-      <div data-testid="focused-history-state">
-        {state.viewMode}:{state.messages.length}:
-        {state.pendingLatestMessageCount}:
-        {getLatestCachedMessage?.("conversation-1")?.id ?? "none"}
-      </div>
-    </>
-  )
-}
-
-function TopicPreviewCacheProbe() {
-  const {
-    getConversationMessageState,
-    handleIncomingConversationMessage,
-    mergeIncomingConversationMessage,
-  } = useClientData()
-  const parentState = getConversationMessageState("parent-1")
-  const topicState = getConversationMessageState("topic-1")
-
-  return (
-    <>
-      <button
-        aria-label="seed topic"
-        onClick={() =>
-          mergeIncomingConversationMessage(
-            {
-              body: { content: "source", type: "text" },
-              clientMessageId: "client-source",
-              conversationId: "parent-1",
-              createdAt: "2026-07-23T00:00:00Z",
-              id: "message-1",
-              reactionVersion: 0,
-              reactions: [],
-              sender: { id: "user-1", type: "user" },
-              seq: 1,
-              topic: {
-                archived: false,
-                conversationId: "topic-1",
-                recentReplies: [],
-              },
-            },
-            { markLoaded: true, updateList: false }
-          )
-        }
-        type="button"
-      />
-      <button
-        aria-label="receive topic reply"
-        onClick={() =>
-          handleIncomingConversationMessage(
-            createProbeMessage("topic-reply-1", "topic-1", 1),
-            { activeConversationId: "parent-1", visible: true }
-          )
-        }
-        type="button"
-      />
-      <div data-testid="topic-preview-reply-count">
-        {parentState.messages[0]?.topic?.recentReplies.length ?? 0}
-      </div>
-      <div data-testid="topic-cache-count">{topicState.messages.length}</div>
-    </>
-  )
-}
-
-function MessageRetentionProbe() {
-  const {
-    getConversationMessageState,
-    mergeIncomingConversationMessage,
-    registerConversationMessageView,
-  } = useClientData()
-  const releaseViewRef = React.useRef<(() => void) | null>(null)
-  const state = getConversationMessageState("conversation-1")
-
-  function mergeMessage(seq: number) {
-    mergeIncomingConversationMessage(
-      createProbeMessage(`message-${seq}`, "conversation-1", seq),
-      { markLoaded: true, updateList: false }
-    )
-  }
-
-  return (
-    <>
-      <button
-        aria-label="retain messages"
-        onClick={() => {
-          releaseViewRef.current ??=
-            registerConversationMessageView("conversation-1")
-        }}
-        type="button"
-      />
-      <button
-        aria-label="add 301 messages"
-        onClick={() => {
-          for (let seq = 1; seq <= 301; seq += 1) {
-            mergeMessage(seq)
-          }
-        }}
-        type="button"
-      />
-      <button
-        aria-label="release messages"
-        onClick={() => {
-          releaseViewRef.current?.()
-          releaseViewRef.current = null
-        }}
-        type="button"
-      />
-      <button
-        aria-label="add final message"
-        onClick={() => mergeMessage(302)}
-        type="button"
-      />
-      <div data-testid="retained-message-count">{state.messages.length}</div>
-      <div data-testid="oldest-retained-seq">{state.messages[0]?.seq ?? 0}</div>
-    </>
-  )
-}
-
-function createProbeMessage(id: string, conversationId: string, seq: number) {
-  return {
-    body: { content: id, type: "text" as const },
-    clientMessageId: `client-${id}`,
-    conversationId,
-    createdAt: `2026-07-23T00:00:${String(seq % 60).padStart(2, "0")}Z`,
-    id,
-    reactionVersion: 0,
-    reactions: [],
-    sender: { id: "user-2", type: "user" as const },
-    seq,
-  }
 }
 
 function jsonResponse(body: unknown) {
@@ -1734,63 +910,6 @@ function createMessagesResponse() {
         newest_seq: 1,
         oldest_seq: 1,
       },
-    },
-    success: true,
-  }
-}
-
-function createMessagePageResponse(
-  firstSeq: number,
-  lastSeq: number,
-  hasMoreBefore: boolean,
-  hasMoreAfter: boolean
-) {
-  return {
-    data: {
-      messages: Array.from({ length: lastSeq - firstSeq + 1 }, (_, index) => {
-        const seq = firstSeq + index
-        return {
-          body: { content: `message-${seq}`, type: "text" },
-          client_message_id: `client-message-${seq}`,
-          conversation_id: "conversation-1",
-          created_at: `2026-07-21T00:00:${String(seq).padStart(2, "0")}Z`,
-          id: `message-${seq}`,
-          reaction_version: 0,
-          reactions: [],
-          sender: { id: "user-2", type: "user" },
-          seq,
-        }
-      }),
-      page: {
-        has_more_after: hasMoreAfter,
-        has_more_before: hasMoreBefore,
-        limit: 20,
-        newest_seq: lastSeq,
-        oldest_seq: firstSeq,
-      },
-    },
-    success: true,
-  }
-}
-
-function createReactionSnapshotsResponse(version: number, text: string) {
-  return {
-    data: {
-      conversation_id: "conversation-1",
-      snapshots: [
-        {
-          message_id: "message-1",
-          reaction_version: version,
-          reactions: [
-            {
-              count: 1,
-              reacted_by_me: true,
-              text,
-              users: [{ id: "user-1", name: "Me" }],
-            },
-          ],
-        },
-      ],
     },
     success: true,
   }

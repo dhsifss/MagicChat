@@ -3,6 +3,9 @@ import type { AuthResult, AuthUser } from "./auth"
 export const ACCOUNT_DATA_CHANNELS = {
   initialize: "desktop-next:v1:account-data-initialize",
   refreshAll: "desktop-next:v1:account-data-refresh-all",
+  getSyncState: "desktop-next:v1:account-data-sync-state-get",
+  retryRealtime: "desktop-next:v1:account-data-realtime-retry",
+  leaveRealtime: "desktop-next:v1:account-data-realtime-leave",
   getProfile: "desktop-next:v1:account-profile-get",
   resolveContact: "desktop-next:v1:contact-profile-resolve",
   updateProfile: "desktop-next:v1:account-profile-update",
@@ -63,13 +66,6 @@ export const ACCOUNT_DATA_CHANNELS = {
   conversationPresenceChanged: "desktop-next:v1:conversation-presence-changed",
   getContacts: "desktop-next:v1:contacts-get",
   refreshContacts: "desktop-next:v1:contacts-refresh",
-  searchContactUsers: "desktop-next:v1:contacts-users-search",
-  listFriendRequests: "desktop-next:v1:contacts-friend-requests-list",
-  createFriendRequest: "desktop-next:v1:contacts-friend-request-create",
-  acceptFriendRequest: "desktop-next:v1:contacts-friend-request-accept",
-  rejectFriendRequest: "desktop-next:v1:contacts-friend-request-reject",
-  cancelFriendRequest: "desktop-next:v1:contacts-friend-request-cancel",
-  deleteFriend: "desktop-next:v1:contacts-friend-delete",
   openContactConversation: "desktop-next:v1:contacts-conversation-open",
   createClientApp: "desktop-next:v1:contacts-app-create",
   getClientApp: "desktop-next:v1:contacts-app-get",
@@ -87,7 +83,12 @@ export const ACCOUNT_DATA_CHANNELS = {
 export type AccountDataDomain = "conversations" | "messages" | "contacts"
 export type AccountDataSyncEvent = {
   targetId: string
-  state: "loading" | "ready"
+  state: "loading" | "ready" | "failed"
+  phase?: "connecting" | "waiting" | "synchronizing"
+  attempt?: number
+  nextRetryAt?: number
+  error?: { code: string; message: string }
+  revision?: number
 }
 export type MessageSendFailure = {
   conversationId: string
@@ -472,20 +473,9 @@ export type DesktopContactApp = {
 }
 
 export type DesktopContactDirectory = {
-  mode: "organization" | "friends"
   users: DesktopContactUser[]
   groups: DesktopContactGroup[]
   apps: DesktopContactApp[]
-}
-
-export type DesktopFriendRequest = {
-  id: string
-  requesterUserId: string
-  addresseeUserId: string
-  status: "pending" | "accepted" | "rejected" | "canceled"
-  createdAt: string
-  updatedAt: string
-  handledAt: string | null
 }
 
 export type ClientAppVisibility = "creator" | "public" | "restricted"
@@ -511,11 +501,6 @@ export type DesktopClientAppCredentials = {
 export type ContactTargetInput = {
   targetId: string
   id: string
-}
-
-export type FriendRequestListInput = {
-  targetId: string
-  direction: "incoming" | "outgoing"
 }
 
 export type OpenContactConversationInput = ContactTargetInput & {
@@ -796,6 +781,9 @@ export type SubmitChoiceResponseInput = {
 export interface AccountDataBridge {
   initialize(targetId: string): Promise<AuthResult<null>>
   refreshAll(targetId: string): Promise<AuthResult<null>>
+  getSyncState(targetId: string): Promise<AuthResult<AccountDataSyncEvent>>
+  retryRealtime(targetId: string): Promise<AuthResult<null>>
+  leaveRealtime(targetId: string): Promise<AuthResult<null>>
   getProfile(targetId: string): Promise<AuthResult<AuthUser>>
   resolveContact(input: {
     targetId: string
@@ -902,16 +890,6 @@ export interface AccountDataBridge {
   resolveUserNames(input: ResolveUserNamesInput): Promise<AuthResult<DesktopMessageReactionUser[]>>
   getContacts(targetId: string): Promise<AuthResult<DesktopContactDirectory>>
   refreshContacts(targetId: string): Promise<AuthResult<DesktopContactDirectory>>
-  searchContactUsers(input: {
-    targetId: string
-    query: string
-  }): Promise<AuthResult<DesktopContactUser[]>>
-  listFriendRequests(input: FriendRequestListInput): Promise<AuthResult<DesktopFriendRequest[]>>
-  createFriendRequest(input: ContactTargetInput): Promise<AuthResult<DesktopFriendRequest>>
-  acceptFriendRequest(input: ContactTargetInput): Promise<AuthResult<DesktopFriendRequest>>
-  rejectFriendRequest(input: ContactTargetInput): Promise<AuthResult<DesktopFriendRequest>>
-  cancelFriendRequest(input: ContactTargetInput): Promise<AuthResult<DesktopFriendRequest>>
-  deleteFriend(input: ContactTargetInput): Promise<AuthResult<null>>
   openContactConversation(
     input: OpenContactConversationInput,
   ): Promise<AuthResult<DesktopConversation>>

@@ -5,11 +5,61 @@ import (
 	"errors"
 	"io"
 	"net/url"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
+
+var memberAvatarPath = regexp.MustCompile(`/(avatars/(?:users|apps)/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+[.]webp)$`)
+var generatedFile = regexp.MustCompile("^[0-9a-f]{64}[.]webp$")
+
+// 只处理本群生成目录的一页，始终保留当前图和刚替换的上一张。
+func (c *Client) PruneGenerated(ctx context.Context, id, current, previous string, before time.Time) error {
+	if id == "" || strings.Contains(id, "/") || current == "" || previous == "" {
+		return errors.New("invalid group avatar scope")
+	}
+	prefix := "avatars/conversations/" + id + "/generated/"
+	bucket := aws.String(c.cfg.Buckets.Public)
+	page, err := c.s3.ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: aws.String(prefix), MaxKeys: aws.Int32(64)})
+	if err != nil {
+		return err
+	}
+	for _, object := range page.Contents {
+		key := aws.ToString(object.Key)
+		name, ok := strings.CutPrefix(key, prefix)
+		if !ok || !generatedFile.MatchString(name) || object.LastModified == nil || !object.LastModified.Before(before) || strings.HasSuffix(current, "/"+key) || strings.HasSuffix(previous, "/"+key) {
+			continue
+		}
+		if _, err := c.s3.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: object.Key, IfMatch: object.ETag}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Only read objects owned by this public bucket, never fetch a profile URL directly.
+func (c *Client) ReadAvatar(ctx context.Context, source string) ([]byte, error) {
+	match := memberAvatarPath.FindStringSubmatch(source)
+	if match == nil {
+		return nil, nil
+	}
+	expected, err := c.PublicObjectURL(match[1])
+	if err != nil || expected != source {
+		return nil, err
+	}
+	obj, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.cfg.Buckets.Public), Key: aws.String(match[1])})
+	if err != nil && isAPIErrorCode(err, "NoSuchKey", "NotFound", "404") {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer obj.Body.Close()
+	return io.ReadAll(io.LimitReader(obj.Body, 5<<20))
+}
 
 func (c *Client) PutPublicObject(ctx context.Context, key string, body io.Reader, sizeBytes int64, contentType string) error {
 	key = strings.Trim(strings.TrimSpace(key), "/")

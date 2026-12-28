@@ -1,0 +1,68 @@
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import test from "node:test"
+import { runInNewContext } from "node:vm"
+import ts from "typescript"
+
+const id = "00000000-0000-4000-8000-000000000001"
+const token = "mph_" + "a".repeat(43)
+function fixture() {
+  const values = new Map([
+    ["magicchat.push.installation.v1", JSON.stringify({ installationId: id, registrations: [], handoffTokens: [] })],
+    ["magicchat.push.delegation.v1", JSON.stringify({ handoffToken: token, accountId: "old-account", sendToken: "must-not-migrate" })],
+  ])
+  let fail = false, nativeCalls = 0, reads = 0
+  const native = { async prepareProduct(confirmed: boolean) {
+    nativeCalls++
+    if (!confirmed) return "consent"
+    values.delete("magicchat.push.installation.v1")
+    values.delete("magicchat.push.delegation.v1")
+    return "ready"
+  } }
+  const secure = {
+    WHEN_UNLOCKED_THIS_DEVICE_ONLY: "local",
+    async getItemAsync(key: string) { reads++; return values.get(key) ?? null },
+    async setItemAsync(key: string, value: string) { if (fail) throw Error("storage"); values.set(key, value) },
+    async deleteItemAsync(key: string) { values.delete(key) },
+  }
+  function load(name: string, dependencies: Record<string, unknown>) {
+    const module = { exports: {} as any }
+    const source = ts.transpileModule(readFileSync(new URL("../src/adapters/sdk/" + name + ".ts", import.meta.url), "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText
+    runInNewContext(source, { module, exports: module.exports, require(ref: string) {
+      if (!(ref in dependencies)) throw Error(ref)
+      return dependencies[ref]
+    } })
+    return module.exports
+  }
+  const storage = load("push-storage", { "expo-secure-store": secure, "expo-crypto": { randomUUID: () => "00000000-0000-4000-8000-000000000002" } })
+  const reset = load("reset", { "../../../modules/magicchat-sdk": native, "./push-storage": storage })
+  return { values, storage, reset, set fail(value: boolean) { fail = value }, get nativeCalls() { return nativeCalls }, get reads() { return reads } }
+}
+
+test("升级检查不读取推送凭据，确认清理后保留稳定设备 ID 和受限交接令牌", async () => {
+  const f = fixture()
+  assert.equal(await f.reset.prepareProduct(false), "consent")
+  assert.equal(f.reads, 0)
+  assert.equal(await f.reset.prepareProduct(true), "ready")
+  assert.equal(f.values.has("magicchat.push.delegation.v1"), false)
+  assert.equal(await f.storage.pushInstallationId(), id)
+  assert.equal(JSON.stringify(await f.storage.preserveLegacyPush()), JSON.stringify([token]))
+  assert.doesNotMatch(f.values.get("magicchat.push.sdk-legacy-handoff.v1")!, /old-account|must-not-migrate/)
+  await f.storage.clearLegacyPushTokens()
+  assert.equal(f.values.has("magicchat.push.sdk-legacy-handoff.v1"), false)
+  assert.equal(await f.storage.pushInstallationId(), id)
+})
+
+test("安全存储失败阻止原生清理，重试沿用原设备与交接令牌", async () => {
+  const f = fixture()
+  f.fail = true
+  await assert.rejects(f.reset.prepareProduct(true), /storage/)
+  assert.equal(f.nativeCalls, 0)
+  assert.equal(f.values.has("magicchat.push.delegation.v1"), true)
+  f.fail = false
+  assert.equal(await f.reset.prepareProduct(true), "ready")
+  assert.equal(await f.storage.pushInstallationId(), id)
+  assert.equal(JSON.stringify(await f.storage.preserveLegacyPush()), JSON.stringify([token]))
+})

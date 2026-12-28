@@ -311,6 +311,9 @@ func (s *Service) AddGroupMembersAsApplication(ctx context.Context, cmd AddGroup
 	var storedMessage *store.Message
 	userIDs := []string{}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := appapp.LockUsableApps(tx, append(appIDs, appID)); err != nil {
+			return err
+		}
 		actor, err := appapp.LockUsableApp(tx, appID)
 		if err != nil {
 			return err
@@ -914,7 +917,7 @@ func loadApplicationGroupDetail(db *gorm.DB, appID, conversationID string) (Appl
 		return ApplicationGroupDetail{}, err
 	}
 	return ApplicationGroupDetail{
-		Announcement: conversation.Announcement, Avatar: conversation.Avatar, CreatedAt: conversation.CreatedAt, CreatedBy: createdBy,
+		Announcement: conversation.Announcement, Avatar: conversation.EffectiveAvatar(), CreatedAt: conversation.CreatedAt, CreatedBy: createdBy,
 		CurrentAppRole: current.Role, ID: conversation.ID, MemberCount: memberCount,
 		Name: conversation.Name, Owner: ownerIdentity, PostingPolicy: conversation.PostingPolicy,
 		Status: conversation.Status, UpdatedAt: conversation.UpdatedAt, Visibility: conversation.Visibility,

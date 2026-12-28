@@ -232,6 +232,8 @@ type TopicEvent struct {
 	ConversationID       string
 	ParentConversationID string
 	SourceMessageID      string
+	SourceMessageSeq     int64
+	EventSeq             int64
 	Type                 string
 }
 
@@ -351,19 +353,6 @@ type RestoreCommand struct {
 type CreateDirectCommand struct {
 	Actor  Actor
 	UserID string
-}
-
-type RecordFriendshipCreatedCommand struct {
-	ActorUserID     string
-	AddresseeUserID string
-	CreatedAt       time.Time
-	RequesterUserID string
-}
-
-type RecordFriendshipCreatedResult struct {
-	Message         Message
-	RestoredUserIDs []string
-	UserIDs         []string
 }
 
 type CreateAppCommand struct {

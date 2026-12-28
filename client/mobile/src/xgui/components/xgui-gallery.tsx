@@ -1,11 +1,9 @@
 /* eslint-disable react-hooks/immutability -- Reanimated shared values are intentionally mutated by UI-thread gesture worklets. */
-import { Download } from "lucide-react-native"
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode, type Ref } from "react"
 import {
   Image,
+  type ImageStyle,
   Modal,
-  Platform,
-  Pressable,
   StyleSheet,
   View,
 } from "react-native"
@@ -23,20 +21,21 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated"
-import { useSafeAreaInsets } from "react-native-safe-area-context"
-import { SvgUri, SvgXml } from "react-native-svg"
+import { SvgXml, type Svg } from "react-native-svg"
 
-import { XGUILoadingIcon } from "@/xgui/components/xgui-loading-icon"
+import { XGUIPreviewBar } from "@/xgui/components/xgui-preview-bar"
 
 export type XGUIGallerySource = {
   uri: string
+  imageStyle?: ImageStyle
   /** Set this when a cached/local URI no longer has the original .svg suffix. */
   svg?: boolean
+  svgRef?: Ref<Svg>
 }
 
 export type XGUIGalleryProps = {
   accessibilityLabel: string
-  header?: ReactNode
+  barCenter?: ReactNode
   maxScale?: number
   onError?: () => void
   onLoad?: () => void
@@ -51,7 +50,7 @@ export type XGUIGalleryProps = {
 
 export function XGUIGallery({
   accessibilityLabel,
-  header,
+  barCenter,
   maxScale = 4,
   onError,
   onLoad,
@@ -63,7 +62,6 @@ export function XGUIGallery({
   saving = false,
   source,
 }: XGUIGalleryProps) {
-  const insets = useSafeAreaInsets()
   const opacity = useSharedValue(0)
   const scale = useSharedValue(1)
   const savedScale = useSharedValue(1)
@@ -206,6 +204,7 @@ export function XGUIGallery({
     <Modal
       animationType="none"
       onRequestClose={() => onOpenChange(false)}
+      navigationBarTranslucent
       statusBarTranslucent
       transparent
       visible={open}
@@ -213,46 +212,19 @@ export function XGUIGallery({
       <GestureHandlerRootView style={styles.root}>
         <Animated.View style={[styles.modal, modalStyle]}>
           <GestureDetector gesture={gesture}>
-            <Animated.View
-              accessibilityLabel={accessibilityLabel}
-              accessibilityRole="image"
-              style={[styles.imageFrame, imageStyle]}
-            >
-              <GalleryImage onError={onError} onLoad={onLoad} source={source} />
-            </Animated.View>
-          </GestureDetector>
-
-          {header ? (
-            <View pointerEvents="none" style={{ alignItems: "center", left: 72, position: "absolute", right: 72, top: Math.max(insets.top, 12) }}>
-              {header}
+            <View style={styles.canvas}>
+              <Animated.View
+                accessibilityLabel={accessibilityLabel}
+                accessibilityRole="image"
+                style={[styles.imageFrame, imageStyle]}
+              >
+                <GalleryImage key={source.uri} onError={onError} onLoad={onLoad} source={source} />
+              </Animated.View>
             </View>
-          ) : null}
-
-          <View
-            pointerEvents="box-none"
-            style={[
-              styles.action,
-              { paddingBottom: Math.max(insets.bottom, 12) },
-            ]}
-          >
-            <Pressable
-              accessibilityLabel="保存图片到相册"
-              accessibilityRole="button"
-              accessibilityState={{ busy: saving, disabled: saving }}
-              disabled={saving}
-              onPress={onSave}
-              style={({ pressed }) => [
-                styles.saveButton,
-                pressed && !saving ? styles.saveButtonPressed : null,
-              ]}
-            >
-              {saving ? (
-                <XGUILoadingIcon color="#fff" size={18} />
-              ) : (
-                <Download color="#fff" size={18} />
-              )}
-            </Pressable>
-          </View>
+          </GestureDetector>
+          <XGUIPreviewBar onClose={() => onOpenChange(false)} onSave={onSave} saving={saving}>
+            {barCenter}
+          </XGUIPreviewBar>
         </Animated.View>
       </GestureHandlerRootView>
     </Modal>
@@ -272,7 +244,7 @@ function GalleryImage({
   const [xml, setXml] = useState<string | null>(null)
 
   useEffect(() => {
-    if (!svg || Platform.OS === "web") return
+    if (!svg) return
     let active = true
     new File(source.uri).text().then(
       (value) => {
@@ -288,12 +260,12 @@ function GalleryImage({
   }, [source.uri, svg])
 
   if (svg) {
-    const props = { height: "100%" as const, width: "100%" as const }
-    return Platform.OS === "web" ? (
-      <SvgUri uri={source.uri} {...props} />
-    ) : xml ? (
-      <SvgXml xml={xml} {...props} />
-    ) : null
+    if (!xml) return null
+    return (
+      <View style={source.imageStyle ?? styles.image}>
+        <SvgXml xml={xml} override={{ width: "100%", height: "100%", ref: source.svgRef }} />
+      </View>
+    )
   }
   return (
     <Image
@@ -301,7 +273,7 @@ function GalleryImage({
       onLoad={onLoad}
       resizeMode="contain"
       source={{ uri: source.uri }}
-      style={styles.image}
+      style={source.imageStyle ?? styles.image}
     />
   )
 }
@@ -311,30 +283,11 @@ function isSvgUri(uri: string) {
 }
 
 const styles = StyleSheet.create({
-  action: {
-    alignItems: "flex-end",
-    backgroundColor: "rgba(20,20,20,0.96)",
-    bottom: 0,
-    left: 0,
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    position: "absolute",
-    right: 0,
-  },
-  saveButton: {
-    alignItems: "center",
-    backgroundColor: "rgba(255,255,255,0.12)",
-    borderRadius: 18,
-    height: 36,
-    justifyContent: "center",
-    width: 36,
-  },
-  saveButtonPressed: {
-    backgroundColor: "rgba(255,255,255,0.2)",
-  },
+  canvas: { flex: 1, overflow: "hidden" },
   image: { height: "100%", width: "100%" },
   imageFrame: {
     height: "100%",
+    justifyContent: "center",
     width: "100%",
   },
   modal: { backgroundColor: "#000", flex: 1 },

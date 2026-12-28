@@ -71,7 +71,7 @@ func (s *Service) ensureUserConversationSendable(db *gorm.DB, value userConversa
 	if err := validateUserConversationSendable(db, value); err != nil {
 		return err
 	}
-	if err := s.validateUserDirectFriendship(db, value, userID); err != nil {
+	if err := s.validateDirectMessaging(db, value, userID); err != nil {
 		return err
 	}
 	if !value.Context.IsTopic() {
@@ -105,7 +105,7 @@ func validateUserDirectAppAccess(db *gorm.DB, value userConversationAccess) erro
 	return nil
 }
 
-func (s *Service) validateUserDirectFriendship(db *gorm.DB, value userConversationAccess, userID string) error {
+func (s *Service) validateDirectMessaging(db *gorm.DB, value userConversationAccess, userID string) error {
 	direct := value.Context.Conversation
 	if value.Context.ParentConversation != nil {
 		direct = *value.Context.ParentConversation
@@ -128,9 +128,6 @@ func (s *Service) validateUserDirectFriendship(db *gorm.DB, value userConversati
 	if err := s.directMessaging.Require(db, userID, otherUserID); err != nil {
 		if errors.Is(err, directmessagepolicy.ErrRecipientUnavailable) {
 			return errDirectMessageUnavailable
-		}
-		if errors.Is(err, directmessagepolicy.ErrFriendshipRequired) {
-			return errDirectFriendshipRequired
 		}
 		return err
 	}
@@ -166,6 +163,14 @@ func advanceUserConversationReadSeq(db *gorm.DB, value conversationaccess.Contex
 
 func loadConversationDeliveryUserIDs(db *gorm.DB, value conversationaccess.Context) ([]string, error) {
 	return conversationaccess.ActiveUserIDs(db, value)
+}
+
+// A change to old history must not reveal that message to newer members.
+func changeRecipients(db *gorm.DB, value conversationaccess.Context, seq int64) ([]string, error) {
+	if value.IsTopic() {
+		return conversationaccess.ActiveTopicParticipantIDs(db.Where("conversation_topic_participants.history_visible_from_seq <= ?", seq), value, store.ConversationMemberTypeUser)
+	}
+	return conversationaccess.ActiveUserIDs(db.Where("history_visible_from_seq <= ?", seq), value)
 }
 
 func requireAppConversationAccess(db *gorm.DB, conversationID, appID string, lock, requireParticipant bool) (conversationaccess.Context, store.ConversationMember, *store.ConversationTopicParticipant, error) {
