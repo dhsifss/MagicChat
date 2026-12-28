@@ -11,6 +11,7 @@ const flush = async () => {
 function mount({
   enabled = true,
   allowed = true,
+  persistedDisabled = false,
   device = async () => ({ registrations: [] }),
   nextRoute = async (): Promise<any> => null,
   navigate = (_: unknown) => {},
@@ -18,7 +19,7 @@ function mount({
   let effect: (() => void) | undefined,
     receive: (event: any) => void = () => {},
     active = true,
-    disabled = false
+    disabled = persistedDisabled
   let app: (state: string) => void = () => {}
   let systemResponse: (value: unknown) => void = () => {}
   const acknowledged: string[] = [],
@@ -48,6 +49,10 @@ function mount({
         },
         async revoke() {
           writes.push("revoke")
+        },
+        async provideDevice(requestId: number, input: unknown) {
+          writes.push({ requestId, device: input })
+          return true
         },
         nextRoute,
         async acknowledge(id: string) {
@@ -217,6 +222,55 @@ test("权限未开启时撤销当前账号授权，收到的本地消息也不�
   })
   assert.deepEqual(app.notifications, [])
   app.stop?.()
+})
+
+test("关闭偏好在重启和联网后继续交给 core 撤销，不读取厂商 Token", async () => {
+  let reads = 0
+  const app = mount({ persistedDisabled: true, device: async () => {
+    reads++
+    return { registrations: [] }
+  } })
+  await flush()
+  app.app("active")
+  app.receive({ name: "connection.changed", data: "ready" })
+  await flush()
+  assert.equal(reads, 0)
+  assert.deepEqual(app.writes, ["revoke", "revoke", "revoke"])
+  app.receive({ name: "push.changed", data: null })
+  app.receive({ name: "push.failed", data: { code: "offline" } })
+  assert.equal(app.labels.at(-1), "已关闭")
+  app.stop?.()
+})
+
+test("core 请求重试时重新读取设备，通过请求编号回应，不另启登记周期", async () => {
+  let reads = 0
+  const device = async () => ({ registrations: [{ token: String(++reads) }] })
+  const app = mount({ device })
+  await flush()
+  app.receive({ name: "push.device.requested", data: { requestId: 41 } })
+  await flush()
+  assert.equal(reads, 2)
+  assert.equal(JSON.stringify(app.writes[1]), JSON.stringify({ requestId: 41, device: { registrations: [{ token: "2" }] } }))
+  await app.view.value.disable()
+  app.receive({ name: "push.device.requested", data: { requestId: 42 } })
+  await flush()
+  assert.equal(reads, 2)
+  assert.equal(app.writes.at(-1), "revoke")
+  app.stop?.()
+})
+
+test("core 请求的设备读取晚于切换账号时，不回应旧账号", async () => {
+  const pending = Promise.withResolvers<{ registrations: never[] }>()
+  let reads = 0
+  const app = mount({ device: () => ++reads === 1 ? Promise.resolve({ registrations: [] }) : pending.promise })
+  await flush()
+  app.receive({ name: "push.device.requested", data: { requestId: 1 } })
+  await flush()
+  app.invalidate()
+  app.stop?.()
+  pending.resolve({ registrations: [] })
+  await flush()
+  assert.equal(app.writes.length, 1)
 })
 
 test("厂商读取晚于账号切换或卸载完成，不用旧设备结果登记新账号", async () => {

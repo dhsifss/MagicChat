@@ -47,6 +47,8 @@ pub(crate) struct State {
     pub(crate) push_route_retry_attempt: Cell<usize>,
     pub(crate) push_touched: Cell<bool>,
     pub(crate) push_epoch: Cell<u64>,
+    pub(crate) push_device_sequence: Cell<u64>,
+    pub(crate) push_device_request: RefCell<Option<(u64, oneshot::Sender<Value>)>>,
     pub(crate) push_released: Cell<bool>,
     pub(crate) push_handoff_available: Cell<bool>,
     pub(crate) live: realtime::Live,
@@ -72,6 +74,8 @@ impl Client {
                 push_route_retry_attempt: Cell::new(0),
                 push_touched: Cell::new(false),
                 push_epoch: Cell::new(0),
+                push_device_sequence: Cell::new(0),
+                push_device_request: RefCell::new(None),
                 push_released: Cell::new(false),
                 push_handoff_available: Cell::new(false),
                 window: RefCell::default(),
@@ -137,6 +141,7 @@ impl Client {
             self.online.set(a["online"] == true);
         } else {
             self.set_online(a["online"] != false);
+            self.restore_push().await?;
         }
         Ok(json!({"userId":*self.account.borrow()}))
     }

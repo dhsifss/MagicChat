@@ -41,6 +41,12 @@ await c.push.setPreferences(await c.push.getPreferences())
 const deliveryStatus = await c.push.deliveryStatus()
 deliveryStatus.desktopActive.valueOf()
 c.subscribe((event) => {
+  if (event.name === 'push.device.requested') {
+    void c.push.provideDevice(event.data.requestId, {
+      installationId: '00000000-0000-4000-8000-000000000001',
+      clientId: 'cloud.baizhi.chat', platform: 'android', registrations: [],
+    })
+  }
   if (event.name === 'push.routes.changed') {
     const empty: null = event.data
   }

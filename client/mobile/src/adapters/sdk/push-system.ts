@@ -1,4 +1,5 @@
 import * as Notifications from "expo-notifications"
+import { Platform } from "react-native"
 import {
   addVendorNotificationResponseListener,
   getLastVendorNotificationResponse,
@@ -14,7 +15,8 @@ const systemResponse = (
 ): PushSystemResponse => ({
   source: "system",
   data: response.notification.request.content.data,
-  date: response.notification.date,
+  // Expo iOS exposes timeIntervalSince1970 (seconds); Android already uses ms.
+  date: Math.round(response.notification.date * (Platform.OS === "ios" ? 1000 : 1)),
   identifier: response.notification.request.identifier,
 })
 export async function readPushSystemResponses(): Promise<PushSystemResponse[]> {

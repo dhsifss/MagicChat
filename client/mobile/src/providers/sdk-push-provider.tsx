@@ -74,7 +74,7 @@ export function SDKPushProvider({
   }, [params.conversationId])
   const [label, setLabel] = useState("准备启用")
   const [active, setActive] = useState(false)
-  const refresh = useRef<(request?: boolean) => Promise<void>>(async () => {})
+  const refresh = useRef<(request?: boolean, deviceRequestId?: number) => Promise<void>>(async () => {})
   const disable = useRef<() => Promise<void>>(async () => {})
   const current = useRef({ session, isCurrent, enabled })
   useLayoutEffect(() => {
@@ -145,14 +145,16 @@ export function SDKPushProvider({
         .catch(() => {})
     }
     let tail = Promise.resolve()
-    refresh.current = (request = false) => {
+    refresh.current = (request = false, deviceRequestId?: number) => {
       const operation = tail
         .then(async () => {
           if (!valid()) return
           if (!(await loadPushEnabledPreference())) {
+            if (!valid()) return
             notificationsAllowed = false
             setActive(false)
             setLabel("已关闭")
+            await bound.client.push.revoke()
             return
           }
           setLabel("正在同步…")
@@ -168,6 +170,10 @@ export function SDKPushProvider({
           notificationsAllowed = true
           const device = await readPushDevice()
           if (!valid()) return
+          if (deviceRequestId !== undefined) {
+            await bound.client.push.provideDevice(deviceRequestId, device)
+            return
+          }
           const result = await bound.client.push.synchronize(device)
           if (!valid()) return
           await clearLegacyPushTokens()
@@ -217,7 +223,9 @@ export function SDKPushProvider({
       }
     })
     const stop = bound.client.subscribe((event) => {
-      if (event.name === "push.changed" && valid()) {
+      if (event.name === "push.device.requested" && valid())
+        void refresh.current(false, event.data.requestId)
+      if (event.name === "push.changed" && valid() && notificationsAllowed) {
         const registered = event.data?.status === "registered"
         setActive(registered)
         setLabel(registered ? "已启用" : "等待设备注册")
@@ -226,7 +234,7 @@ export function SDKPushProvider({
           void openPending().catch(() => {})
         }
       }
-      if (event.name === "push.failed" && valid()) {
+      if (event.name === "push.failed" && valid() && notificationsAllowed) {
         setActive(false)
         setLabel(labels[event.data.code] ?? "暂时不可用，点击重试")
       }

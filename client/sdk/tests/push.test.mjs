@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { fixture, uid } from './fixture.mjs'
+import { fixture, uid, waitFor } from './fixture.mjs'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createClient } from '../dist/typescript/index.js'
@@ -210,20 +210,57 @@ test('失败登记重试沿用落盘授权，撤销失败保留待撤销记录�
   assert.equal(f.requests.at(-1).path, '/push/grants')
 })
 
-test('离线关闭保留撤销状态，重开后恢复；正常关闭先撤销再释放实例', async (t) => {
+test('离线关闭保留撤销状态，重开后恢复；正常关闭先撤销再释放实例', { timeout: 10000 }, async (t) => {
   const f = await fixture(t, () => ({})),
     input = device()
   let client = await f.start()
   const first = await client.push.synchronize(input)
   await client.setOnline(false)
   await client.close()
-  client = await f.start()
+  client = await f.start(false)
   assert.equal((await client.push.current()).status, 'pending_revocation')
+  const revoked = waitFor(client, 'push.changed', value => value === null)
+  await client.setOnline(true)
+  await revoked
+  assert.equal(await client.push.current(), null, '重开后不调用 synchronize 也会恢复撤销')
   const second = await client.push.synchronize(input)
   assert.notEqual(second.grantId, first.grantId)
   await client.close()
   client = await f.start()
   assert.equal(await client.push.current(), null)
+})
+
+test('首次取不到 Token 时 core 请求新设备快照，平台回应后自动登记，撤销后拒绝旧回应', { timeout: 10000 }, async t => {
+  const f = await fixture(t, () => ({})), client = await f.start(), input = device()
+  const requested = waitFor(client, 'push.device.requested')
+  await assert.rejects(client.push.synchronize({ ...input, registrations: [] }), { code: 'push_device_token_unavailable' })
+  const { requestId } = await requested
+  const registered = waitFor(client, 'push.changed', value => value?.status === 'registered')
+  assert.equal(await client.push.provideDevice(requestId, input), true)
+  await registered
+  assert.equal(grants(f.requests).length, 1)
+  assert.deepEqual(grants(f.requests)[0].body.registrations, input.registrations)
+  await client.push.revoke()
+  assert.equal(await client.push.provideDevice(requestId, input), false)
+  assert.equal(await client.push.current(), null)
+  assert.equal(grants(f.requests).length, 1)
+})
+
+test('设备快照尚在读取时撤销或关闭实例会取消请求，不接受迟到 Token', { timeout: 15000 }, async t => {
+  for (const close of [false, true]) {
+    const f = await fixture(t, () => ({})), client = await f.start(), input = device()
+    const requested = waitFor(client, 'push.device.requested')
+    await assert.rejects(client.push.synchronize({ ...input, registrations: [] }))
+    const { requestId } = await requested
+    if (close) {
+      await client.close()
+      await assert.rejects(client.push.provideDevice(requestId, input), { code: 'closed' })
+    } else {
+      await client.push.revoke()
+      assert.equal(await client.push.provideDevice(requestId, input), false)
+    }
+    assert.equal(grants(f.requests).length, 0)
+  }
 })
 
 test('换包名先撤销旧授权，只有当前授权的通知能进入 SDK 导航队列', async t => {

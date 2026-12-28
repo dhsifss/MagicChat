@@ -41,6 +41,9 @@ export function pushAPI(call: Call) {
         device,
         o,
       ),
+    /** 回应 core 的 push.device.requested；过期或已取消的请求返回 false。 */
+    provideDevice: (requestId: number, device: PushDevice, o?: Options) =>
+      call<boolean>('push.provideDevice', { requestId, device }, o),
     current: (o?: Options) => call<PushState | null>('push.current', {}, o),
     revoke: (o?: Options) => call<void>('push.revoke', {}, o),
     /** 原生回调只传原始载荷，协议解析、去重和账号匹配均在 core。 */
@@ -70,6 +73,7 @@ export function pushAPI(call: Call) {
   }
 }
 
+/** receivedAt 为 Unix 整数毫秒；平台适配器负责原生时间单位转换。 */
 export type PushNotification = { data: unknown; receivedAt?: number }
 export type PushRoute = {
   id: string

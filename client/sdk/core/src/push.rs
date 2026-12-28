@@ -73,19 +73,89 @@ impl Client {
         if op.starts_with("push.preferences.") || op == "push.deliveryStatus" {
             return self.push_settings(op, a).await;
         }
+        if op == "push.provideDevice" {
+            let request = seq(&a["requestId"])? as u64;
+            let mut pending = self.push_device_request.borrow_mut();
+            let accepted =
+                !self.push_released.get() && pending.as_ref().is_some_and(|(id, _)| *id == request);
+            return Ok(json!(
+                accepted && pending.take().unwrap().1.send(a["device"].clone()).is_ok()
+            ));
+        }
         let scheduled = matches!(op, "push.synchronize" | "push.revoke");
         let epoch = if scheduled {
-            self.push_touched.set(true);
-            let epoch = self.push_epoch.get() + 1;
-            self.push_epoch.set(epoch);
-            epoch
+            self.begin_push()
         } else {
             self.push_epoch.get()
         };
-        let result = self.push(op, a).await;
-        if scheduled && !self.push_released.get() {
+        let result = self.push_at(op, a, scheduled.then_some(epoch)).await;
+        if scheduled {
+            self.retry_push(op, a, result.clone(), epoch);
+        }
+        result
+    }
+
+    fn begin_push(&self) -> u64 {
+        self.push_touched.set(true);
+        let epoch = self.push_epoch.get() + 1;
+        self.push_epoch.set(epoch);
+        self.push_device_request.borrow_mut().take();
+        epoch
+    }
+
+    pub(crate) async fn restore_push(&self) -> Result<()> {
+        if self
+            .rows(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='push_registration'",
+                json!([]),
+            )
+            .await?
+            .is_empty()
+            || self.push_state().await?["status"] != "pending_revocation"
+        {
+            return Ok(());
+        }
+        let epoch = self.begin_push();
+        let c = self.clone();
+        self.spawn(async move {
+            let result = c.push_at("push.revoke", &Value::Null, Some(epoch)).await;
+            if c.push_epoch.get() == epoch && !c.push_released.get() {
+                c.push_outcome(&result);
+                c.retry_push("push.revoke", &Value::Null, result, epoch);
+            }
+        });
+        Ok(())
+    }
+
+    fn push_outcome(&self, result: &Result) {
+        match result {
+            Ok(value) => self.emit("push.changed", public_state(value)),
+            Err(code) => self.emit("push.failed", json!({"code":code})),
+        }
+    }
+
+    async fn refresh_push_device(&self) -> Result {
+        use futures::future::{select, Either};
+        let request = self.push_device_sequence.get() + 1;
+        self.push_device_sequence.set(request);
+        let (send, receive) = oneshot::channel();
+        *self.push_device_request.borrow_mut() = Some((request, send));
+        self.emit("push.device.requested", json!({"requestId":request}));
+        let result = match select(receive, Box::pin(self.io("delay", json!(15_000)))).await {
+            Either::Left((Ok(device), _)) => Ok(device),
+            _ => Err("push_device_token_unavailable".into()),
+        };
+        let mut pending = self.push_device_request.borrow_mut();
+        if pending.as_ref().is_some_and(|(id, _)| *id == request) {
+            pending.take();
+        }
+        result
+    }
+
+    fn retry_push(&self, op: &str, a: &Value, result: Result, epoch: u64) {
+        if !self.push_released.get() && self.push_epoch.get() == epoch {
             let c = self.clone();
-            let args = a.clone();
+            let mut args = a.clone();
             let op = op.to_owned();
             let mut outcome = result.clone();
             self.spawn(async move {
@@ -114,20 +184,33 @@ impl Client {
                     {
                         break;
                     }
-                    outcome = c.push(&op, &args).await;
+                    if op == "push.synchronize"
+                        && (outcome
+                            .as_ref()
+                            .is_ok_and(|v| v["tokensUnavailable"] == true)
+                            || outcome
+                                .as_ref()
+                                .err()
+                                .is_some_and(|code| code == "push_device_token_unavailable"))
+                    {
+                        match c.refresh_push_device().await {
+                            Ok(device) => args = device,
+                            Err(code) => {
+                                outcome = Err(code);
+                                attempt += 1;
+                                continue;
+                            }
+                        }
+                    }
+                    outcome = c.push_at(&op, &args, Some(epoch)).await;
                     if c.push_epoch.get() != epoch || c.push_released.get() {
                         break;
                     }
-                    if let Ok(value) = &outcome {
-                        c.emit("push.changed", public_state(value))
-                    } else if let Err(code) = &outcome {
-                        c.emit("push.failed", json!({"code":code}))
-                    }
+                    c.push_outcome(&outcome);
                     attempt += 1;
                 }
             });
         }
-        result
     }
 
     async fn push_state(&self) -> Result {
@@ -168,7 +251,13 @@ impl Client {
         Ok(())
     }
     pub(crate) async fn push(&self, op: &str, a: &Value) -> Result {
+        self.push_at(op, a, None).await
+    }
+    async fn push_at(&self, op: &str, a: &Value, epoch: Option<u64>) -> Result {
         let _guard = self.push_lock.lock().await;
+        if epoch.is_some_and(|epoch| self.push_epoch.get() != epoch || self.push_released.get()) {
+            return Err("closed".into());
+        }
         let mut state = self.push_state().await?;
         match op {
             "push.current" => return Ok(public_state(&state)),
@@ -320,6 +409,7 @@ impl Client {
     pub(crate) async fn release_push(&self) {
         self.push_released.set(true);
         self.push_epoch.set(self.push_epoch.get() + 1);
+        self.push_device_request.borrow_mut().take();
         if !self.push_touched.get() {
             return;
         }

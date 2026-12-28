@@ -28,7 +28,7 @@ if (route) {
 await client.push.revoke()
 ```
 
-Rust core 负责校验、先落盘后联网、续期、Token 暂缺恢复、自动退避及撤销恢复。interface 只传递类型化命令；权限弹窗、厂商 SDK 和页面导航由平台实现。重试结果通过 `push.changed` 和 `push.failed` 发布。配置过推送的实例关闭时尽力撤销，离线恢复保留待撤销状态；切换账号不复用原授权。
+Rust core 负责校验、先落盘后联网、续期、Token 暂缺恢复、自动退避及撤销恢复。interface 只传递类型化命令；权限弹窗、厂商 SDK 和页面导航由平台实现。缺少 Token 的重试通过 `push.device.requested` 请求新快照：平台读取原生 SDK 后调用 `provideDevice(event.data.requestId, device)`，15 秒未回应则继续退避；已取消或过期的回应返回 `false`。重试结果通过 `push.changed` 和 `push.failed` 发布。配置过推送的实例关闭时尽力撤销，离线保留待撤销状态，普通 SDK 实例重新启动后自动恢复撤销；迁移实例不启动该联网恢复。切换账号不复用原授权。`receive` 的 `receivedAt` 使用 Unix 整数毫秒，iOS 的秒级原生时间须在平台适配层转换。
 
 通知点击的协议解析、授权匹配、去重、七天过期和待导航记录均由 core 处理，SQLite 按账号持久化。最多保留 20 条待处理记录和 128 条已处理去重记录；重复通知不刷新到期时间。`push.routes.changed` 提醒平台调用 `nextRoute()`，临时失败和未确认导航由 core 退避唤醒；永久失效目标由 core 丢弃。平台导航失败或账号关闭时不调用 `acknowledge()`。本地通知先用 `localData({ conversationId, messageId })` 换取不透明载荷，交付与点击时检查消息可见性，其他账号不能使用该引用。
 

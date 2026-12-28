@@ -55,7 +55,7 @@ async function setup(t) {
     engine?.close()
     raw.close()
   })
-  return { config, call, effects, room }
+  return { config, call, effects, room, raw }
 }
 
 test('迁移实例仅做身份查询和显式校准，越过 TS 外观提交业务帧也被内核拒绝', async (t) => {
@@ -75,6 +75,7 @@ test('迁移实例仅做身份查询和显式校准，越过 TS 外观提交业�
     'messages.forward',
     'logout',
     'business.request',
+    'push.provideDevice',
     'attachments.clear',
     'new.unknown.method',
   ]) {
@@ -83,6 +84,24 @@ test('迁移实例仅做身份查询和显式校准，越过 TS 外观提交业�
   assert.equal((await call('start', config)).error, 'already_started')
   assert.deepEqual(effects, ['/me'])
   await client.close()
+})
+
+test('迁移实例不恢复已有的待撤销推送任务，也不清除其持久化状态', async t => {
+  const { config, effects, raw } = await setup(t)
+  const old = await createClient({ ...config, online: false })
+  await old.start()
+  await assert.rejects(old.push.synchronize({
+    installationId: uid(), clientId: 'cloud.baizhi.chat', platform: 'android',
+    registrations: [{ provider: 'oppo_push', token: 'fixture' }],
+  }), { code: 'offline' })
+  await assert.rejects(old.push.revoke(), { code: 'offline' })
+  await old.close()
+  effects.length = 0
+  const migration = await createMigrationClient({ ...config, online: true })
+  await migration.start()
+  await migration.close()
+  assert.deepEqual(effects, ['/me'])
+  assert.equal(JSON.parse(raw.prepare('SELECT data FROM push_registration').get().data).status, 'pending_revocation')
 })
 
 for (const local of ['待发', '草稿', '已读'])

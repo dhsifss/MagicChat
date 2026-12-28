@@ -33,6 +33,7 @@ type SendChange = SendStatusChanged &
 interface EventData {
   'push.changed': import('../push.js').PushState | null
   'push.failed': ErrorData
+  'push.device.requested': { requestId: number }
   'push.routes.changed': null
   'account.changed': AuthUser
   'auth.expired': null
