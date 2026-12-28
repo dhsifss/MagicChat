@@ -115,3 +115,15 @@ test("越界检查能拦下相对路径、别名、类型导入和动态加载",
   ])
     assert.equal(problems(file, code).length, 1, code)
 })
+
+test("推送业务协议与授权模型不进入移动端，原生桥只做厂商传输适配", () => {
+  const sources = readdirSync(join(root,"src"),{recursive:true,encoding:"utf8"})
+    .filter(file=>/\.tsx?$/.test(file))
+  const protocol = /\b(?:grant_id|route_token|PushDelegation|PushAccountIdentity|shouldRenewPushGrant|isPendingPushRouteExpired|push_handoff_queue_full)\b|mph_|["'`]\/?(?:api\/client\/)?push\/(?:grants|routes|presence|preferences|status)/
+  const violations = sources.filter(file=>protocol.test(readFileSync(join(root,"src",file),"utf8")))
+  assert.deepEqual(violations,[])
+  const native = readFileSync(join(root,"modules/vendor-push/android/src/main/java/cloud/baizhi/push/NativePushResponse.java"),"utf8")
+  assert.doesNotMatch(native,/grant_id|route_token|message_created|message\.created/)
+  for (const example of ['data.grant_id','type PushDelegation = {}','fetch("/api/client/push/grants")'])
+    assert.equal(protocol.test(example),true)
+})

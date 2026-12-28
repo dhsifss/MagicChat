@@ -309,7 +309,7 @@ node scripts/collect-android-perf.mjs <ADB可执行文件路径> <设备序列�
 
 ## 系统推送接入
 
-推送遵循三层边界：Rust core 管理账号授权、重试、续期和通知路由；`client/sdk/typescript/push.ts` 提供共享 interface；移动端的 `src/adapters/sdk/push-device.ts` 只读取原生设备能力，`src/providers/sdk-push-provider.tsx` 负责权限、系统通知和页面导航。认证、前后台租约和刷新凭据继续由同一个 SDK 会话维护。
+推送遵循三层边界：Rust core 管理账号授权、重试、续期、通知协议、去重、过期和待导航队列；`client/sdk/typescript/push.ts` 提供共享 interface；移动端的 `src/adapters/sdk/push-device.ts` 只读取原生设备能力，`push-system.ts` 转交原始系统回调，`src/providers/sdk-push-provider.tsx` 负责权限、系统通知和页面导航。认证、前后台租约和刷新凭据继续由同一个 SDK 会话维护。平台不再保存旧 `PushDelegation` 模型；导航成功后通过 SDK 确认消费，账号切换时丢弃迟到的页面操作。
 
 必须同时重建 SDK 的 WASM、Android AAR / iOS Swift Package，再执行 `node scripts/prepare-sdk.mjs android` 或 `ios` 并重新 prebuild。只替换 JS 不会更新包内内核和安全存储协议。打开“我 → 手机通知”授权；离线只读账号不初始化厂商注册，恢复身份后使用同一账号的 SDK。
 
@@ -319,6 +319,6 @@ Android 通过本地 Expo Module `modules/vendor-push` 接入华为、小米、O
 
 客户端只向当前认证 Server 上报包名、设备元数据和原生 Token。Server 保存长期推送服务凭据并按应用选择厂商配置，接入及升级步骤见 [推送运维说明](../../docs/mobile-push-operations.md)。用户在“我 → 手机通知”开启权限或关闭登记，本地消息展示遵循 SDK 的免打扰、本人消息和重复消息规则。
 
-旧版存储升级在用户确认清理后，先将稳定设备 ID 和受限的交接令牌保存到新的 SecureStore 键；安全存储失败会阻止清理。登录凭据、消息、草稿和待发内容沿用 SDK 既有重置策略。新登记和原生安全存储均确认后，才移除临时保留的旧格式令牌。
+旧版存储升级在用户确认清理后，先将稳定设备 ID、受限的交接令牌和原始待处理通知保存到新的 SecureStore 键；安全存储失败会阻止清理。旧通知由 SDK 按账号解析导入，平台仅保存尚未导入的原文。登录凭据、消息、草稿和待发内容沿用 SDK 既有重置策略。新登记和原生安全存储均确认后，才移除临时保留的旧格式令牌。
 
 所有厂商通道需要对应签名和真实设备验证前台、后台、杀进程、通知点击与账号切换。登记成功、厂商受理和手机实际展示分别验收。

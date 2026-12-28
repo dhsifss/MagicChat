@@ -135,7 +135,9 @@ impl Machine {
             if let Some(folder) = &self.files {
                 std::fs::create_dir_all(folder)?;
             }
-            return Ok(json!({"files":self.files.is_some(),"device":std::env::consts::OS,"pushHandoff":cfg!(any(target_os="android",target_os="ios"))}));
+            return Ok(
+                json!({"files":self.files.is_some(),"device":std::env::consts::OS,"pushHandoff":cfg!(any(target_os="android",target_os="ios"))}),
+            );
         }
         let transaction = if args["write"] == true {
             self.db
@@ -213,6 +215,65 @@ mod migration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mobile_wasm_notification_queue_survives_restart() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "sdk-native-push-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        std::fs::create_dir(&dir)?;
+        let db = dir.join("client.db");
+        let account = "a0000000-0000-4000-8000-000000000001";
+        let grant = "a0000000-0000-4000-8000-000000000002";
+        let notification = "a0000000-0000-4000-8000-000000000003";
+        let token = "r".repeat(43);
+        for round in 0..2 {
+            let mut core = Machine::open(db.to_str().unwrap())?;
+            core.pump(
+                json!({"t":"call","id":1,"op":"start","args":{"userId":account,"online":false}}),
+            )?;
+            if round == 0 {
+                core.pump(json!({"t":"call","id":2,"op":"push.current","args":{}}))?;
+                let state = json!({"grantId":grant,"status":"registered"});
+                core.db.execute(
+                    "INSERT INTO push_registration VALUES(1,?)",
+                    [state.to_string()],
+                )?;
+                let frames = core.pump(json!({"t":"call","id":3,"op":"push.receive","args":{"data":{"event":"message_created","grant_id":grant,"route_token":token}}}))?;
+                let request = frames.iter().find(|v| v["op"] == "uuid").unwrap();
+                let result =
+                    core.pump(json!({"t":"done","id":request["id"],"value":notification}))?;
+                assert!(result
+                    .iter()
+                    .any(|v| v["t"] == "reply" && v["value"]["handled"] == true));
+            }
+            let pending: i64 = core.db.query_row(
+                "SELECT COUNT(*) FROM push_notifications WHERE status='pending'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert_eq!(pending, 1);
+            let result = core.pump(json!({"t":"call","id":4,"op":"push.receive","args":{"data":{"event":"message.created","grant_id":grant,"route_token":token}}}))?;
+            assert!(result
+                .iter()
+                .any(|v| v["t"] == "reply" && v["value"]["handled"] == true));
+            assert!(!result.iter().any(|v| v["op"] == "uuid"));
+            if round == 1 {
+                core.pump(
+                    json!({"t":"call","id":5,"op":"push.acknowledge","args":{"id":notification}}),
+                )?;
+                let status: String =
+                    core.db
+                        .query_row("SELECT status FROM push_notifications", [], |row| {
+                            row.get(0)
+                        })?;
+                assert_eq!(status, "consumed");
+            }
+        }
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn mobile_wasm_sqlite_restart_and_outbox() -> Result<()> {
         let dir = std::env::temp_dir().join(format!(

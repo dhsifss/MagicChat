@@ -56,7 +56,7 @@ export async function fixture(t, handler) {
     server.close()
     rmSync(directory, { recursive: true })
   })
-  return { userId, requests, start, wss, directory }
+  return { userId, requests, start, wss, directory, serverUrl: 'http://127.0.0.1:' + server.address().port }
 }
 
 export const group = (fields = {}) => ({

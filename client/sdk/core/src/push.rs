@@ -2,6 +2,9 @@
 use super::*;
 use store::{decode, sql};
 
+mod routes;
+mod settings;
+
 const DAY: i64 = 86_400_000;
 
 pub(crate) fn registrations(a: &Value) -> Result<Value> {
@@ -57,6 +60,19 @@ pub(crate) fn registrations(a: &Value) -> Result<Value> {
 
 impl Client {
     pub(crate) async fn push_command(&self, op: &str, a: &Value) -> Result {
+        if matches!(
+            op,
+            "push.receive"
+                | "push.nextRoute"
+                | "push.acknowledge"
+                | "push.localData"
+                | "push.importLegacyNotifications"
+        ) {
+            return self.push_route_command(op, a).await;
+        }
+        if op.starts_with("push.preferences.") || op == "push.deliveryStatus" {
+            return self.push_settings(op, a).await;
+        }
         let scheduled = matches!(op, "push.synchronize" | "push.revoke");
         let epoch = if scheduled {
             self.push_touched.set(true);
@@ -99,6 +115,9 @@ impl Client {
                         break;
                     }
                     outcome = c.push(&op, &args).await;
+                    if c.push_epoch.get() != epoch || c.push_released.get() {
+                        break;
+                    }
                     if let Ok(value) = &outcome {
                         c.emit("push.changed", public_state(value))
                     } else if let Err(code) = &outcome {
@@ -156,34 +175,6 @@ impl Client {
             "push.revoke" => {
                 self.revoke_push(&mut state).await?;
                 return Ok(Value::Null);
-            }
-            "push.resolve" => {
-                if state.is_null()
-                    || state["status"] == "pending_revocation"
-                    || a["grantId"] != state["grantId"]
-                {
-                    return Err("push_grant_mismatch".into());
-                }
-                let token = text(a, "routeToken")?;
-                if token.len() < 32
-                    || token.len() > 4096
-                    || !token
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-                {
-                    return Err("invalid_routeToken".into());
-                }
-                let route = self
-                    .http(
-                        "POST",
-                        "/push/routes/resolve",
-                        json!({"route_token":token}),
-                        HIGH,
-                    )
-                    .await?;
-                return Ok(
-                    json!({"conversationId":id(&route,"conversation_id")?,"messageId":id(&route,"message_id")?}),
-                );
             }
             "push.synchronize" => {}
             _ => return Err("unknown_command".into()),

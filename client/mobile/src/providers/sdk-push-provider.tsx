@@ -22,25 +22,17 @@ import {
   clearLegacyPushTokens,
 } from "@/adapters/sdk/push-device"
 import {
-  PushNotificationCoordinator,
-  type PushNotificationResponseData,
-} from "@/notifications/push-notification-coordinator"
+  loadPushEnabledPreference,
+  savePushEnabledPreference,
+} from "@/adapters/sdk/push-preferences"
+import { importLegacyPushNotifications } from "@/adapters/sdk/push-storage"
 import {
-  addVendorNotificationResponseListener,
-  addVendorPushRegistrationListener,
-  clearLastVendorNotificationResponse,
-  getLastVendorNotificationResponse,
-} from "@/notifications/vendor-push-registration"
-import {
-  consumePendingPushRoute,
-  enqueuePendingPushRoute,
-  loadPendingPushRoutes,
-  replacePendingPushRoutes,
-  loadPushReminderState,
-  updatePushReminderState,
-} from "@/notifications/push-registration-store"
-import { setPushReminderExplicitlyDisabled } from "@/notifications/push-reminder"
-import type { PushAccountIdentity } from "@/notifications/push-types"
+  readPushSystemResponses,
+  listenPushSystemResponses,
+  acknowledgePushSystemResponse,
+  type PushSystemResponse,
+} from "@/adapters/sdk/push-system"
+import { addVendorPushRegistrationListener } from "@/notifications/vendor-push-registration"
 
 type PushControls = {
   label: string
@@ -84,7 +76,6 @@ export function SDKPushProvider({
   const [active, setActive] = useState(false)
   const refresh = useRef<(request?: boolean) => Promise<void>>(async () => {})
   const disable = useRef<() => Promise<void>>(async () => {})
-  // 账号对象可能随资料更新替换，原生事件和队列始终绑定同一个 Client。
   const current = useRef({ session, isCurrent, enabled })
   useLayoutEffect(() => {
     current.current = { session, isCurrent, enabled }
@@ -94,121 +85,71 @@ export function SDKPushProvider({
     const bound = current.current.session
     if (!bound || !enabled || !root?.key || !current.current.isCurrent(bound))
       return
-    let disposed = false
+    let disposed = false,
+      opening = false,
+      pendingWake = false,
+      notificationsAllowed = false
     const valid = () =>
       !disposed &&
       current.current.enabled &&
       current.current.session?.client === client &&
       current.current.isCurrent(bound)
-    const identity: PushAccountIdentity = {
-      accountId: bound.account.key,
-      generation: bound.account.lastUsedAt,
-      target: {
-        id: bound.account.serverId,
-        url: bound.account.serverUrl,
-        userId: bound.account.userId,
-      },
-    }
-    const matches = () => valid()
-    let tail = Promise.resolve()
-    let notificationsAllowed = false
-    const coordinator = new PushNotificationCoordinator({
-      clearLastResponse() {
-        void Notifications.clearLastNotificationResponseAsync().catch(() => {})
-        clearLastVendorNotificationResponse()
-      },
-      consumeRoute: consumePendingPushRoute,
-      enqueueRoute: enqueuePendingPushRoute,
-      loadRoutes: loadPendingPushRoutes,
-      replaceRoutes: replacePendingPushRoutes,
-      isMissingRouteError: (error) =>
-        ["not_found", "route_not_found", "push_grant_mismatch"].includes(
-          codeOf(error),
-        ),
-      async loadDelegation() {
-        const grant = await bound.client.push.current()
-        return grant
-          ? {
-              ...grant,
-              accountId: identity.accountId,
-              target: identity.target,
-              expiresAt: new Date(grant.expiresAt).toISOString(),
-              lastSyncedAt: null,
-              platform: "android" as const,
-            }
-          : null
-      },
-      resolveRoute: (_target, routeToken) =>
-        bound.client.push.current().then((grant) => {
-          if (!grant) throw { code: "push_grant_mismatch" }
-          return bound.client.push.resolve({
-            grantId: grant.grantId,
-            routeToken,
-          })
-        }),
-    })
+    // 界面只负责导航与确认成功；待处理状态、协议和重试均由 SDK 维护。
     async function openPending() {
       if (!valid()) return
-      while (
-        valid() &&
-        (await coordinator.openPendingRoute({
-          identity,
-          isCurrent: matches,
-          navigate: (route) => {
-            if (valid())
-              router.push({
-                pathname: "/(app)/conversation/[conversationId]",
-                params: {
-                  conversationId: route.conversationId,
-                  messageId: route.messageId,
-                },
-              } as Href)
-          },
-        }))
-      ) {
-        /* 导航完成后才消费队列 */
+      if (opening) {
+        pendingWake = true
+        return
+      }
+      opening = true
+      try {
+        while (valid()) {
+          const route = await bound!.client.push.nextRoute()
+          if (!valid() || !route) return
+          router.push({
+            pathname: "/(app)/conversation/[conversationId]",
+            params: {
+              conversationId: route.conversationId,
+              messageId: route.messageId,
+            },
+          } as Href)
+          if (!valid()) return
+          await bound!.client.push.acknowledge(route.id)
+        }
+      } finally {
+        opening = false
+        if (pendingWake && valid()) {
+          pendingWake = false
+          void openPending().catch(() => {})
+        }
       }
     }
-    async function response(value: PushNotificationResponseData | null) {
-      if (!value || !valid()) return
-      await coordinator.handleResponse({
-        response: value,
-        identity,
-        isCurrent: matches,
-        localNavigationReady: true,
-        navigateLocal: (conversationId) => {
-          if (valid())
-            router.push({
-              pathname: "/(app)/conversation/[conversationId]",
-              params: { conversationId },
-            } as Href)
-        },
+    async function response(value: PushSystemResponse) {
+      if (!valid()) return
+      const result = await bound!.client.push.receive({
+        data: value.data,
+        receivedAt: value.date,
       })
-      await openPending()
+      if (!valid()) return
+      if (result.handled) await acknowledgePushSystemResponse(value)
+      if (valid()) await openPending()
     }
     function lastResponses() {
-      void Notifications.getLastNotificationResponseAsync()
-        .then((value) =>
-          response(
-            value
-              ? {
-                  data: value.notification.request.content.data,
-                  date: value.notification.date,
-                  identifier: value.notification.request.identifier,
-                }
-              : null,
-          ),
-        )
-        .catch(() => {})
-      void getLastVendorNotificationResponse()
-        .then(response)
+      void readPushSystemResponses()
+        .then(async (values) => {
+          for (const value of values) {
+            if (!valid()) return
+            await response(value)
+          }
+        })
         .catch(() => {})
     }
+    let tail = Promise.resolve()
     refresh.current = (request = false) => {
       const operation = tail
         .then(async () => {
           if (!valid()) return
-          if ((await loadPushReminderState()).explicitlyDisabled) {
+          if (!(await loadPushEnabledPreference())) {
             notificationsAllowed = false
             setActive(false)
             setLabel("已关闭")
@@ -233,8 +174,10 @@ export function SDKPushProvider({
           if (!valid()) return
           setActive(!result.tokensUnavailable)
           setLabel(result.tokensUnavailable ? "等待设备注册" : "已启用")
+          await importLegacyPushNotifications(bound.client, valid)
+          if (!valid()) return
           lastResponses()
-          await openPending()
+          await openPending().catch(() => {})
         })
         .catch((error) => {
           if (valid()) {
@@ -248,9 +191,7 @@ export function SDKPushProvider({
     disable.current = () => {
       const operation = tail.then(async () => {
         if (!valid()) return
-        await updatePushReminderState((state) =>
-          setPushReminderExplicitlyDisabled(state, true),
-        )
+        await savePushEnabledPreference(false)
         notificationsAllowed = false
         setActive(false)
         setLabel("已关闭")
@@ -265,22 +206,14 @@ export function SDKPushProvider({
     const token = Notifications.addPushTokenListener(() => {
       void refresh.current()
     })
-    const click = addVendorNotificationResponseListener((value) => {
+    const stopResponses = listenPushSystemResponses((value) => {
       void response(value).catch(() => {})
     })
-    const system = Notifications.addNotificationResponseReceivedListener(
-      (value) => {
-        void response({
-          data: value.notification.request.content.data,
-          date: value.notification.date,
-          identifier: value.notification.request.identifier,
-        }).catch(() => {})
-      },
-    )
     const app = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         void refresh.current()
         lastResponses()
+        void openPending().catch(() => {})
       }
     })
     const stop = bound.client.subscribe((event) => {
@@ -288,11 +221,17 @@ export function SDKPushProvider({
         const registered = event.data?.status === "registered"
         setActive(registered)
         setLabel(registered ? "已启用" : "等待设备注册")
+        if (registered) {
+          lastResponses()
+          void openPending().catch(() => {})
+        }
       }
       if (event.name === "push.failed" && valid()) {
         setActive(false)
         setLabel(labels[event.data.code] ?? "暂时不可用，点击重试")
       }
+      if (event.name === "push.routes.changed")
+        void openPending().catch(() => {})
       if (event.name === "connection.changed" && event.data === "ready") {
         void refresh.current()
         void openPending().catch(() => {})
@@ -306,21 +245,26 @@ export function SDKPushProvider({
       )
         return
       const message = event.data
-      void Notifications.scheduleNotificationAsync({
-        content: {
-          title: message.sender,
-          body: message.summary,
-          data: {
-            conversationId: message.conversationId,
-            accountId: identity.accountId,
-            generation: identity.generation,
-            serverId: identity.target.id,
-            serverUrl: identity.target.url,
-            userId: identity.target.userId,
-          },
-        },
-        trigger: Platform.OS === "android" ? { channelId: "messages" } : null,
-      }).catch(() => {})
+      void bound.client.push
+        .localData({
+          conversationId: message.conversationId,
+          messageId: message.messageId,
+        })
+        .then(async (data) => {
+          if (
+            !valid() ||
+            !notificationsAllowed ||
+            AppState.currentState !== "active" ||
+            selected.current === message.conversationId
+          )
+            return
+          await Notifications.scheduleNotificationAsync({
+            content: { title: message.sender, body: message.summary, data },
+            trigger:
+              Platform.OS === "android" ? { channelId: "messages" } : null,
+          })
+        })
+        .catch(() => {})
     })
     Notifications.setNotificationHandler({
       handleNotification: async () => ({
@@ -332,12 +276,14 @@ export function SDKPushProvider({
     })
     void refresh.current()
     lastResponses()
+    void importLegacyPushNotifications(bound.client, valid)
+      .then(openPending)
+      .catch(() => {})
     return () => {
       disposed = true
       native?.remove()
       token.remove()
-      click?.remove()
-      system.remove()
+      stopResponses()
       app.remove()
       stop()
       refresh.current = async () => {}
@@ -356,9 +302,7 @@ export function SDKPushProvider({
             current.current.session?.client === session.client &&
             current.current.isCurrent(session)
           if (!valid()) return
-          await updatePushReminderState((state) =>
-            setPushReminderExplicitlyDisabled(state, false),
-          )
+          await savePushEnabledPreference(true)
           if (!valid()) return
           if (!(await preparePushPermissions(true))) {
             if (valid()) await Linking.openSettings()

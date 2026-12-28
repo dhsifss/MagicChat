@@ -66,3 +66,22 @@ test("安全存储失败阻止原生清理，重试沿用原设备与交接令�
   assert.equal(await f.storage.pushInstallationId(), id)
   assert.equal(JSON.stringify(await f.storage.preserveLegacyPush()), JSON.stringify([token]))
 })
+
+test("旧通知仅搬运原文，按 core 返回保存其他账号记录，切换时保留尚未确认的原文", async () => {
+  const f=fixture()
+  const original='[ { "opaque" : "belongs-to-core" } ]'
+  const remaining='[{"other":"account"}]'
+  f.values.set("magicchat.push.pending-route.v1",original)
+  await f.reset.prepareProduct(true)
+  assert.equal(f.values.get("magicchat.push.sdk-legacy-notifications.v1"),original)
+  f.values.delete("magicchat.push.pending-route.v1")
+  const received:string[]=[]
+  await f.storage.importLegacyPushNotifications({push:{async importLegacyNotifications(raw:string){received.push(raw);return {remainingJson:remaining}}}},()=>true)
+  assert.deepEqual(received,[original])
+  assert.equal(f.values.get("magicchat.push.sdk-legacy-notifications.v1"),remaining)
+  let active=true
+  await f.storage.importLegacyPushNotifications({push:{async importLegacyNotifications(){active=false;return {remainingJson:null}}}},()=>active)
+  assert.equal(f.values.get("magicchat.push.sdk-legacy-notifications.v1"),remaining)
+  await f.storage.importLegacyPushNotifications({push:{async importLegacyNotifications(){return {remainingJson:null}}}},()=>true)
+  assert.equal(f.values.has("magicchat.push.sdk-legacy-notifications.v1"),false)
+})

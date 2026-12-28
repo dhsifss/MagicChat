@@ -226,38 +226,24 @@ test('离线关闭保留撤销状态，重开后恢复；正常关闭先撤销�
   assert.equal(await client.push.current(), null)
 })
 
-test('换包名先撤销旧授权，路由只接受当前账号授权且验证服务端返回的消息 ID', async (t) => {
+test('换包名先撤销旧授权，只有当前授权的通知能进入 SDK 导航队列', async t => {
   const route = { conversation_id: uid(), message_id: uid() }
-  const f = await fixture(t, ({ path }) =>
-    path === '/push/routes/resolve' ? route : {},
-  )
-  const client = await f.start(),
-    input = device()
+  const f = await fixture(t, ({ path }) => path === '/push/routes/resolve' ? route : {})
+  const client = await f.start(), input = device()
   const first = await client.push.synchronize(input)
-  const second = await client.push.synchronize({
-    ...input,
-    clientId: 'cloud.baizhi.chat.sdkcandidate',
-  })
+  const second = await client.push.synchronize({ ...input, clientId: 'cloud.baizhi.chat.sdkcandidate' })
   assert.notEqual(first.grantId, second.grantId)
-  const token = 'r'.repeat(43),
-    before = f.requests.length
-  await assert.rejects(
-    client.push.resolve({ grantId: first.grantId, routeToken: token }),
-    { code: 'push_grant_mismatch' },
-  )
-  assert.equal(f.requests.length, before)
-  assert.deepEqual(
-    await client.push.resolve({ grantId: second.grantId, routeToken: token }),
-    {
-      conversationId: route.conversation_id,
-      messageId: route.message_id,
-    },
-  )
+  const data = grant_id => ({ event: 'message_created', grant_id, route_token: 'r'.repeat(43) })
+  const count = f.requests.length
+  assert.deepEqual(await client.push.receive({ data: data(first.grantId) }), { handled: false })
+  assert.equal(await client.push.nextRoute(), null)
+  assert.equal(f.requests.length, count)
+  assert.deepEqual(await client.push.receive({ data: data(second.grantId) }), { handled: true })
+  const next = await client.push.nextRoute()
+  assert.equal(next.conversationId, route.conversation_id)
+  assert.equal(next.messageId, route.message_id)
   await client.push.revoke()
-  await assert.rejects(
-    client.push.resolve({ grantId: second.grantId, routeToken: token }),
-    { code: 'push_grant_mismatch' },
-  )
+  assert.equal(await client.push.nextRoute(), null)
 })
 
 test('失败后自动退避重试在 Rust 执行，关闭后不再自动登记', async (t) => {

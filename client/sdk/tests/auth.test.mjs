@@ -361,7 +361,7 @@ test('项目、推送偏好和 IM 同时遇到 401 只轮换一次，取消等�
   const controller = new AbortController()
   const project = client.request({ method: 'GET', path: '/projects' })
   const cancelled = client
-    .request({ method: 'GET', path: '/push/preferences' }, { signal: controller.signal })
+    .push.getPreferences({ signal: controller.signal })
     .catch((e) => e.code)
   const sync = client.sync()
   await refreshStarted.promise

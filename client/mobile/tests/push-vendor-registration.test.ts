@@ -1,36 +1,8 @@
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import test from "node:test"
-import { parseProviderRegistrations, parsePushInstallation } from "@/notifications/push-types"
 const require = createRequire(import.meta.url)
 const { configuredChannels, configureManifest } = require("../plugins/with-vendor-push.js")
-
-test("device registration preserves each successful SDK token independently from device brand", () => {
-  const registrations = parseProviderRegistrations([
-    { provider: "huawei_hms", token: "hms-token" }, { provider: "fcm", token: "fcm-token" },
-    { provider: "honor_push", token: "honor-token" },
-  ], "android")
-  assert.deepEqual(registrations?.map((entry) => entry.provider), ["fcm", "honor_push", "huawei_hms"])
-  assert.equal(parsePushInstallation({ installationId: "installation", appVersion: "1", manufacturer: "HONOR", model: "test", platform: "android", registrations })?.registrations.length, 3)
-  assert.deepEqual(parseProviderRegistrations([], "android"), [])
-  assert.equal(parseProviderRegistrations([{ provider: "huawei_hms", token: "one" }, { provider: "huawei_hms", token: "two" }], "android"), null)
-  assert.equal(parseProviderRegistrations([{ provider: "apns", token: "apns-token" }], "android"), null)
-  assert.equal(parseProviderRegistrations([{ provider: "fcm", token: "fcm-token", environment: "production" }], "android"), null)
-})
-
-test("APNs signing environment remains part of registration metadata", () => {
-  assert.equal(parseProviderRegistrations([{ provider: "apns", token: "apns-token" }], "ios"), null)
-  assert.deepEqual(parseProviderRegistrations([{ provider: "apns", token: "apns-token", environment: "development" }], "ios"), [{ provider: "apns", token: "apns-token", environment: "development" }])
-})
-
-test("persisted client identity supports existing installations and validates application identifiers", () => {
-  const installation = { installationId: "installation", appVersion: "1", manufacturer: "Xiaomi", model: "test", platform: "android", registrations: [] }
-  assert.ok(parsePushInstallation(installation))
-  assert.equal(parsePushInstallation({ ...installation, clientId: "cloud.example.clienta" })?.clientId, "cloud.example.clienta")
-  for (const clientId of [null, "", " cloud.example.clienta", "cloud.example/clienta", "a".repeat(256)]) {
-    assert.equal(parsePushInstallation({ ...installation, clientId }), null)
-  }
-})
 
 test("native build validates complete SDK groups and merges only enabled callbacks", () => {
   assert.deepEqual(configuredChannels({}), [])

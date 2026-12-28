@@ -49,4 +49,4 @@ export type {
 } from './attachments.js'
 export type { Target } from '../hosts/common/protocol.js'
 
-export type { PushDevice, PushProvider, PushRegistration, PushState } from './push.js'
+export type { PushDevice, PushProvider, PushRegistration, PushState, PushRoute, PushNotification, PushPreferences, PushDeliveryStatus } from './push.js'

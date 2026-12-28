@@ -3,51 +3,66 @@ import assert from 'node:assert/strict'
 import { fixture, uid } from './fixture.mjs'
 import { createClient } from '../dist/typescript/index.js'
 
-test('移动端私服推送、屏蔽和举报复用认证传输，不允许越界请求或离线重放', async (t) => {
-  const { start, requests } = await fixture(t, ({ method, path, body }) => ({ method, path, body }))
-  const client = await start()
-  const id = uid(),
-    grant_id = uid()
-  const revoke = '/push/grants/' + id + '/revoke'
+test('推送协议必须经专用 API，通用请求仅开放已有非推送业务路径', async (t) => {
+  const { start, requests } = await fixture(t, ({ method, path, body }) => ({
+    method,
+    path,
+    body,
+  }))
+  const client = await start(),
+    id = uid()
   for (const request of [
-    {
-      method: 'PUT',
-      path: '/push/grants',
-      body: {
-        installation_id: id,
-        grant_id,
-        platform: 'ios',
-        send_token: 'fixture',
-        expires_at: new Date().toISOString(),
-      },
-    },
-    { method: 'POST', path: revoke, body: { grant_id } },
-    { method: 'POST', path: '/push/routes/resolve', body: { route_token: 'fixture' } },
     {
       method: 'POST',
       path: '/conversations/' + id + '/reports',
-      body: { reason: 'spam', description: '测试' },
+      body: { reason: 'spam' },
     },
-    ...['GET', 'PUT', 'DELETE'].map((method) => ({ method, path: '/blocked-users/' + id })),
+    ...['GET', 'PUT', 'DELETE'].map((method) => ({
+      method,
+      path: '/blocked-users/' + id,
+    })),
   ])
     assert.deepEqual(await client.request(request), request)
   const count = requests.length
   for (const request of [
+    { method: 'PUT', path: '/push/grants', body: {} },
+    {
+      method: 'POST',
+      path: '/push/grants/' + id + '/revoke',
+      body: { grant_id: uid() },
+    },
+    {
+      method: 'POST',
+      path: '/push/routes/resolve',
+      body: { route_token: 'fixture' },
+    },
+    { method: 'GET', path: '/push/preferences' },
+    { method: 'PUT', path: '/push/preferences', body: {} },
+    { method: 'GET', path: '/push/status' },
+    { method: 'PUT', path: '/push/presence' },
     { method: 'POST', path: '/push/grants/../revoke' },
     { method: 'POST', path: '/push/grants/' + id + '%2Frevoke/revoke' },
-    { method: 'PUT', path: '/push/presence' },
-    { method: 'GET', path: '/push/grants' },
-    { method: 'PUT', path: revoke },
     { method: 'DELETE', path: '/blocked-users/all' },
     { method: 'POST', path: '/me/deactivation/code', body: {} },
-    { method: 'POST', path: '/me/deactivation', body: { code: '12345678', user_id: id } },
+    {
+      method: 'POST',
+      path: '/me/deactivation',
+      body: { code: '12345678', user_id: id },
+    },
     { method: 'POST', path: '/me/deactivation', body: { code: '1234567x' } },
   ])
-    await assert.rejects(client.request(request), { code: 'request_not_allowed' })
+    await assert.rejects(client.request(request), {
+      code: 'request_not_allowed',
+    })
   await client.setOnline(false)
-  await assert.rejects(client.request({ method: 'POST', path: revoke, body: { grant_id } }), {
-    code: 'offline',
-  })
+  await assert.rejects(
+    client.request({
+      method: 'POST',
+      path: '/conversations/' + id + '/reports',
+      body: { reason: 'spam' },
+    }),
+    { code: 'offline' },
+  )
   assert.deepEqual(await client.messages.pending(), [])
   assert.equal(requests.length, count)
 })
@@ -58,7 +73,7 @@ test('注销验证码请求无正文；错误验证码不重试、不使登录�
     if (req.path === path + '/code') return { expires_in_seconds: 300, retry_after_seconds: 60 }
     if (req.path === path)
       return { statusCode: 401, code: req.body.code === '00000000' ? 'invalid_code' : 'unauthorized' }
-    if (req.path === '/push/status') return { registered: true }
+    if (req.path === '/push/preferences') return { pause_when_desktop_active: true }
   })
   const client = await start()
   const expired = []
@@ -71,7 +86,7 @@ test('注销验证码请求无正文；错误验证码不重试、不使登录�
     code: 'invalid_code',
   })
   assert.equal(requests.filter((r) => r.path === path).length, 1)
-  assert.deepEqual(await client.request({ method: 'GET', path: '/push/status' }), { registered: true })
+  assert.deepEqual(await client.push.getPreferences(), { pauseWhenDesktopActive: true })
   assert.equal(expired.length, 0)
   await assert.rejects(client.request({ method: 'POST', path, body: { code: '12345678' } }), {
     code: 'unauthorized',

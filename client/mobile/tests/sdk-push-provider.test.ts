@@ -3,7 +3,6 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { runInNewContext } from "node:vm"
 import ts from "typescript"
-import { PushNotificationCoordinator } from "@/notifications/push-notification-coordinator"
 
 const flush = async () => {
   for (let i = 0; i < 20; i++)
@@ -13,12 +12,18 @@ function mount({
   enabled = true,
   allowed = true,
   device = async () => ({ registrations: [] }),
+  nextRoute = async (): Promise<any> => null,
+  navigate = (_: unknown) => {},
 } = {}) {
   let effect: (() => void) | undefined,
     receive: (event: any) => void = () => {},
     active = true,
     disabled = false
   let app: (state: string) => void = () => {}
+  let systemResponse: (value: unknown) => void = () => {}
+  const acknowledged: string[] = [],
+    delivered: unknown[] = [],
+    cleared: unknown[] = []
   const writes: unknown[] = [],
     labels: string[] = [],
     navigated: unknown[] = [],
@@ -44,8 +49,16 @@ function mount({
         async revoke() {
           writes.push("revoke")
         },
-        async current() {
-          return null
+        nextRoute,
+        async acknowledge(id: string) {
+          acknowledged.push(id)
+        },
+        async receive(value: unknown) {
+          delivered.push(value)
+          return { handled: true }
+        },
+        async localData() {
+          return { opaque: "sdk-local" }
         },
       },
     },
@@ -81,7 +94,12 @@ function mount({
       Linking: { async openSettings() {} },
     },
     "expo-router": {
-      useRouter: () => ({ push: (value: unknown) => navigated.push(value) }),
+      useRouter: () => ({
+        push: (value: unknown) => {
+          navigate(value)
+          navigated.push(value)
+        },
+      }),
       useRootNavigationState: () => ({ key: "root" }),
       useGlobalSearchParams: () => ({}),
     },
@@ -102,36 +120,29 @@ function mount({
       readPushDevice: device,
       async clearLegacyPushTokens() {},
     },
-    "@/notifications/push-notification-coordinator": {
-      PushNotificationCoordinator,
-    },
     "@/notifications/vendor-push-registration": {
       addVendorPushRegistrationListener() {},
-      addVendorNotificationResponseListener() {},
-      async getLastVendorNotificationResponse() {
-        return null
-      },
-      clearLastVendorNotificationResponse() {},
     },
-    "@/notifications/push-registration-store": {
-      async loadPendingPushRoutes() {
+    "@/adapters/sdk/push-system": {
+      async readPushSystemResponses() {
         return []
       },
-      async replacePendingPushRoutes() {},
-      async enqueuePendingPushRoute() {},
-      async consumePendingPushRoute() {},
-      async loadPushReminderState() {
-        return { explicitlyDisabled: disabled }
+      listenPushSystemResponses(fn: typeof systemResponse) {
+        systemResponse = fn
+        return () => {}
       },
-      async updatePushReminderState(fn: any) {
-        disabled = fn({ explicitlyDisabled: disabled }).explicitlyDisabled
+      async acknowledgePushSystemResponse(value: unknown) {
+        cleared.push(value)
       },
     },
-    "@/notifications/push-reminder": {
-      setPushReminderExplicitlyDisabled: (
-        state: unknown,
-        explicitlyDisabled: boolean,
-      ) => ({ explicitlyDisabled }),
+    "@/adapters/sdk/push-storage": { async importLegacyPushNotifications() {} },
+    "@/adapters/sdk/push-preferences": {
+      async loadPushEnabledPreference() {
+        return !disabled
+      },
+      async savePushEnabledPreference(enabled: boolean) {
+        disabled = !enabled
+      },
     },
   }
   const module = { exports: {} as any }
@@ -165,6 +176,10 @@ function mount({
   const stop = effect!() as unknown as (() => void) | undefined
   return {
     view,
+    acknowledged,
+    delivered,
+    cleared,
+    systemResponse: (value: unknown) => systemResponse(value),
     writes,
     labels,
     notifications,
@@ -231,5 +246,77 @@ test("界面消费 SDK 自动重试结果，关闭手机通知后停止本地展
   })
   assert.deepEqual(app.notifications, [])
   assert.equal(app.writes.at(-1), "revoke")
+  app.stop?.()
+})
+
+test("原始厂商载荷直接交给 SDK，导航失败不确认消费，SDK 唤醒后重试导航", async () => {
+  let fail = true,
+    pending = true
+  const app = mount({
+    nextRoute: async () =>
+      pending
+        ? { id: "notification", conversationId: "room", messageId: "message" }
+        : null,
+    navigate() {
+      if (fail) throw Error("navigation_not_ready")
+      pending = false
+    },
+  })
+  await flush()
+  assert.deepEqual(app.acknowledged, [])
+  assert.deepEqual(app.navigated, [])
+  fail = false
+  const raw = {
+    source: "vendor",
+    data: { unexpected: "opaque" },
+    date: 123,
+    identifier: "native-id",
+  }
+  app.systemResponse(raw)
+  await flush()
+  assert.equal(
+    JSON.stringify(app.delivered),
+    JSON.stringify([{ data: raw.data, receivedAt: raw.date }]),
+  )
+  assert.deepEqual(app.acknowledged, ["notification"])
+  assert.equal(app.navigated.length, 1)
+  assert.deepEqual(app.cleared, [raw])
+  app.stop?.()
+})
+
+test("SDK 路由查询晚于账号切换时，界面不导航也不确认旧账号的通知", async () => {
+  const pending = Promise.withResolvers<any>()
+  const app = mount({ nextRoute: () => pending.promise })
+  await flush()
+  app.invalidate()
+  app.stop?.()
+  pending.resolve({
+    id: "old-notification",
+    conversationId: "old-room",
+    messageId: "old-message",
+  })
+  await flush()
+  assert.deepEqual(app.navigated, [])
+  assert.deepEqual(app.acknowledged, [])
+})
+
+test("本地通知内容使用 SDK 返回的不透明载荷，不在 UI 拼装账号或授权协议", async () => {
+  const app = mount()
+  await flush()
+  app.receive({
+    name: "notification.incoming",
+    data: {
+      conversationId: "room",
+      messageId: "message",
+      sender: "Alice",
+      summary: "hello",
+    },
+  })
+  await flush()
+  assert.equal(app.notifications.length, 1)
+  assert.equal(
+    JSON.stringify((app.notifications[0] as any).content.data),
+    JSON.stringify({ opaque: "sdk-local" }),
+  )
   app.stop?.()
 })

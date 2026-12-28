@@ -17,12 +17,22 @@ await client.push.synchronize({
   configuredProviders: ['oppo_push'],
   unsupportedProviders: [],
 })
-const registration = await client.push.current()
-await client.push.resolve({ grantId: registration!.grantId, routeToken })
+// 原生回调携带的 data 保持原形，不在平台解释业务协议。
+const received = await client.push.receive({ data, receivedAt })
+if (received.handled) await clearThatSystemResponse()
+const route = await client.push.nextRoute()
+if (route) {
+  await navigate(route.conversationId, route.messageId)
+  await client.push.acknowledge(route.id) // 导航成功后才消费
+}
 await client.push.revoke()
 ```
 
 Rust core 负责校验、先落盘后联网、续期、Token 暂缺恢复、自动退避及撤销恢复。interface 只传递类型化命令；权限弹窗、厂商 SDK 和页面导航由平台实现。重试结果通过 `push.changed` 和 `push.failed` 发布。配置过推送的实例关闭时尽力撤销，离线恢复保留待撤销状态；切换账号不复用原授权。
+
+通知点击的协议解析、授权匹配、去重、七天过期和待导航记录均由 core 处理，SQLite 按账号持久化。最多保留 20 条待处理记录和 128 条已处理去重记录；重复通知不刷新到期时间。`push.routes.changed` 提醒平台调用 `nextRoute()`，临时失败和未确认导航由 core 退避唤醒；永久失效目标由 core 丢弃。平台导航失败或账号关闭时不调用 `acknowledge()`。本地通知先用 `localData({ conversationId, messageId })` 换取不透明载荷，交付与点击时检查消息可见性，其他账号不能使用该引用。
+
+旧平台队列可通过 `importLegacyNotifications(rawJSON)` 导入，core 返回 `remainingJson`：非空字符串只含尚未归属本账号的条目，`null` 表示全部处理。平台只搬运和保存原文。旧 `resolve` API 已收回，推送路径也从通用 `client.request` 白名单移除。偏好使用 `getPreferences()` / `setPreferences({ pauseWhenDesktopActive })`，投递状态使用 `deliveryStatus()`，协议字段由 core 校验和转换。
 
 Android / iOS 宿主在 `init` 返回 `pushHandoff: true`，通过 `push_handoff` 执行安全读写：空参数读取、`{ value }` 原子替换。内容是按安装 ID 索引的 `{ grantId, token }` 对象，属于本应用的交接数据，禁止写入普通 SQLite 或发布到业务订阅。自有宿主可实现 `Platform.pushHandoff`。服务端返回交接凭据而宿主未实现该能力时，登记保持待确认并返回 `unsupported_host`。发布移动端时必须同步重建 WASM 和原生包。
 
@@ -160,9 +170,6 @@ const created = await client.request<{ id: string }>({
 | `/projects/:id/groups/:groupId`、`/conversations/:id/projects/:projectId` | PUT、DELETE |
 | `/v2/sync/groups/:id/projects` | GET，仅群成员，返回 `{ projects: [{ id, name, avatar, description }] }`，不接受查询参数 |
 | `/projects/:id/tasks/:taskId/comments`、`/documents/:id/move` | POST |
-| `/push/preferences`、`/push/status` | 偏好 GET、PUT；状态仅 GET |
-| `/push/grants`、`/push/grants/:installationId/revoke` | 私服注册 PUT、撤销 POST，安装实例 ID 为 UUID |
-| `/push/routes/resolve` | POST，解析通知目标 |
 | `/blocked-users/:userId`、`/conversations/:id/reports` | 屏蔽状态 GET、屏蔽 PUT、取消 DELETE；举报 POST |
 | `/me/deactivation/code`、`/me/deactivation` | 均为 POST；请求验证码时省略 body，确认时仅传 `{ code: "八位数字" }`。错误验证码返回 `invalid_code`，不刷新会话 |
 

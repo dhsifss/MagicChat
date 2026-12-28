@@ -88,7 +88,7 @@ export async function openChannel(host: Host, target: Target) {
     } catch {
       return Promise.reject(new SDKError('invalid_arguments', 'not_started'))
     }
-    if (op === 'push.synchronize' || op === 'push.revoke') usesPush = true
+    if (op.startsWith('push.')) usesPush = true
     const id = ++counter
     return new Promise((resolve, reject) => {
       function cancel() {

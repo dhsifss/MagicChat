@@ -3,7 +3,6 @@ import test from "node:test"
 
 import { normalizeClientMessage } from "@/data/messages/message-normalizer"
 import { formatClientMessageBodySummary } from "@/domain/messages/message-presenter"
-import { shouldShowMessageNotification } from "@/notifications/message-notification-policy"
 
 const actor = { display_name: "张三", id: "owner" }
 const target = { display_name: "李四", id: "member" }
@@ -56,14 +55,6 @@ test("无效角色、缺失成员或公告字段仍降级为不支持的消息",
   ]) {
     assert.deepEqual(normalizeEvent(body).body, { type: "unsupported" })
   }
-})
-
-test("好友消息不要求actor，新增系统消息继续遵循原通知策略", () => {
-  assert.equal(shouldShowMessageNotification({ message: normalizeEvent({ event: "friendship_created" }), recipientUserId: "owner" }), true)
-  const message = normalizeEvent({ event: "group_member_role_updated", actor, target, role: "admin" })
-  assert.equal(shouldShowMessageNotification({ message, recipientUserId: "owner" }), false)
-  assert.equal(shouldShowMessageNotification({ message, recipientUserId: "member" }), true)
-  assert.equal(shouldShowMessageNotification({ message, recipientUserId: "member", notificationMuted: true }), false)
 })
 
 function normalizeEvent(body: Record<string, unknown>) {

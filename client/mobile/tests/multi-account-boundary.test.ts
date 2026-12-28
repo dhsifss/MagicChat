@@ -52,8 +52,8 @@ test("敏感 token 不进入既有业务分发和持久化边界", async () => {
     "src/application/session/account-recovery.ts",
     "src/data/server-key.ts",
     "scripts/migration/legacy-schema.ts",
-    "src/notifications/push-registration-store.ts",
-    "src/notifications/push-navigation.ts",
+    "src/adapters/sdk/push-storage.ts",
+    "src/providers/sdk-push-provider.tsx",
   ]
   for (const file of files) {
     const source = await readFile(new URL(`../${file}`, import.meta.url), "utf8")

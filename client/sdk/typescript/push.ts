@@ -43,11 +43,45 @@ export function pushAPI(call: Call) {
       ),
     current: (o?: Options) => call<PushState | null>('push.current', {}, o),
     revoke: (o?: Options) => call<void>('push.revoke', {}, o),
-    resolve: (route: { grantId: string; routeToken: string }, o?: Options) =>
-      call<{ conversationId: string; messageId: string }>(
-        'push.resolve',
-        route,
+    /** 原生回调只传原始载荷，协议解析、去重和账号匹配均在 core。 */
+    receive: (input: PushNotification, o?: Options) =>
+      call<{ handled: boolean }>('push.receive', input, o),
+    nextRoute: (o?: Options) => call<PushRoute | null>('push.nextRoute', {}, o),
+    /** 只有平台导航成功后才确认消费；失败或关闭保留待处理记录。 */
+    acknowledge: (id: string, o?: Options) =>
+      call<void>('push.acknowledge', { id }, o),
+    localData: (
+      input: { conversationId: string; messageId: string },
+      o?: Options,
+    ) => call<Record<string, unknown>>('push.localData', input, o),
+    /** 旧平台存储只传原始 JSON，core 返回尚未归属本账号的剩余记录。 */
+    importLegacyNotifications: (json: string, o?: Options) =>
+      call<{ remainingJson: string | null }>(
+        'push.importLegacyNotifications',
+        { json },
         o,
       ),
+    getPreferences: (o?: Options) =>
+      call<PushPreferences>('push.preferences.get', {}, o),
+    setPreferences: (value: PushPreferences, o?: Options) =>
+      call<PushPreferences>('push.preferences.set', value, o),
+    deliveryStatus: (o?: Options) =>
+      call<PushDeliveryStatus>('push.deliveryStatus', {}, o),
   }
+}
+
+export type PushNotification = { data: unknown; receivedAt?: number }
+export type PushRoute = {
+  id: string
+  conversationId: string
+  messageId: string
+}
+export type PushPreferences = { pauseWhenDesktopActive: boolean }
+export type PushDeliveryStatus = {
+  enabled: boolean
+  registered: boolean
+  foreground: boolean
+  desktopActive: boolean
+  delaySeconds: number
+  lastJob: { status: string; reason: string; updatedAt: string } | null
 }

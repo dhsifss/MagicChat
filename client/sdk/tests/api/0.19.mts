@@ -5,7 +5,10 @@ import {
   type AttachmentMessage,
   type SendStatusChanged,
 } from '@magicchat/client-sdk'
-import { createAccountManager, type NativeAccountBridge } from '@magicchat/client-sdk/mobile'
+import {
+  createAccountManager,
+  type NativeAccountBridge,
+} from '@magicchat/client-sdk/mobile'
 declare const bridge: NativeAccountBridge
 const accounts = createAccountManager({ bridge })
 const active = await accounts.restore(undefined, { online: false })
@@ -13,8 +16,39 @@ const mobileClient: Client = active.client
 await accounts.switchTo(active.account.key)
 // @ts-expect-error 账号资料不暴露原生凭据
 active.account.session
-declare const c: Client, conversationId: string, messageId: string, fileId: string, input: AttachmentMessage
+declare const c: Client,
+  conversationId: string,
+  messageId: string,
+  fileId: string,
+  input: AttachmentMessage
 declare const migration: Awaited<ReturnType<typeof createMigrationClient>>
+// 推送通知从原始系统载荷进入 SDK，界面只接收导航目标并确认成功。
+const received = await c.push.receive({
+  data: { opaque: 'native' },
+  receivedAt: Date.now(),
+})
+received.handled.valueOf()
+const notification = await c.push.nextRoute()
+if (notification) {
+  notification.conversationId.toLowerCase()
+  notification.messageId.toLowerCase()
+  await c.push.acknowledge(notification.id)
+}
+await c.push.localData({ conversationId, messageId })
+const importedNotifications = await c.push.importLegacyNotifications('[]')
+importedNotifications.remainingJson?.trim()
+await c.push.setPreferences(await c.push.getPreferences())
+const deliveryStatus = await c.push.deliveryStatus()
+deliveryStatus.desktopActive.valueOf()
+c.subscribe((event) => {
+  if (event.name === 'push.routes.changed') {
+    const empty: null = event.data
+  }
+})
+// @ts-expect-error 不允许绕过待处理通知状态和账号检查直接解析路由
+await c.push.resolve({ grantId: 'id', routeToken: 'token' })
+// @ts-expect-error 校准实例不开放推送写入
+await migration.push.receive({ data: {} })
 await migration.cacheAttachment({ conversationId, messageId, fileId })
 // @ts-expect-error 校准实例不能启动普通联网周期
 await migration.setOnline(true)
@@ -23,7 +57,12 @@ await migration.messages.send({ conversationId, body: {} })
 const m = await c.messages.get(messageId)
 await c.messages.list({ conversationId, beforeSeq: 42, localOnly: true })
 // @ts-expect-error 本地读取同样不允许同时使用两个方向的游标
-await c.messages.list({ conversationId, beforeSeq: 42, afterSeq: 3, localOnly: true })
+await c.messages.list({
+  conversationId,
+  beforeSeq: 42,
+  afterSeq: 3,
+  localOnly: true,
+})
 const body = readMessageBody(m?.body)
 if (body?.type === 'text') body.content.trim()
 if (body?.type === 'choice') body.options.map((o) => o.label)

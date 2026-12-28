@@ -50,7 +50,7 @@ public class NativePushResponseTest {
     Intent intent = new Intent().putExtra("key_message", message);
     NativePushResponse.fromIntent(intent);
     assertNotNull(NativePushResponse.last());
-    assertEquals(GRANT + ":" + TOKEN, NativePushResponse.last().get("identifier"));
+    assertTrue(((String) NativePushResponse.last().get("identifier")).startsWith("native:"));
   }
 
   @Test public void consumedIntentStaysConsumedAfterProcessRestart() throws Exception {
@@ -92,6 +92,12 @@ public class NativePushResponseTest {
     message.setContent("{}");
     NativePushResponse.fromIntent(new Intent().putExtra("key_message", message).putExtra("payload", PAYLOAD));
     assertNotNull(NativePushResponse.last());
+  }
+
+  @Test public void forwardsOpaqueApplicationPayloadWithoutProtocolValidation() {
+    NativePushResponse.fromJSON("{\"unrelated\":\"payload\",\"nested\":{\"value\":true}}");
+    assertNotNull(NativePushResponse.last());
+    assertTrue(((java.util.Map<?,?>)NativePushResponse.last().get("data")).containsKey("unrelated"));
   }
 
   private MiPushMessage xiaomiMessage() {

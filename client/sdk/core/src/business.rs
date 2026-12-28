@@ -34,13 +34,8 @@ fn permitted(method: &str, path: &str) -> Result<&'static [&'static str]> {
         ("GET", ["projects", p, "tasks"]) if valid(p) => Ok(TASKS),
         ("GET", ["projects", p, "tasks", t, "activities"]) if valid(p) && valid(t) => Ok(PAGE),
         ("POST", ["projects"])
-        | ("PUT", ["push", "grants"])
-        | ("POST", ["push", "routes", "resolve"])
-        | ("POST", ["me", "deactivation", "code"] | ["me", "deactivation"])
-        | ("GET" | "PUT", ["push", "preferences"])
-        | ("GET", ["push", "status"]) => Ok(&[]),
-        ("POST", ["push", "grants", id, "revoke"])
-        | ("POST", ["conversations", id, "reports"])
+        | ("POST", ["me", "deactivation", "code"] | ["me", "deactivation"]) => Ok(&[]),
+        ("POST", ["conversations", id, "reports"])
         | ("GET" | "PUT" | "DELETE", ["blocked-users", id])
             if valid(id) =>
         {

@@ -59,4 +59,4 @@ export type MemberRole = MemberEntry["role"]
 export type DirectoryEntry = ContactEntry & { role?: MemberRole }
 export type ForwardRequest = Required<ForwardInput>
 
-export type { PushDevice, PushRegistration, PushProvider, PushState } from "../../../../sdk/typescript/index"
+export type { PushDevice, PushRegistration, PushProvider, PushState, PushRoute, PushNotification } from "../../../../sdk/typescript/index"
