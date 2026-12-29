@@ -351,10 +351,8 @@ impl Client {
         }
         let now = self.now.get();
         let renewal = state["expires"].as_i64().unwrap_or(0) <= now + 7 * DAY;
-        let refresh = state["synced"].as_i64().unwrap_or(0) <= now - DAY;
         let update = incomplete
             || renewal
-            || refresh
             || state["device"] != device
             || state["status"] != "registered"
             || !array(&tokens)?.is_empty();

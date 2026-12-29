@@ -3,14 +3,30 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 public final class NativePushRegistry {
  private static final Map<String,String> tokens = new ConcurrentHashMap<>();
+ private static final Map<String,Long> registrationAttempts = new ConcurrentHashMap<>();
  private static final Set<String> pending = ConcurrentHashMap.newKeySet();
  private static final Set<String> unsupported = ConcurrentHashMap.newKeySet();
+ // Successful registrations are maintained by vendor SDK change callbacks.
+ // Retry missing tokens with a per-provider cooldown; reading a snapshot never
+ // re-registers a provider that already has a token.
+ public static synchronized boolean beginRegistration(String provider, long now) {
+  if (tokens.containsKey(provider)) return false;
+  Long previous=registrationAttempts.get(provider);
+  if (previous!=null && now>=previous && now-previous<60_000L) return false;
+  registrationAttempts.put(provider,now);
+  pending(provider);
+  return true;
+ }
  public interface Listener { void changed(); }
  public static volatile Listener listener;
  public static void pending(String provider) { unsupported.remove(provider);pending.add(provider); }
  public static void complete(String provider) { pending.remove(provider); }
  public static void unsupported(String provider) {
-  unsupported.add(provider);tokens.remove(provider);complete(provider);
+  boolean changed=unsupported.add(provider);
+  changed=tokens.remove(provider)!=null || changed;
+  complete(provider);
+  Listener current=listener;
+  if (changed && current!=null) current.changed();
  }
  public static List<String> unsupportedProviders() { return new ArrayList<>(new TreeSet<>(unsupported)); }
  public static boolean isPending() { return !pending.isEmpty(); }

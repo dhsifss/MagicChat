@@ -27,6 +27,7 @@ function mount({
     disabled = persistedDisabled
   let app: (state: string) => void = () => {}
   let systemResponse: (value: unknown) => void = () => {}
+  let vendorRegistration: () => void = () => {}
   const permissionEvents: string[] = []
   const acknowledged: string[] = [],
     delivered: unknown[] = [],
@@ -144,7 +145,10 @@ function mount({
       async clearLegacyPushTokens() {},
     },
     "@/notifications/vendor-push-registration": {
-      addVendorPushRegistrationListener() {},
+      addVendorPushRegistrationListener(listener: () => void) {
+        vendorRegistration = listener
+        return { remove() { vendorRegistration = () => {} } }
+      },
     },
     "@/adapters/sdk/push-system": {
       async readPushSystemResponses() {
@@ -229,6 +233,7 @@ function mount({
     delivered,
     cleared,
     systemResponse: (value: unknown) => systemResponse(value),
+    vendorRegistrationChanged: () => vendorRegistration(),
     writes,
     permissionEvents,
     labels,
@@ -530,4 +535,21 @@ test("本地通知内容使用 SDK 返回的不透明载荷，不在 UI 拼装�
     JSON.stringify({ opaque: "sdk-local" }),
   )
   app.stop?.()
+})
+
+
+test("厂商 SDK 注册 ID 变化事件会重新读取本机快照并交给共享 SDK 同步", async () => {
+  let token = "first-id"
+  const app = mount({ device: async () => ({ registrations: [{ provider: "oppo_push", token }] }) })
+  await flush()
+  assert.equal((app.writes[0] as any).registrations[0].token, "first-id")
+  token = "rotated-id"
+  app.vendorRegistrationChanged()
+  await flush()
+  assert.equal(app.writes.length, 2)
+  assert.equal((app.writes[1] as any).registrations[0].token, "rotated-id")
+  app.stop?.()
+  app.vendorRegistrationChanged()
+  await flush()
+  assert.equal(app.writes.length, 2)
 })

@@ -7,7 +7,6 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class VendorPushModule : Module() {
-  private var lastRefresh = 0L
   private val listener = NativePushRegistry.Listener { sendEvent("onRegistrationChanged", emptyMap<String, String>()) }
 
   private val responseListener = NativePushResponse.Listener { sendEvent("onNotificationResponse", it) }
@@ -53,10 +52,8 @@ class VendorPushModule : Module() {
           try {
             synchronized(this) {
               val now = android.os.SystemClock.elapsedRealtime()
-              if (lastRefresh == 0L || now - lastRefresh >= 60_000L) {
-                lastRefresh = now
-                for (provider in BuildConfig.PUSH_PROVIDERS.split(',').filter { it.isNotEmpty() }) {
-                  NativePushRegistry.pending(provider)
+              for (provider in BuildConfig.PUSH_PROVIDERS.split(',').filter { it.isNotEmpty() }) {
+                if (NativePushRegistry.beginRegistration(provider, now)) {
                   Handler(Looper.getMainLooper()).post {
                     try {
                       val name = when (provider) {

@@ -38,7 +38,7 @@ function editState(directory, change) {
   }
 }
 
-test('WASM 统一登记厂商和包名，24 小时内合并重复登记，七天内续期沿用授权 ID', async (t) => {
+test('WASM 按设备信息变化登记，不按天重复登记，七天内续期沿用授权 ID', async (t) => {
   const f = await fixture(t, () => ({})),
     client = await f.start(),
     input = device()
@@ -53,6 +53,12 @@ test('WASM 统一登记厂商和包名，24 小时内合并重复登记，七天
   await client.push.synchronize(input)
   assert.equal(grants(f.requests).length, 1)
   editState(f.directory, (state) => {
+    state.synced = Date.now() - 3 * 86400000
+  })
+  await client.push.synchronize(input)
+  assert.equal(grants(f.requests).length, 1, '信息未变且未到续期时间，不重复访问登记接口')
+  assert.equal(f.requests.filter(r => r.path === '/push/status').length, 0)
+  editState(f.directory, (state) => {
     state.expires = Date.now() + 86400000
   })
   const renewed = await client.push.synchronize(input)
@@ -60,6 +66,18 @@ test('WASM 统一登记厂商和包名，24 小时内合并重复登记，七天
   assert.equal(grants(f.requests).length, 2)
   assert.ok(renewed.expiresAt > Date.now() + 29 * 86400000)
   assert.equal('handoffToken' in (await client.push.current()), false)
+})
+
+test('Token 变化立即登记新快照，同一个 ID 的重复回调不增加远端写入', async t => {
+  const f = await fixture(t, () => ({})), client = await f.start(), input = device()
+  const first = await client.push.synchronize(input)
+  const updated = { ...input, registrations: [{ provider: 'oppo_push', token: 'rotated-token' }] }
+  assert.equal((await client.push.synchronize(updated)).grantId, first.grantId)
+  assert.equal(grants(f.requests).length, 2)
+  assert.deepEqual(grants(f.requests)[1].body.registrations, updated.registrations)
+  await client.push.synchronize(updated)
+  assert.equal(grants(f.requests).length, 2)
+  assert.equal(f.requests.filter(r => r.path === '/push/status').length, 0)
 })
 
 test('厂商 Token 暂缺保留原端点，恢复后退出待登记状态，配置移除与明确不支持不复用缓存', async (t) => {
