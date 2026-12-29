@@ -73,6 +73,7 @@ export async function preparePushPermissions(request: boolean) {
   if (Platform.OS === "android")
     await Notifications.setNotificationChannelAsync("messages", {
       name: "消息通知",
+      showBadge: true,
       importance: Notifications.AndroidImportance.HIGH,
     })
   let permission = await Notifications.getPermissionsAsync()

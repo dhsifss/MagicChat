@@ -792,7 +792,7 @@ func enqueueTestMessage(service *Service, delivery MessageDelivery) error {
 		message := store.Message{ID: delivery.MessageID, ConversationID: delivery.ConversationID}
 		// Delivery tests use already-due jobs; push_policy_test covers the initial wait.
 		for _, grant := range grants {
-			if err := service.createPushJob(tx, grant, message, now.Add(pushJobTTL), now.Add(-pushDeliveryDelay)); err != nil {
+			if err := service.createPushJob(tx, grant, message, now.Add(pushJobTTL), now); err != nil {
 				return err
 			}
 		}

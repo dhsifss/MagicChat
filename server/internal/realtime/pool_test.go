@@ -155,3 +155,35 @@ func TestConnectionPoolClosesAllConnectionsForUser(t *testing.T) {
 		t.Fatalf("Count(user-2) = %d, want 1", count)
 	}
 }
+
+func TestConnectionPoolMatchesLiveAuthenticatedSession(t *testing.T) {
+	pool := NewConnectionPool(Options{})
+	first := NewConnection("one", "user", 2, nil)
+	first.SessionID = "phone"
+	second := NewConnection("two", "user", 2, nil)
+	second.SessionID = "desktop"
+	foreign := NewConnection("three", "other-user", 2, nil)
+	foreign.SessionID = "foreign"
+	pool.Register(first)
+	pool.Register(second)
+	pool.Register(foreign)
+	if !pool.IsSessionConnected("user", "phone") || !pool.IsSessionConnected("user", "desktop") {
+		t.Fatal("authenticated connection missing")
+	}
+	for _, sessionID := range []string{"", "foreign", "offline-phone"} {
+		if pool.IsSessionConnected("user", sessionID) {
+			t.Fatal("another session suppressed notification", sessionID)
+		}
+	}
+	first.Close()
+	if pool.IsSessionConnected("user", "phone") {
+		t.Fatal("closed connection still treated as live before unregister")
+	}
+	if !pool.IsSessionConnected("user", "desktop") {
+		t.Fatal("closing phone removed desktop presence")
+	}
+	pool.Unregister(second)
+	if pool.IsSessionConnected("user", "desktop") {
+		t.Fatal("unregistered socket still live")
+	}
+}

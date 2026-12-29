@@ -133,7 +133,7 @@ func TestPostgresRegisteringGrantRetainsNotifications(t *testing.T) {
 			}
 			// Waiting longer than the normal retry allowance must not fail jobs.
 			for attempt := range maxJobAttempts + 2 {
-				current := now.Add(pushDeliveryDelay + time.Duration(attempt)*workerPollInterval)
+				current := now.Add(time.Duration(attempt) * workerPollInterval)
 				service.now = func() time.Time { return current }
 				if processed, err := service.DispatchBatch(t.Context(), 25); err != nil || processed != 2 {
 					t.Fatalf("waiting dispatch: processed=%d error=%v", processed, err)

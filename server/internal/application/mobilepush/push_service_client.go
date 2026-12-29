@@ -649,6 +649,9 @@ func (c *HTTPPushServiceClient) Send(ctx context.Context, grantID, endpointID, i
 		"expires_at": notification.ExpiresAt.UTC().Truncate(time.Microsecond).Format(time.RFC3339Nano),
 		"data":       map[string]string{"event": "message_created", "grant_id": grantID, "route_token": notification.RouteToken},
 	}
+	if notification.Badge != nil {
+		body["badge"] = *notification.Badge
+	}
 	return c.request(ctx, http.MethodPost, "/v1/messages", body, http.StatusAccepted, nil)
 }
 

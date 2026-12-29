@@ -31,6 +31,10 @@ class VendorPushModule : Module() {
     }
     OnNewIntent { intent -> NativePushResponse.fromIntent(intent) }
     OnActivityEntersForeground { NativePushResponse.fromIntent(appContext.currentActivity?.intent) }
+    AsyncFunction("setBadgeCountAsync") { count: Int ->
+      val context = appContext.reactContext?.applicationContext
+      if (context == null) false else AppBadgeManager.setCount(context, count)
+    }
     AsyncFunction("getLastNotificationResponseAsync") {
       NativePushResponse.fromIntent(appContext.currentActivity?.intent)
       NativePushResponse.last()

@@ -10,6 +10,12 @@ import (
 	"gorm.io/gorm"
 )
 
+type sessionConnectionFunc func(string, string) bool
+
+func (f sessionConnectionFunc) IsSessionConnected(userID, sessionID string) bool {
+	return f(userID, sessionID)
+}
+
 type policyFixture struct {
 	service      *Service
 	db           *gorm.DB
@@ -45,6 +51,7 @@ func newPolicyFixture(t *testing.T) policyFixture {
 	if err := service.createPushJob(db, grant, store.Message{ID: message.ID, ConversationID: conversation.ID}, now.Add(pushJobTTL), now); err != nil {
 		t.Fatal(err)
 	}
+	service.connections = sessionConnectionFunc(func(userID, sessionID string) bool { return userID == user.ID && sessionID == grant.SessionID })
 	return policyFixture{service, db, gateway, now, user, sender, conversation, grant, message}
 }
 
@@ -72,56 +79,38 @@ func (f policyFixture) assertSuppressed(t *testing.T, reason string) {
 	}
 }
 
-func TestPushWaitsFiveSecondsAndDoesNotMergeMessages(t *testing.T) {
+func TestPushDispatchesImmediatelyAndDoesNotMergeMessages(t *testing.T) {
 	f := newPolicyFixture(t)
-	f.advance(4 * time.Second)
 	f.dispatch(t)
-	if len(f.gateway.calls) != 0 {
-		t.Fatal("push sent before five seconds")
+	if len(f.gateway.calls) != 1 {
+		t.Fatal("notification was not immediately eligible")
 	}
 	second := f.message
 	second.ID, second.Seq = uuid.NewString(), 2
-	second.CreatedAt = f.now.Add(4 * time.Second)
 	if err := f.db.Create(&second).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := f.service.createPushJob(f.db, f.grant, store.Message{ID: second.ID, ConversationID: second.ConversationID}, second.CreatedAt.Add(pushJobTTL), second.CreatedAt); err != nil {
+	if err := f.service.createPushJob(f.db, f.grant, store.Message{ID: second.ID, ConversationID: second.ConversationID}, f.now.Add(pushJobTTL), f.now); err != nil {
 		t.Fatal(err)
 	}
-	f.advance(5*time.Second - time.Nanosecond)
-	f.dispatch(t)
-	if len(f.gateway.calls) != 0 {
-		t.Fatal("first notification sent before its delay")
-	}
-	f.advance(5 * time.Second)
-	f.dispatch(t)
-	if len(f.gateway.calls) != 1 {
-		t.Fatal("later message delayed or replaced the first notification")
-	}
-	f.advance(9*time.Second - time.Nanosecond)
-	f.dispatch(t)
-	if len(f.gateway.calls) != 1 {
-		t.Fatal("later notification did not wait its own five seconds")
-	}
-	f.advance(9 * time.Second)
 	f.dispatch(t)
 	if len(f.gateway.calls) != 2 {
-		t.Fatalf("independent notifications = %d, want 2", len(f.gateway.calls))
+		t.Fatalf("independent immediate notifications = %d, want 2", len(f.gateway.calls))
 	}
 	if f.gateway.calls[0].IdempotencyKey == f.gateway.calls[1].IdempotencyKey {
 		t.Fatal("different messages shared an idempotency key")
 	}
 }
 
-func TestPushSkipsMessageReadDuringFiveSecondWait(t *testing.T) {
+func TestPushSkipsMessageReadBeforeDispatch(t *testing.T) {
 	f := newPolicyFixture(t)
 	if err := f.db.Model(&store.ConversationMember{}).Where("conversation_id = ? AND member_id = ?", f.conversation.ID, f.user.ID).Update("last_read_seq", f.message.Seq).Error; err != nil {
 		t.Fatal(err)
 	}
-	f.advance(5 * time.Second)
+	f.advance(time.Second)
 	f.assertSuppressed(t, "already_read")
 	status, err := f.service.GetStatus(t.Context(), f.user.ID, f.grant.SessionID)
-	if err != nil || status.LastJob == nil || status.LastJob.Reason != "already_read" || status.DelaySeconds != 5 {
+	if err != nil || status.LastJob == nil || status.LastJob.Reason != "already_read" || status.DelaySeconds != 0 {
 		t.Fatalf("diagnostic=%#v err=%v", status, err)
 	}
 }
@@ -146,7 +135,7 @@ func TestPushForegroundAppliesOnlyToTheSameDevice(t *testing.T) {
 	if err := f.service.ReportPresence(t.Context(), PresenceCommand{UserID: f.user.ID, SessionID: f.grant.SessionID, Platform: "ios", Foreground: true}); err != nil {
 		t.Fatal(err)
 	}
-	f.advance(5 * time.Second)
+	f.advance(time.Second)
 	f.dispatch(t)
 	if len(f.gateway.calls) != 1 || f.gateway.calls[0].GrantID != second.GatewayGrantID {
 		t.Fatalf("unexpected foreground suppression: %#v", f.gateway.calls)
@@ -186,7 +175,7 @@ func TestPushForegroundAndDesktopPresenceExpireOrClear(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f.advance(5 * time.Second)
+			f.advance(time.Second)
 			if scenario == "mobile_expired" || scenario == "desktop_expired" {
 				f.advance(pushPresenceTTL)
 			}
@@ -235,7 +224,7 @@ func TestTopicPushUsesTopicReadCursorNotParentReadCursor(t *testing.T) {
 			if err := f.service.createPushJob(f.db, f.grant, store.Message{ID: message.ID, ConversationID: topic.ID}, f.now.Add(pushJobTTL), f.now); err != nil {
 				t.Fatal(err)
 			}
-			f.advance(5 * time.Second)
+			f.advance(time.Second)
 			if readTopic {
 				f.assertSuppressed(t, "already_read")
 				return
@@ -271,5 +260,40 @@ func TestPushPresenceCannotUseAnotherUsersSession(t *testing.T) {
 	preference, err := f.service.GetPreferences(t.Context(), f.user.ID)
 	if err != nil || preference.PauseWhenDesktopActive {
 		t.Fatalf("default preference: %#v %v", preference, err)
+	}
+}
+
+func TestPushConnectionAndForegroundNotificationPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name                                     string
+		connected, foreground, unknownConnection bool
+		want                                     int
+	}{
+		{"foreground_connected_uses_realtime", true, true, false, 0},
+		{"stale_foreground_after_disconnect_pushes", false, true, false, 1},
+		{"background_connected_still_notifies", true, false, false, 1},
+		{"background_disconnected_notifies", false, false, false, 1},
+		{"unknown_connection_does_not_suppress", false, true, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPolicyFixture(t)
+			f.service.connections = sessionConnectionFunc(func(userID, sessionID string) bool {
+				return tc.connected && userID == f.user.ID && sessionID == f.grant.SessionID
+			})
+			if tc.unknownConnection {
+				f.service.connections = nil
+			}
+			if err := f.service.ReportPresence(t.Context(), PresenceCommand{UserID: f.user.ID, SessionID: f.grant.SessionID, Platform: f.grant.Platform, Foreground: tc.foreground}); err != nil {
+				t.Fatal(err)
+			}
+			f.dispatch(t)
+			if len(f.gateway.calls) != tc.want {
+				t.Fatalf("gateway calls = %d, want %d", len(f.gateway.calls), tc.want)
+			}
+			status, err := f.service.GetStatus(t.Context(), f.user.ID, f.grant.SessionID)
+			if err != nil || status.DelaySeconds != 0 || status.Foreground != (tc.connected && tc.foreground && !tc.unknownConnection) {
+				t.Fatalf("status=%#v err=%v", status, err)
+			}
+		})
 	}
 }

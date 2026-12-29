@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	clientapi "app/internal/api/http/client"
 	"app/internal/realtime"
 
 	"github.com/gorilla/websocket"
@@ -38,6 +39,9 @@ func (s *Server) serveClientSocket(c echo.Context, version int) error {
 
 	conn := realtime.NewWebSocketConnection(user.ID, socket, s.realtime, s.handleRealtimeRequest)
 	conn.ProtocolVersion = version
+	if session, ok := clientapi.CurrentAccountSession(c); ok {
+		conn.SessionID = session.ID
+	}
 	// Do not expose the connection to publishers before its first frame is queued.
 	conn.Enqueue(realtime.NewEvent(realtime.EventSystemReady, map[string]any{}))
 	becameOnline := s.realtime.Register(conn)

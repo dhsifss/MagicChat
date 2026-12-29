@@ -84,6 +84,10 @@ func (s *Service) desktopActive(ctx context.Context, userID string, now time.Tim
 }
 
 func (s *Service) sessionForeground(ctx context.Context, userID, sessionID, platform string, now time.Time) (bool, error) {
+	// A stale foreground lease must not suppress a disconnected phone.
+	if s.connections == nil || !s.connections.IsSessionConnected(userID, sessionID) {
+		return false, nil
+	}
 	var count int64
 	err := s.db.WithContext(ctx).Model(&store.UserPushPresence{}).
 		Where("session_id = ? AND user_id = ? AND platform = ? AND foreground = ? AND expires_at > ?", sessionID, userID, platform, true, now).
@@ -147,7 +151,7 @@ func (s *Service) GetStatus(ctx context.Context, userID, sessionID string) (Push
 		return PushStatus{}, err
 	}
 	now := s.now().UTC()
-	status := PushStatus{Enabled: s.enabled, DelaySeconds: int(pushDeliveryDelay / time.Second)}
+	status := PushStatus{Enabled: s.enabled, DelaySeconds: 0}
 	status.DesktopActive, err = s.desktopActive(ctx, userID, now)
 	if err != nil {
 		return status, err
@@ -158,7 +162,7 @@ func (s *Service) GetStatus(ctx context.Context, userID, sessionID string) (Push
 		Count(&foregroundCount).Error; err != nil {
 		return status, err
 	}
-	status.Foreground = foregroundCount > 0
+	status.Foreground = foregroundCount > 0 && s.connections != nil && s.connections.IsSessionConnected(userID, sessionID)
 	var grant store.UserPushGrant
 	err = s.db.WithContext(ctx).Where("user_id = ? AND session_id = ?", userID, sessionID).
 		Order("updated_at DESC").First(&grant).Error

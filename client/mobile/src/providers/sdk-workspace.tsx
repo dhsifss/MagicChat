@@ -22,6 +22,7 @@ import { useAccountOwner } from "@/application/session/use-account-owner"
 import type { AccountControls } from "@/application/session/use-account-commands"
 import type { SessionSignals } from "@/application/session/session-signals"
 
+import { SDKBadgeSync } from "@/providers/sdk-badge-sync"
 import { SDKPushProvider } from "@/providers/sdk-push-provider"
 
 const Accounts = createContext<AccountControls | null>(null)
@@ -128,6 +129,7 @@ function Owner({
   if (!workspace.ready) return null
   return (
     <Session.Provider value={scope}>
+      <SDKBadgeSync session={session} isCurrent={scope.isCurrent} />
       <Accounts.Provider value={workspace.controls}>
         <Signals.Provider value={workspace.signals}>
           <AvatarSource.Provider value={load ?? emptyAvatar}>

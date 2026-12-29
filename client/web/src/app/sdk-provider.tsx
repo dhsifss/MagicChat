@@ -9,6 +9,10 @@ import {
 import { SdkContext } from "@/sdk/context"
 import { sdkError } from "@/sdk/errors"
 import { openSession, type Session } from "@/sdk/runtime"
+import { setAppBadgeCount } from "@/sdk/app-badge"
+import { createUnreadBadgeSync } from "../../../shared/unread-badge"
+
+const badges = createUnreadBadgeSync(setAppBadgeCount)
 
 // 独立业务窗口和 SDK 主窗口都不建立旧版实时连接。
 const inactive: RealtimeContextValue = {
@@ -48,6 +52,11 @@ export function SdkProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", updateForeground)
       window.removeEventListener("blur", updateForeground)
     }
+  }, [session])
+  useEffect(() => {
+    // The badge is shared across tabs. Only the SDK session owner may write it.
+    if (!session) return
+    return badges.bind(session.client.conversations)
   }, [session])
   const onExpired = useEffectEvent(() => {
     setAuthenticated(false)

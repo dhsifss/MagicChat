@@ -506,3 +506,23 @@ func TestNativeGrantRegistrationDistinguishesMissingTokensAndMissingChannels(t *
 		})
 	}
 }
+
+func TestPushServiceForwardsAnExplicitZeroBadge(t *testing.T) {
+	var received map[string]json.RawMessage
+	client := newTestPushClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if exchangeTestToken(t, w, r) {
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&received); err != nil {
+			t.Fatal(err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})
+	zero := 0
+	if err := client.Send(t.Context(), uuid.NewString(), testBinding, "badge-test", NotificationRequest{Badge: &zero, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if string(received["badge"]) != "0" {
+		t.Fatal("zero badge omitted")
+	}
+}

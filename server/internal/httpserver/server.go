@@ -299,7 +299,7 @@ func newRouter(db *gorm.DB, cfg config.Config, realtimeOptions realtime.Options,
 	}
 	var mobilePushErr error
 	server.mobilePush, mobilePushErr = mobilepushapp.NewService(mobilepushapp.Dependencies{
-		DB: db, Cipher: pushCipher, Gateway: pushGateway, Enabled: cfg.Push.Enabled,
+		DB: db, Cipher: pushCipher, Gateway: pushGateway, Connections: server.realtime, Badges: server.conversations, Enabled: cfg.Push.Enabled,
 	})
 	if mobilePushErr != nil {
 		panic(mobilePushErr)

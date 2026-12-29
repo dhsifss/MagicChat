@@ -234,6 +234,17 @@ func (s *Service) dispatchJob(ctx context.Context, job store.MobilePushJob) erro
 	if result.RowsAffected == 0 {
 		return s.finishJob(ctx, job, JobStatusFailed, "grant_inactive")
 	}
+	// Read through the conversation service before reserving the installation
+	// connection. Its DB pool may have only one connection.
+	var badge *int
+	if len(job.SubmissionTokenCiphertext) == 0 && s.badges != nil {
+		badgeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		count, countErr := s.badges.UnreadBadgeCount(badgeCtx, job.UserID)
+		cancel()
+		if countErr == nil && count >= 0 && count <= 2147483647 {
+			badge = &count
+		}
+	}
 	dispatch := func(guard *gorm.DB) error {
 		// Claims only reserve work. Registration may have paused, rotated or
 		// revoked the grant since then; refresh both records after taking its lock.
@@ -244,7 +255,7 @@ func (s *Service) dispatchJob(ctx context.Context, job store.MobilePushJob) erro
 		}
 		operation := *s
 		operation.db = guard
-		return operation.dispatchLockedJob(ctx, current)
+		return operation.dispatchLockedJob(ctx, current, badge)
 	}
 	if s.db.Dialector.Name() != "postgres" {
 		return dispatch(s.db.WithContext(ctx))
@@ -254,7 +265,7 @@ func (s *Service) dispatchJob(ctx context.Context, job store.MobilePushJob) erro
 	return withDatabaseLock(ctx, s.db, store.MobilePushInstallationLockKey(grant.InstallationID), dispatch)
 }
 
-func (s *Service) dispatchLockedJob(ctx context.Context, job store.MobilePushJob) error {
+func (s *Service) dispatchLockedJob(ctx context.Context, job store.MobilePushJob, badge *int) error {
 	owned, err := s.renewLease(ctx, job)
 	if err != nil || !owned {
 		return err
@@ -317,12 +328,22 @@ func (s *Service) dispatchLockedJob(ctx context.Context, job store.MobilePushJob
 		}
 	}
 	currentSendToken := sendToken
+	submissionRaw := sendToken
 	if len(job.SubmissionTokenCiphertext) > 0 {
-		sendToken, err = s.cipher.Decrypt(job.SubmissionTokenCiphertext, []byte(job.ID))
+		submissionRaw, err = s.cipher.Decrypt(job.SubmissionTokenCiphertext, []byte(job.ID))
+		if err == nil {
+			sendToken, badge, err = decodeBadgeSubmission(submissionRaw)
+		}
 		if err != nil {
 			return s.finishJob(ctx, job, JobStatusFailed, "submission_token_decryption_failed")
 		}
+	} else {
+		submissionRaw, err = encodeBadgeSubmission(sendToken, badge)
+		if err != nil {
+			return err
+		}
 	}
+
 	routeToken, err := s.cipher.Decrypt(job.RouteTokenCiphertext, []byte(job.ID))
 	if err != nil {
 		return s.finishJob(ctx, job, JobStatusFailed, "route_token_decryption_failed")
@@ -341,7 +362,7 @@ func (s *Service) dispatchLockedJob(ctx context.Context, job store.MobilePushJob
 	collapseDigest := s.cipher.BlindIndex("conversation\x00" + job.ConversationID)
 	collapseKey := hex.EncodeToString(collapseDigest[:16])
 	if len(job.SubmissionTokenCiphertext) == 0 || s.cipher.NeedsRotation(job.SubmissionTokenCiphertext) {
-		ciphertext, err := s.cipher.Encrypt(sendToken, []byte(job.ID))
+		ciphertext, err := s.cipher.Encrypt(submissionRaw, []byte(job.ID))
 		if err != nil {
 			return err
 		}
@@ -362,7 +383,7 @@ func (s *Service) dispatchLockedJob(ctx context.Context, job store.MobilePushJob
 		sendCtx, job.Grant.GatewayGrantID, sendToken,
 		job.ID+":"+job.Grant.GatewayGrantID,
 		NotificationRequest{
-			Event: "message.created", RouteToken: routeToken,
+			Event: "message.created", RouteToken: routeToken, Badge: badge,
 			CollapseKey: collapseKey, TTLSeconds: ttlSeconds, ExpiresAt: job.ExpiresAt,
 		},
 	)

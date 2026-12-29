@@ -63,6 +63,7 @@ type Route struct {
 }
 
 type NotificationRequest struct {
+	Badge       *int      `json:"badge,omitempty"`
 	Event       string    `json:"event"`
 	RouteToken  string    `json:"route_token"`
 	CollapseKey string    `json:"collapse_key,omitempty"`
@@ -103,6 +104,16 @@ type EndpointClient interface {
 	// must be committed before the error is returned to the client.
 	RegisterEndpoint(context.Context, RegisterGrantCommand) (string, error)
 	RevokeEndpoint(context.Context, string) error
+}
+
+// BadgeCounter reads the authoritative unmuted unread projection.
+type BadgeCounter interface {
+	UnreadBadgeCount(context.Context, string) (int, error)
+}
+
+// SessionConnections reports live connections for the authenticated device.
+type SessionConnections interface {
+	IsSessionConnected(userID, sessionID string) bool
 }
 
 type GatewayClient interface {

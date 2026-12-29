@@ -14,32 +14,35 @@ import (
 )
 
 const (
-	pushJobTTL        = 5 * time.Minute
-	pushDeliveryDelay = 5 * time.Second
-	pushPresenceTTL   = 45 * time.Second
-	pushRouteTTL      = 7 * 24 * time.Hour
-	maxSendToken      = 512
-	minSendToken      = 32
-	maxGrantLease     = 365 * 24 * time.Hour
-	maxGrantsPerUser  = 10
+	pushJobTTL       = 5 * time.Minute
+	pushPresenceTTL  = 45 * time.Second
+	pushRouteTTL     = 7 * 24 * time.Hour
+	maxSendToken     = 512
+	minSendToken     = 32
+	maxGrantLease    = 365 * 24 * time.Hour
+	maxGrantsPerUser = 10
 )
 
 type Dependencies struct {
-	DB      *gorm.DB
-	Cipher  *TokenCipher
-	Gateway GatewayClient
-	Enabled bool
-	Now     func() time.Time
+	DB          *gorm.DB
+	Cipher      *TokenCipher
+	Gateway     GatewayClient
+	Connections SessionConnections
+	Badges      BadgeCounter
+	Enabled     bool
+	Now         func() time.Time
 }
 
 type Service struct {
-	db      *gorm.DB
-	cipher  *TokenCipher
-	gateway GatewayClient
-	grants  *grantService
-	routes  *routeService
-	enabled bool
-	now     func() time.Time
+	db          *gorm.DB
+	cipher      *TokenCipher
+	gateway     GatewayClient
+	connections SessionConnections
+	badges      BadgeCounter
+	grants      *grantService
+	routes      *routeService
+	enabled     bool
+	now         func() time.Time
 }
 
 func NewService(deps Dependencies) (*Service, error) {
@@ -54,7 +57,7 @@ func NewService(deps Dependencies) (*Service, error) {
 		now = time.Now
 	}
 	service := &Service{
-		db: deps.DB, cipher: deps.Cipher, gateway: deps.Gateway,
+		db: deps.DB, cipher: deps.Cipher, gateway: deps.Gateway, connections: deps.Connections, badges: deps.Badges,
 		enabled: deps.Enabled, now: now,
 	}
 	service.grants = &grantService{

@@ -44,6 +44,7 @@ android {
   }
 }
 dependencies {
+  implementation "me.leolin:ShortcutBadger:1.1.22@aar"
   enabled.each { name, channel -> implementation channel.sdk }
   testImplementation 'junit:junit:4.13.2'
   testImplementation 'org.robolectric:robolectric:4.16.1'

@@ -62,6 +62,7 @@ import { assertTaskWindowAccountRequest, parseTaskWindowChange } from "./task-wi
 import { TaskWindows } from "./task-windows"
 import { isTrustedReleaseUrl } from "./update-service"
 import { UpdateManager, updateCacheDirectory } from "./update-manager"
+import { createApplicationBadge } from "./app-badge"
 import { createUnreadAttention } from "./unread-attention"
 import { centerWindowWithinWorkArea } from "./window-position"
 
@@ -114,6 +115,15 @@ let contentZoom: ContentZoom = DEFAULT_CONTENT_ZOOM
 let tray: Tray | null = null
 let unreadAttention: ReturnType<typeof createUnreadAttention> | null = null
 let unreadTargetId: string | null = null
+const applicationBadge = createApplicationBadge({
+  platform: process.platform,
+  setCount: count => app.setBadgeCount(count),
+  setDockLabel: label => app.dock?.setBadge(label),
+  setOverlay: (bitmap, description) => mainWindow?.setOverlayIcon(
+    bitmap ? nativeImage.createFromBitmap(Buffer.from(bitmap), { width: 16, height: 16 }) : null,
+    description,
+  ),
+})
 let isQuitting = false
 const appIconPath = app.isPackaged
   ? path.join(process.resourcesPath, "tray-icon.png")
@@ -199,7 +209,7 @@ function createWindow() {
     mainWindowMessages.pause()
     onChatDocumentGone?.()
   })
-  window.webContents.on("did-start-loading", clearUnreadAttention)
+  window.webContents.on("did-start-loading", () => { clearUnreadAttention(); applicationBadge.clear() })
   // did-finish-load can fire while isLoadingMainFrame() is still true.
   window.webContents.on("did-stop-loading", () => mainWindowMessages.flush())
   const sendMaximizedState = () => {
@@ -795,6 +805,7 @@ void app.whenReady().then(async () => {
       activeConversation = null
       invalidateCaptures()
       clearUnreadAttention()
+      applicationBadge.clear()
       taskWindows.closeAll()
     },
   })
@@ -948,6 +959,7 @@ void app.whenReady().then(async () => {
       throw new AuthFailure("invalid_input", "未读提醒参数不正确")
     }
     const unreadCount = input.unreadCount as number
+    applicationBadge.update(input.targetId, unreadCount, auth.isActiveTarget(input.targetId))
     if (unreadCount > 0) {
       if (!auth.isActiveTarget(input.targetId)) return null
       unreadTargetId = input.targetId
@@ -1035,6 +1047,7 @@ void app.whenReady().then(async () => {
       return
     }
     clearUnreadAttention()
+    applicationBadge.clear()
     shortcuts.close()
     stopDesktopWatch()
     stopSnapKitWatch?.()

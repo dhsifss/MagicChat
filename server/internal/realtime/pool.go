@@ -46,6 +46,7 @@ type Connection struct {
 	ProtocolVersion int
 	ID              string
 	UserID          string
+	SessionID       string
 
 	closeOnce sync.Once
 	closeFunc func()
@@ -204,6 +205,27 @@ func (p *ConnectionPool) Count(userID string) int {
 
 func (p *ConnectionPool) IsOnline(userID string) bool {
 	return p.Count(userID) > 0
+}
+
+// IsSessionConnected uses the authenticated device session, not account-wide
+// online status. A closed socket no longer suppresses push while unregistering.
+func (p *ConnectionPool) IsSessionConnected(userID, sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for conn := range p.connsByUser[userID] {
+		if conn.SessionID != sessionID {
+			continue
+		}
+		select {
+		case <-conn.done:
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (p *ConnectionPool) OnlineUserIDs() []string {
