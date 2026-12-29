@@ -205,7 +205,7 @@ export function LoginFormFields({
                   submitBehavior="submit"
                   trailing={
                     <PasswordVisibilityAction
-                      disabled={isFormUnavailable}
+                      disabled={areInputsUnavailable}
                       onPress={() => setPasswordVisible((visible) => !visible)}
                       visible={passwordVisible}
                     />

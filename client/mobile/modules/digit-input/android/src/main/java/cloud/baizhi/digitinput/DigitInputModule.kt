@@ -9,6 +9,7 @@ import android.text.method.PasswordTransformationMethod
 import android.text.method.SingleLineTransformationMethod
 import android.view.View
 import android.widget.EditText
+import androidx.core.view.doOnPreDraw
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import java.lang.ref.WeakReference
@@ -44,7 +45,14 @@ private object ImmediatePasswordMask : PasswordTransformationMethod() {
   override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) = Unit
 }
 
-private fun syncPasswordMask(input: EditText) {
+internal fun syncPasswordMask(input: EditText) {
+  applyPasswordMask(input)
+  // JS effect 的 UI 任务可能先于 secureTextEntry 的原生属性提交。
+  // 在绘制前按最终 inputType 再同步，避免自定义遮罩在明文模式下残留。
+  input.doOnPreDraw { applyPasswordMask(input) }
+}
+
+private fun applyPasswordMask(input: EditText) {
   val type = input.inputType and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)
   val current = input.transformationMethod
   val next = when {
