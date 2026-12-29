@@ -37,9 +37,33 @@ function fixture() {
     return module.exports
   }
   const storage = load("push-storage", { "expo-secure-store": secure, "expo-crypto": { randomUUID: () => "00000000-0000-4000-8000-000000000002" } })
+  const loadPreferences = () => load("push-preferences", { "expo-secure-store": secure })
+  const preferences = loadPreferences()
   const reset = load("reset", { "../../../modules/magicchat-sdk": native, "./push-storage": storage })
-  return { values, storage, reset, set fail(value: boolean) { fail = value }, get nativeCalls() { return nativeCalls }, get reads() { return reads } }
+  return { values, storage, preferences, loadPreferences, reset, set fail(value: boolean) { fail = value }, get nativeCalls() { return nativeCalls }, get reads() { return reads } }
 }
+
+test("通知权限仅首次自动申请，并发检查和重启后不重复，开关不覆盖申请记录", async () => {
+  const f = fixture()
+  assert.deepEqual(await Promise.all([
+    f.preferences.claimPushPermissionPrompt(),
+    f.preferences.claimPushPermissionPrompt(),
+  ]), [true, false])
+  await f.preferences.savePushEnabledPreference(false)
+  assert.equal(await f.preferences.loadPushEnabledPreference(), false)
+  await f.preferences.savePushEnabledPreference(true)
+  const restarted = f.loadPreferences()
+  assert.equal(await restarted.loadPushEnabledPreference(), true)
+  assert.equal(await restarted.claimPushPermissionPrompt(), false)
+})
+
+test("通知权限申请记录保存失败后可重试", async () => {
+  const f = fixture()
+  f.fail = true
+  await assert.rejects(f.preferences.claimPushPermissionPrompt(), /storage/)
+  f.fail = false
+  assert.equal(await f.preferences.claimPushPermissionPrompt(), true)
+})
 
 test("升级检查不读取推送凭据，确认清理后保留稳定设备 ID 和受限交接令牌", async () => {
   const f = fixture()

@@ -9,8 +9,13 @@ const flush = async () => {
     await new Promise((resolve) => setImmediate(resolve))
 }
 function mount({
+  os = "android",
   enabled = true,
   allowed = true,
+  permissionStatus = allowed ? "granted" : "denied",
+  permissionRequested = permissionStatus === "denied",
+  canAskAgain = true,
+  requestPermission = async () => allowed,
   persistedDisabled = false,
   device = async () => ({ registrations: [] }),
   nextRoute = async (): Promise<any> => null,
@@ -22,6 +27,7 @@ function mount({
     disabled = persistedDisabled
   let app: (state: string) => void = () => {}
   let systemResponse: (value: unknown) => void = () => {}
+  const permissionEvents: string[] = []
   const acknowledged: string[] = [],
     delivered: unknown[] = [],
     cleared: unknown[] = []
@@ -88,7 +94,7 @@ function mount({
     },
     "react/jsx-runtime": { jsx: (_: unknown, props: unknown) => props },
     "react-native": {
-      Platform: { OS: "android" },
+      Platform: { OS: os },
       AppState: {
         currentState: "active",
         addEventListener(_: unknown, fn: typeof app) {
@@ -96,7 +102,7 @@ function mount({
           return { remove() {} }
         },
       },
-      Linking: { async openSettings() {} },
+      Linking: { async openSettings() { permissionEvents.push("settings") } },
     },
     "expo-router": {
       useRouter: () => ({
@@ -109,6 +115,19 @@ function mount({
       useGlobalSearchParams: () => ({}),
     },
     "expo-notifications": {
+      AndroidImportance: { HIGH: 4 },
+      async setNotificationChannelAsync() {
+        permissionEvents.push("channel")
+      },
+      async getPermissionsAsync() {
+        permissionEvents.push("check")
+        return { granted: permissionStatus === "granted", status: permissionStatus, canAskAgain }
+      },
+      async requestPermissionsAsync() {
+        permissionEvents.push("request")
+        permissionStatus = await requestPermission() ? "granted" : "denied"
+        return { granted: permissionStatus === "granted", status: permissionStatus, canAskAgain }
+      },
       addPushTokenListener: () => ({ remove() {} }),
       addNotificationResponseReceivedListener: () => ({ remove() {} }),
       setNotificationHandler() {},
@@ -121,7 +140,6 @@ function mount({
       },
     },
     "@/adapters/sdk/push-device": {
-      preparePushPermissions: async () => allowed,
       readPushDevice: device,
       async clearLegacyPushTokens() {},
     },
@@ -142,6 +160,12 @@ function mount({
     },
     "@/adapters/sdk/push-storage": { async importLegacyPushNotifications() {} },
     "@/adapters/sdk/push-preferences": {
+      async claimPushPermissionPrompt() {
+        permissionEvents.push("claim")
+        if (permissionRequested) return false
+        permissionRequested = true
+        return true
+      },
       async loadPushEnabledPreference() {
         return !disabled
       },
@@ -150,6 +174,26 @@ function mount({
       },
     },
   }
+  const deviceModule = { exports: {} as any }
+  const deviceDependencies = {
+    ...dependencies,
+    "expo-application": {},
+    "expo-device": {},
+    "./push-storage": {},
+    "./push-preferences": dependencies["@/adapters/sdk/push-preferences"],
+  }
+  runInNewContext(ts.transpileModule(
+    readFileSync(new URL("../src/adapters/sdk/push-device.ts", import.meta.url), "utf8"),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } },
+  ).outputText, {
+    module: deviceModule,
+    exports: deviceModule.exports,
+    require(name: string) {
+      if (!(name in deviceDependencies)) throw Error(name)
+      return deviceDependencies[name]
+    },
+  })
+  dependencies["@/adapters/sdk/push-device"].preparePushPermissions = deviceModule.exports.preparePushPermissions
   const module = { exports: {} as any }
   const source = ts.transpileModule(
     readFileSync(
@@ -186,6 +230,7 @@ function mount({
     cleared,
     systemResponse: (value: unknown) => systemResponse(value),
     writes,
+    permissionEvents,
     labels,
     notifications,
     navigated,
@@ -210,6 +255,117 @@ test("离线只读实例不初始化厂商 SDK，不登记设备", async () => {
   await flush()
   assert.equal(reads, 0)
   assert.deepEqual(app.writes, [])
+  assert.deepEqual(app.permissionEvents, [])
+})
+
+test("首次登录先申请通知权限，允许后自动读取 Token 并登记", async () => {
+  const permission = Promise.withResolvers<boolean>()
+  let reads = 0
+  const app = mount({
+    permissionStatus: "undetermined",
+    requestPermission: () => permission.promise,
+    device: async () => {
+      reads++
+      return { registrations: [] }
+    },
+  })
+  await flush()
+  assert.deepEqual(app.permissionEvents, ["channel", "check", "claim", "request"])
+  assert.equal(reads, 0)
+  assert.deepEqual(app.writes, [])
+  permission.resolve(true)
+  await flush()
+  assert.equal(reads, 1)
+  assert.equal(app.writes.length, 1)
+  assert.equal(app.labels.at(-1), "已启用")
+  app.stop?.()
+})
+
+test("Android 13 首次查询返回 denied 且仍可询问时自动申请通知权限", async () => {
+  const app = mount({ permissionStatus: "denied", permissionRequested: false })
+  await flush()
+  assert.equal(app.permissionEvents.filter(event => event === "request").length, 1)
+  assert.equal(app.labels.at(-1), "已启用")
+  assert.equal(app.writes.length, 1)
+  app.stop?.()
+})
+
+test("iOS 首次登录也会申请通知权限，允许后自动登记", async () => {
+  const app = mount({ os: "ios", permissionStatus: "undetermined" })
+  await flush()
+  assert.deepEqual(app.permissionEvents, ["check", "request"])
+  assert.equal(app.labels.at(-1), "已启用")
+  assert.equal(app.writes.length, 1)
+  app.stop?.()
+})
+
+test("iOS 重装后 Keychain 留有申请记录，系统未询问时仍申请并登记", async () => {
+  const app = mount({ os: "ios", permissionStatus: "undetermined", permissionRequested: true })
+  await flush()
+  assert.deepEqual(app.permissionEvents, ["check", "request"])
+  assert.equal(app.labels.at(-1), "已启用")
+  assert.equal(app.writes.length, 1)
+  app.stop?.()
+})
+
+test("iOS 系统权限已拒绝时不因缺少申请记录自动重复询问", async () => {
+  const app = mount({ os: "ios", permissionStatus: "denied", permissionRequested: false, allowed: false })
+  await flush()
+  app.app("active")
+  app.receive({ name: "connection.changed", data: "ready" })
+  await flush()
+  assert.equal(app.permissionEvents.includes("request"), false)
+  assert.equal(app.permissionEvents.includes("claim"), false)
+  assert.equal(app.labels.at(-1), "通知权限未开启")
+  assert.deepEqual(app.writes, ["revoke", "revoke", "revoke"])
+  app.stop?.()
+})
+
+test("首次拒绝后回到前台和重连不重复弹窗，用户手动启用可再次申请", async () => {
+  let grant = false
+  const app = mount({ permissionStatus: "undetermined", requestPermission: async () => grant })
+  await flush()
+  assert.equal(app.permissionEvents.filter(event => event === "request").length, 1)
+  assert.equal(app.labels.at(-1), "通知权限未开启")
+  app.app("active")
+  app.receive({ name: "connection.changed", data: "ready" })
+  await flush()
+  assert.equal(app.permissionEvents.filter(event => event === "request").length, 1)
+  assert.deepEqual(app.writes, ["revoke", "revoke", "revoke"])
+  grant = true
+  await app.view.value.enable()
+  assert.equal(app.permissionEvents.filter(event => event === "request").length, 2)
+  assert.equal(app.labels.at(-1), "已启用")
+  app.stop?.()
+})
+
+test("系统禁止再次询问时不申请权限，已授权启动也不重复申请", async () => {
+  for (const options of [{ allowed: false, canAskAgain: false }, { allowed: true }]) {
+    const app = mount(options)
+    await flush()
+    assert.equal(app.permissionEvents.includes("request"), false)
+    if (!options.allowed) {
+      await app.view.value.enable()
+      assert.equal(app.permissionEvents.includes("request"), false)
+      assert.equal(app.permissionEvents.at(-1), "settings")
+    }
+    app.stop?.()
+  }
+})
+
+test("授权弹窗结束前切换账号，不读取或登记旧账号设备", async () => {
+  const permission = Promise.withResolvers<boolean>()
+  let reads = 0
+  const app = mount({ permissionStatus: "undetermined", requestPermission: () => permission.promise,
+    device: async () => { reads++; return { registrations: [] } },
+  })
+  await flush()
+  app.invalidate()
+  app.stop?.()
+  permission.resolve(true)
+  await flush()
+  assert.equal(reads, 0)
+  assert.deepEqual(app.writes, [])
 })
 
 test("权限未开启时撤销当前账号授权，收到的本地消息也不展示", async () => {
@@ -226,7 +382,7 @@ test("权限未开启时撤销当前账号授权，收到的本地消息也不�
 
 test("关闭偏好在重启和联网后继续交给 core 撤销，不读取厂商 Token", async () => {
   let reads = 0
-  const app = mount({ persistedDisabled: true, device: async () => {
+  const app = mount({ persistedDisabled: true, permissionStatus: "undetermined", device: async () => {
     reads++
     return { registrations: [] }
   } })
@@ -235,6 +391,7 @@ test("关闭偏好在重启和联网后继续交给 core 撤销，不读取厂�
   app.receive({ name: "connection.changed", data: "ready" })
   await flush()
   assert.equal(reads, 0)
+  assert.deepEqual(app.permissionEvents, [])
   assert.deepEqual(app.writes, ["revoke", "revoke", "revoke"])
   app.receive({ name: "push.changed", data: null })
   app.receive({ name: "push.failed", data: { code: "offline" } })

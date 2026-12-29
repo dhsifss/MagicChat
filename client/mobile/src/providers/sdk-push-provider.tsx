@@ -158,13 +158,13 @@ export function SDKPushProvider({
             return
           }
           setLabel("正在同步…")
-          if (!(await preparePushPermissions(request))) {
+          const permissionGranted = await preparePushPermissions(request)
+          if (!valid()) return
+          if (!permissionGranted) {
             notificationsAllowed = false
-            if (valid()) {
-              setActive(false)
-              setLabel(labels.permission_denied)
-              await bound.client.push.revoke()
-            }
+            setActive(false)
+            setLabel(labels.permission_denied)
+            await bound.client.push.revoke()
             return
           }
           notificationsAllowed = true

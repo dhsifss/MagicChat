@@ -10,6 +10,7 @@ import {
 } from "@/notifications/vendor-push-registration"
 
 import { pushInstallationId, preserveLegacyPush } from "./push-storage"
+import { claimPushPermissionPrompt } from "./push-preferences"
 export { clearLegacyPushTokens } from "./push-storage"
 
 async function bounded<T>(operation: Promise<T>, fallback: T): Promise<T> {
@@ -77,7 +78,13 @@ export async function preparePushPermissions(request: boolean) {
       importance: Notifications.AndroidImportance.HIGH,
     })
   let permission = await Notifications.getPermissionsAsync()
-  if (!permission.granted && request && permission.canAskAgain)
-    permission = await Notifications.requestPermissionsAsync()
+  if (!permission.granted && permission.canAskAgain) {
+    // iOS 重装后 Keychain 记录可能保留，以系统当前授权状态为准。
+    const firstRequest = Platform.OS === "ios"
+      ? permission.status === "undetermined"
+      : await claimPushPermissionPrompt()
+    if (request || firstRequest)
+      permission = await Notifications.requestPermissionsAsync()
+  }
   return permission.granted
 }
